@@ -1,0 +1,28 @@
+{
+  "schema_version": 3,
+  "previous": 23,
+  "revision": 24,
+  "parent_sha256": "9220c2e6e84351c3258b4cf8c58a37d699a8bcb13da6009cb849ba275dccdb7e",
+  "date": "2026-12-15T16:16:33.826Z",
+  "changes": [
+    {
+      "id": "zh-example-workbench-guide",
+      "field": "intro",
+      "value": "科研舰桥是一款在本地运行的科研辅助工具，帮你用思维导图（简称脑图）汇总各研究项目的核心内容，组织研究工作。你可以从脑图上看清各个方向的进展，点开节点回查依据，也可以把新问题直接交给 AI 探索。\n\n第一次使用科研舰桥，建议先读 README[[材料:zh-guide]]。\n\n这个模板有两条分支。单击节点查看详情，双击节点展开或收起分支。\n\n作者：孙泽\n邮箱：sunze23@mails.ucas.ac.cn",
+      "before": "科研舰桥是一款在本地运行的科研辅助工具，帮你用思维导图（简称脑图）汇总各研究项目的核心内容，组织研究工作。你可以从脑图上看清各个方向的进展，点开节点回查依据，也可以把新问题直接交给 AI 探索。\n\n第一次使用科研舰桥，建议先读 README[[材料:zh-guide]]。\n\n这个模板有两条分支。单击节点查看详情，双击节点展开或收起分支。\n\n作者：孙泽（宁波大学）",
+      "had": true,
+      "input_marks": [
+        {
+          "key": "[\"project\",\"zh-example-workbench-guide\",\"intro\"]",
+          "before": "cfb71c4ab84c8dd4c21e75ef5a724226025be96b5b35378372512a131571944c",
+          "value": "c91ff86f048dedeb91dec14bfa9347da69e7f9fdf4bc33b8d76be5319408c858"
+        }
+      ]
+    }
+  ],
+  "review_node": "zh-example-workbench-guide",
+  "review_title": "研究项目模板",
+  "review_epoch_node": "zh-example-workbench-guide",
+  "reorder_review": true,
+  "sha256": "d52c1a97634a899b764cf56b542f80fcec2909f2d90e4f1ff99e50d9709d9f55"
+}

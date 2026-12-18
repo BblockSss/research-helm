@@ -1,0 +1,42 @@
+{
+  "schema_version": 3,
+  "previous": 19,
+  "revision": 20,
+  "parent_sha256": "0a6ab5e4f6e83d4a55efcb903d222fdb11922d28f1f777571fe1644a71ce5bb3",
+  "date": "2026-12-15T15:24:59.116Z",
+  "changes": [
+    {
+      "id": "en-result-two",
+      "field": "intro",
+      "value": "Figure 1[[source:en-fig-one]] shows Results 1 and 2 side by side so you can compare the outcomes before and after the change.",
+      "before": "Show the new result alongside the original one and explain how changing the condition affected the conclusion.",
+      "had": true,
+      "input_marks": [
+        {
+          "key": "[\"project\",\"en-result-two\",\"intro\"]",
+          "before": null,
+          "value": "64f04a909184a8fbc9616fa4891a57491065288f5116675c616a36120c935ccb"
+        }
+      ]
+    },
+    {
+      "id": "en-result-two",
+      "field": "summary",
+      "value": "Figure 1[[source:en-fig-one]] shows Results 1 and 2 side by side so you can compare the outcomes before and after the change.",
+      "before": "Show the new result alongside the original one and explain how changing the condition affected the conclusion.",
+      "had": true,
+      "input_marks": [
+        {
+          "key": "[\"project\",\"en-result-two\",\"summary\"]",
+          "before": null,
+          "value": "64f04a909184a8fbc9616fa4891a57491065288f5116675c616a36120c935ccb"
+        }
+      ]
+    }
+  ],
+  "review_node": "en-result-two",
+  "review_title": "Result 2",
+  "review_epoch_node": "en-result-two",
+  "reorder_review": true,
+  "sha256": "3ea122f3e2b4784c8b073cfb3b8a25b1713d330af6e707c70d905f7cbecceb8f"
+}

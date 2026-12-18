@@ -1,0 +1,1658 @@
+(() => {
+  'use strict';
+  const {workspaceLabel, workspaceScheme} = document.documentElement.dataset;
+  function create({data, nodes, ownerOf, onChange, jumpTo, showNodeRecords, showMaterials, focusBranch, copyNodeAddress, nodeAddress, taskReview, notify, activeProject, syncCustomNodes, syncNodeTrash, visibleBranch, isDeleted, refreshPage, canRefreshPage, openNodeSize, applyStoredNodeStyle, revealTopbar, references, onRevertComplete, redrawDetail, publishedRelatedFiles, historyEntries, recordChange, markChangeUndone, undoChange, redoChange, initialWorkspace, syncWorkspace, embeddedWorkspace}) {
+    const el = (tag, className, text) => { const e = document.createElement(tag); if (className) e.className = className; if (text !== undefined) e.textContent = text; return e; };
+    const button = (text, className, action) => { const b = el('button', className, text); b.type = 'button'; b.addEventListener('click', action); return b; };
+    const store = new globalThis.ResearchInteractionStore(refreshUI, notify, initialWorkspace);
+    const projectTrash = data.project_trash || [];
+    const archived = new Map(projectTrash.map(row => [row.entry.base_id,row]));
+    store.archivedProjects = archived;
+    let changingProject = false;
+    const recordCards = new WeakMap();
+    const changeHistory = globalThis.ResearchChangeHistory;
+    const deletingTasks = new Set();
+    const readOutputPrefix = 'atlas-ai-output-read-v1:';
+    const outputTrackingKey = readOutputPrefix + 'initialized';
+    const readOutputs = new Set(), unreadByNode = new Map(), countsByNode = new Map();
+    store.nodeIdentity = references.identity;
+    const reverter = globalThis.ResearchReviewRevert.create({store, notify, refreshPage, onComplete: onRevertComplete});
+    const runner = globalThis.ResearchNodeAgent.create({store, nodes, ownerOf, nodeAddress, taskReview, activeProject, notify,
+      showRecords: (nodeId, recordId) => recordId && nodes.has(nodeId) ? showNodeRecords(nodeId, recordId) : showManager({nodeId, kind: 'request'}),
+      showConnections, onConnectionChange: renderConnections,
+      onPublicationCheck: requestPublicationCheck});
+    store.materialServiceOnline = () => (store.basicOnline() && store.basicStatus.material_tracking) || runner.materialTracking();
+    const projectSession = globalThis.ResearchProjectSession.create({store, notify, openTasks: project => runner.open(project),
+      projectTitle: id => nodes.get(id)?.title || id,
+      onChange: project => {
+        const action = menu.querySelector('#project-new-ai-chat');
+        if (!menu.hidden && action?.dataset.projectId === project) {
+          action.disabled = projectSession.busy(project);
+          action.setAttribute('aria-busy', String(action.disabled));
+        }
+      }});
+    const editor = el('dialog', 'comment-dialog'); editor.id = 'comment-editor'; editor.setAttribute('aria-label', tr('编辑笔记或 AI 留言'));
+    const manager = el('dialog', 'comment-dialog'); manager.id = 'comment-manager'; manager.setAttribute('aria-label', tr('互动记录'));
+    const menu = el('div', 'node-context-menu'); menu.id = 'node-context-menu'; menu.hidden = true; menu.setAttribute('role', 'menu'); menu.tabIndex = -1;
+    const aiMenu = el('div', 'context-submenu'); aiMenu.id = 'node-ai-task-menu'; aiMenu.hidden = true;
+    aiMenu.setAttribute('role', 'menu'); aiMenu.setAttribute('aria-label', tr('AI任务'));
+    const effortMenu = el('div', 'context-submenu'); effortMenu.id = 'node-task-effort-menu'; effortMenu.hidden = true;
+    effortMenu.setAttribute('role', 'menu'); effortMenu.tabIndex = -1;
+    const addressMenu = el('div', 'context-submenu'); addressMenu.id = 'node-address-menu'; addressMenu.hidden = true;
+    addressMenu.setAttribute('role', 'menu'); addressMenu.setAttribute('aria-label', tr('关联已复制的地址'));
+    const addressKey = JSON.stringify(['helm-addresses', document.documentElement.dataset.workspaceId, location.pathname]);
+    let addressTrigger = null, copiedIds = [];
+    try {
+      const saved = JSON.parse(sessionStorage.getItem(addressKey));
+      if (Array.isArray(saved)) copiedIds = [...new Set(saved.filter(ResearchNodeEditor.validNodeId))];
+    } catch (_) { /* Session storage can be unavailable for local files. */ }
+    function rememberAddress(id) {
+      copiedIds = [id, ...copiedIds.filter(other => other !== id)];
+      try { sessionStorage.setItem(addressKey, JSON.stringify(copiedIds)); } catch (_) { /* Keep the in-memory list. */ }
+    }
+    let aiTrigger = null, effortTrigger = null, effortMenuVersion = 0, hoveredItem = null;
+    menu.addEventListener('pointerleave', () => { hoveredItem = null; });
+    document.body.append(editor, manager, menu);
+    const embeddedEdits = JSON.parse(document.getElementById('research-node-edits').textContent)
+      .filter(record => globalThis.ResearchNodeEditor.valid(record));
+    const nodeEditor = globalThis.ResearchNodeEditor.create({nodes, store, ownerOf, nodeAddress, isDeleted, reviewedFor:id=>data.projects.find(p=>p.root_id===id)?.reviewed_inputs, jumpTo, references, embeddedEdits, refresh: refreshUI, redraw: redrawDetail, publishedRelatedFiles, notify, recordChange, markChangeUndone});
+    const embeddedNodes = (embeddedWorkspace.custom_nodes || []).filter(record => globalThis.ResearchCustomNodes.valid(record));
+    const embeddedTrash = (embeddedWorkspace.trash || []).filter(record => globalThis.ResearchNodeTrash.valid(record));
+    const embeddedWork = (embeddedWorkspace.work_status || []).filter(record => globalThis.ResearchWorkStatus.valid(record));
+    const workStatus = globalThis.ResearchWorkStatus.create({nodes, store, ownerOf, embeddedWork});
+    const nodeTrash = globalThis.ResearchNodeTrash.create({store, nodes, ownerOf, branch: visibleBranch, isDeleted,
+      recordChange, markChangeUndone, projectTrash, restoreProject: id => changeProjectState(id,true)});
+    const canCreateChild = (id, projectId = ownerOf(id)) => nodes.has(id) && ownerOf(id) === projectId && !nodes.get(id).reference_to && !isDeleted(id);
+    const projectCreator=globalThis.ResearchProjectCreator.create({store,notify,refreshPage,
+      restoreFocus:()=>document.getElementById('new-project')?.focus()});
+    const nodeCreator = globalThis.ResearchCustomNodes.create({store, projectTitle: id => nodes.get(id).title,
+      parentTitle: id => nodes.get(id).title, canCreateChild, notify,
+      depthNotice: parent => ResearchNodeLayout.depthNotice(nodes, parent),
+      afterCreate: (id, parentId) => { jumpTo(id); notify(parentId ? tr('子分支已创建。') : tr('节点已创建，尚未连接；可拖动归类。')); },
+      restoreFocus: () => document.getElementById('map-viewport').focus({preventScroll: true})});
+    let draft = null, dirty = false, saving = false, menuReturnFocus = null, runEffortVersion = 0;
+    const publicationSignature = globalThis.ResearchInteractionStore.publicationSnapshot;
+    let loadedPublication = publicationSignature(document.getElementById('research-data').textContent);
+    store.onSnapshotCommit = (id,base,{previous,current}) => {
+      // A local confirmation has already updated the open map and its dialog.
+      // Keep detecting a rebuild, external intake, or another project's commit.
+      if (publicationSignature(previous) !== loadedPublication) return;
+      const old = JSON.parse(previous), peers = ps => ps.filter(p => p.root_id !== id);
+      const before = old.projects.find(p => p.root_id === id), after = current.projects.find(p => p.root_id === id);
+      if (!after || after.base_revision !== base.revision || !ResearchReview.equal(peers(old.projects),peers(current.projects)) ||
+          !ResearchReview.equal(before?.research_changes,after.research_changes)) return;
+      loadedPublication = publicationSignature(JSON.stringify(current));
+    };
+    let checkedPublication = null;
+    let publicationPending = false;
+    let publicationChecking = false;
+    let publicationReloading = false;
+    function refreshIsSafe() {
+      const focused = document.activeElement;
+      return !document.hidden && menu.hidden && !document.querySelector('dialog[open]') &&
+        !focused?.matches('input,textarea,select') && !focused?.isContentEditable &&
+        !dirty && !saving && !store.htmlSync && !nodeEditor.busy() && !nodeCreator.busy() &&
+        !changingProject && !projectCreator.busy() && !nodeTrash.busy() && !workStatus.busy() &&
+        runner.canReloadPublication() && canRefreshPage();
+    }
+    function requestPublicationCheck() {
+      publicationPending = true;
+      return checkPublishedPage();
+    }
+    function checkLocalOperations() {
+      if (document.hidden || store.pendingRestore) return;
+      if (store.ready) {
+        store.checkBasic();
+      } else if (store.bridgeLost && globalThis.ResearchWorkspaceBridge &&
+                 (store.bridgeRetries || 0) < 3 && Date.now() >= (store.nextBridgeRetry || 0)) {
+        store.bridgeRetries = (store.bridgeRetries || 0) + 1;
+        store.nextBridgeRetry = Date.now() + 4500;
+        store.restoring = store.restore();
+      }
+    }
+    async function checkPublishedPage() {
+      checkLocalOperations();
+      if (publicationChecking || publicationReloading || !store.ready || !store.overviewRoot || !refreshIsSafe()) return;
+      publicationChecking = true;
+      const forceRead = publicationPending;
+      publicationPending = false;
+      try {
+        const publication = await store.publishedContent(forceRead ? null : checkedPublication);
+        if (!publication || publication.root !== store.overviewRoot || !refreshIsSafe()) {
+          publicationPending ||= forceRead;
+          return;
+        }
+        checkedPublication = publication;
+        if (publication.snapshot !== loadedPublication) {
+          publicationReloading = true;
+          refreshPage();
+        }
+      } catch (_) {
+        // The file may be changing, or the directory may need authorization again.
+        publicationPending ||= forceRead;
+        publicationReloading = false;
+      } finally {
+        publicationChecking = false;
+      }
+    }
+    let managerScope = null, editorReturnScope, editorReturnAgent = false, taskRecordsSignature, taskRecordProject = '', historyProject = '';
+    const topButton = button(tr('笔记'), 'text-button interaction-open', () => showManager({kind: 'note'}));
+    const editsButton = button(tr('修改记录'), 'text-button', () => showManager({kind: 'edits'})); editsButton.id = 'node-edits-open';
+    const topbar = document.querySelector('.topbar-right');
+    topbar.prepend(topbar.querySelector('#todo-open'), topbar.querySelector('.agent-open'), topButton, editsButton, topbar.querySelector('#open-node-trash'));
+
+    const updateNotice = ResearchProgramUpdate.create({build:data.build,store,refreshPage,notify,ready:()=>!dirty && !saving &&
+      !changingProject && !nodeEditor.busy() && !nodeCreator.busy() && !nodeTrash.busy() &&
+      !projectCreator.busy() && !workStatus.busy() && runner.canReloadPublication() && canRefreshPage()});
+
+    const connectionArea = el('div', 'connection-area');
+    const connectionPanel = el('section', 'connection-panel');
+    connectionPanel.id = 'connection-panel';
+    connectionPanel.hidden = true;
+    connectionPanel.setAttribute('aria-label', tr('连接状态'));
+    const connectionButton = button(tr('连接状态'), 'text-button connection-open', () => openConnections());
+    connectionButton.id = 'connection-open';
+    connectionButton.setAttribute('aria-expanded', 'false');
+    connectionButton.setAttribute('aria-controls', connectionPanel.id);
+    connectionArea.append(connectionButton, connectionPanel);
+    topbar.insertBefore(connectionArea, topbar.querySelector('#personalization'));
+
+    const fileState = el('p', 'connection-state'); fileState.id = 'connection-files-state';
+    const aiState = el('p', 'connection-state'); aiState.id = 'connection-ai-state';
+    const fileConnect = button(tr`连接${tr.brand()}目录`, 'comment-primary connection-connect', () => connectFiles(store.ready));
+    const chooseDirectory = button(tr('选择其他目录'), 'toolbar-button', () => connectFiles(true));
+    const aiLaunch = el('a', 'agent-service-start', tr('启动本机服务')); aiLaunch.href = `${workspaceScheme}://start`;
+    for (const control of [fileConnect, chooseDirectory, aiLaunch]) control.dataset.browserInput = '';
+    const launchState = el('p', 'connection-detail'); launchState.setAttribute('role', 'status');
+    aiLaunch.addEventListener('click', event => { if (!runner.requestLaunch()) event.preventDefault(); });
+    function connectionRow(label, state, ...actions) {
+      const row = el('section', 'connection-row'), info = el('div', '');
+      info.append(el('h3', '', label), state);
+      const controls = el('div', 'connection-actions'); controls.append(...actions);
+      row.append(info, controls);
+      return row;
+    }
+    connectionPanel.append(connectionRow(tr('本地文件'), fileState, fileConnect, chooseDirectory),
+      connectionRow(tr('本机 AI 服务'), aiState, aiLaunch), launchState);
+
+    const basicHint = el('p', 'connection-detail');
+    basicHint.id = 'connection-basic-hint';
+    basicHint.setAttribute('role', 'status');
+    fileState.after(basicHint);
+    store.basicChanged = () => {
+      renderConnections();
+      if (store.basicOnline()) updateNotice(store.basicStatus.program_update);
+    };
+    const capacity = el('p', 'connection-detail');
+    capacity.id = 'connection-page-size';
+    capacity.hidden = true;
+    connectionPanel.append(capacity);
+    const pageReminderKey = 'helm-page-size-warned:' + location.pathname;
+    let pageWarned = false;
+    if (globalThis.ResearchWorkspaceBridge) {
+      globalThis.ResearchWorkspaceBridge.onPageSize = ({bytes, near, over}) => {
+        const size = (bytes / 1024 ** 2).toFixed(1);
+        capacity.textContent = !near ? '' : over
+          ? tr('网页同步请求超过 128 MiB，自动同步受限。请在舰桥目录运行构建脚本重建网页。')
+          : tr`网页同步请求约 ${size} MiB，上限为 128 MiB。建议将长文放在外部材料中。`;
+        renderConnections();
+        if (!near || over || pageWarned) return;
+        pageWarned = true;
+        try {
+          if (localStorage.getItem(pageReminderKey)) return;
+          localStorage.setItem(pageReminderKey, '1');
+        } catch (_) { /* Remind once per page if browser storage is disabled. */ }
+        notify(capacity.textContent);
+      };
+    }
+
+    function positionConnections() {
+      if (connectionPanel.hidden || !connectionButton.getClientRects().length) { closeConnections(); return; }
+      const anchor = connectionButton.getBoundingClientRect();
+      const left = Math.max(8, Math.min(anchor.right - connectionPanel.offsetWidth, innerWidth - connectionPanel.offsetWidth - 8));
+      connectionPanel.style.left = `${left}px`;
+      connectionPanel.style.top = `${anchor.bottom}px`;
+      connectionPanel.style.maxHeight = `${Math.max(0, innerHeight - anchor.bottom - 8)}px`;
+    }
+    function openConnections() {
+      if (!connectionPanel.hidden) return;
+      renderConnections();
+      connectionPanel.hidden = false;
+      connectionButton.setAttribute('aria-expanded', 'true');
+      positionConnections();
+      runner.poll();
+      checkLocalOperations();
+    }
+    function showConnections() {
+      revealTopbar();
+      connectionButton.focus({preventScroll: true});
+      openConnections();
+    }
+    async function locateFile(file, control, ref = null, folder = false) {
+      if (control.getAttribute('aria-busy') === 'true') return;
+      if (!store.ready || !store.overviewRoot) {
+        showConnections();
+        notify(tr`请先连接当前网页所在的${tr.brand()}目录，再点「${control.textContent}」。`);
+        return;
+      }
+      const id = crypto.randomUUID();
+      control.setAttribute('aria-busy', 'true');
+      try {
+        // Keep the external launch inside the click gesture. The launcher waits
+        // for this exact request to be saved in the authorized directory.
+        window.location.href = aiLaunch.protocol + '//locate-file/' + id;
+        await store.locateFile(id, file.href, ref, folder);
+      } catch (error) {
+        notify(error.message, {error: true});
+      } finally {
+        control.removeAttribute('aria-busy');
+      }
+    }
+    function closeConnections() {
+      connectionPanel.hidden = true;
+      connectionButton.setAttribute('aria-expanded', 'false');
+    }
+    connectionArea.addEventListener('pointerenter', event => { if (event.pointerType !== 'touch') openConnections(); });
+    connectionArea.addEventListener('pointerleave', event => { if (event.pointerType !== 'touch') closeConnections(); });
+    connectionArea.addEventListener('focusout', event => {
+      if (event.relatedTarget && !connectionArea.contains(event.relatedTarget) && !connectionArea.matches(':hover')) closeConnections();
+    });
+    document.addEventListener('pointerdown', event => {
+      if (!connectionArea.contains(event.target)) closeConnections();
+    }, true);
+    document.addEventListener('keydown', event => {
+      if (event.key !== 'Escape' || connectionPanel.hidden || !connectionButton.getClientRects().length) return;
+      if (document.querySelector('dialog:modal')) { closeConnections(); return; }
+      event.preventDefault(); event.stopImmediatePropagation();
+      if (connectionPanel.contains(document.activeElement)) connectionButton.focus({preventScroll:true});
+      closeConnections();
+    }, true);
+    window.addEventListener('blur', closeConnections);
+    window.addEventListener('resize', positionConnections);
+    window.addEventListener('scroll', positionConnections, {passive: true});
+
+    async function connectFiles(reselect) {
+      fileConnect.disabled = chooseDirectory.disabled = true;
+      try { await store.connect(reselect); await runner.poll(); }
+      catch (error) {
+        renderConnections();
+        notify(error.name === 'AbortError' ? tr('已取消目录选择。') : error.message, {error: error.name !== 'AbortError'});
+      } finally { fileConnect.disabled = chooseDirectory.disabled = false; }
+    }
+    function renderConnections() {
+      const remembered = store.rememberedDirectory;
+      const files = store.ready ? (store.overviewRoot ? tr('已连接') : tr('仅连接记录目录')) : remembered ? tr('待授权') : tr('未连接');
+      const ai = runner.connectionStatus();
+      fileState.dataset.state = store.ready && store.overviewRoot ? 'connected' : remembered ? 'waiting' : 'offline';
+      fileState.textContent = files;
+      const interrupted = store.bridgeLost && !store.ready;
+      const unavailable = store.ready && store.overviewRoot && store.basicFailures && !store.basicOnline();
+      const hint = interrupted ? tr('本机目录连接中断。') + store.recoveryHint :
+        unavailable ? tr('目录已连接，基础服务暂不可用。') + store.recoveryHint : '';
+      if (basicHint.textContent !== hint) basicHint.textContent = hint;
+      basicHint.hidden = !hint;
+      aiState.dataset.state = ai.state;
+      aiState.textContent = ai.text;
+      connectionButton.dataset.state = ai.state === 'connected' && store.overviewRoot ? 'connected' : remembered ? 'partial' : 'offline';
+      capacity.hidden = !store.overviewRoot?.launcher || !capacity.textContent;
+      connectionButton.classList.toggle('page-size-hint', !capacity.hidden);
+      connectionButton.setAttribute('aria-label', tr`连接状态，本地文件 ${files}，AI 服务 ${ai.text}` +
+        (basicHint.hidden ? '' : tr('，') + basicHint.textContent) + (capacity.hidden ? '' : tr('，') + capacity.textContent));
+      fileConnect.textContent = store.ready ? (store.overviewRoot ? tr('更换目录') : tr`连接${tr.brand()}目录`) : remembered ? tr('重新授权') : tr`连接${tr.brand()}目录`;
+      chooseDirectory.hidden = store.ready || !remembered;
+      aiLaunch.hidden = ai.state === 'connected' || ai.state === 'waiting';
+      aiLaunch.textContent = ai.launching ? tr('正在启动…') : tr('启动本机服务');
+      aiLaunch.setAttribute('aria-disabled', String(ai.launching));
+      launchState.textContent = ai.detail || '';
+      launchState.hidden = !ai.detail;
+    }
+    renderConnections();
+
+    function message(error) {
+      if (error.name === 'AbortError') return tr('已取消选择，文字仍是未保存的草稿。');
+      if (['NotAllowedError', 'SecurityError'].includes(error.name)) return tr('浏览器未允许读写，请从「连接状态」重新授权；草稿已保留。');
+      return error.message || String(error);
+    }
+    function outputIsRead(key) {
+      if (readOutputs.has(key)) return true;
+      try {
+        if (localStorage.getItem(key) === '1') { readOutputs.add(key); return true; }
+      } catch (_) { /* Keep unread state for the current page. */ }
+      return false;
+    }
+    function rememberReadOutput(key) {
+      readOutputs.add(key);
+      try { localStorage.setItem(key, '1'); } catch (_) { /* Keep unread state for the current page. */ }
+    }
+    const outputKey = (id, revision) => `${readOutputPrefix}${id}.r${revision}`;
+    // Aggregate once after records and reference targets are synchronized.
+    // Map cards and outline rows only need counts, not sorted record lists.
+    function syncRecordIndicators() {
+      unreadByNode.clear();
+      countsByNode.clear();
+      if (!store.ready || store.loadedDirectory !== store.directory) return;
+      const firstScan = !outputIsRead(outputTrackingKey);
+      for (const record of store.records) {
+        if (record.deleted) continue;
+        const nodeId = references.identity(record.node_id);
+        let counts = countsByNode.get(nodeId);
+        if (!counts) {
+          counts = {notes: 0, requests: 0, archived: 0};
+          countsByNode.set(nodeId, counts);
+        }
+        if (record.kind === 'note') { counts.notes++; continue; }
+        if (store.resultFor(record)?.status !== 'done') { counts.requests++; continue; }
+        counts.archived++;
+        const key = outputKey(record.id, record.revision);
+        if (outputIsRead(key)) continue;
+        if (firstScan) { rememberReadOutput(key); continue; }
+        if (!unreadByNode.has(nodeId)) unreadByNode.set(nodeId, new Map());
+        unreadByNode.get(nodeId).set(record.id, key);
+      }
+      if (firstScan) rememberReadOutput(outputTrackingKey);
+    }
+    function markOutputsRead(nodeId, recordId = null) {
+      const nodeKey = references.identity(nodeId);
+      const unread = unreadByNode.get(nodeKey);
+      if (!unread?.size || (recordId && !unread.has(recordId))) return;
+      const ids = recordId ? [recordId] : [...unread.keys()];
+      for (const id of ids) {
+        rememberReadOutput(unread.get(id));
+        unread.delete(id);
+      }
+      if (!unread.size) unreadByNode.delete(nodeKey);
+      decorate();
+    }
+    window.addEventListener('storage', event => {
+      if (event.storageArea !== localStorage || !event.key?.startsWith(readOutputPrefix) || event.newValue !== '1') return;
+      readOutputs.add(event.key);
+      if (event.key !== outputTrackingKey) { syncRecordIndicators(); decorate(); }
+    });
+    function refreshUI() {
+      searchRecords = null;
+      if (!menu.hidden && (menuReturnFocus?.closest('.comment-record') || menu.matches('[data-related-files],[data-related-nodes]'))) closeMenu();
+      if (store.ready && store.nodeStyle !== undefined) applyStoredNodeStyle(store.nodeStyle);
+      const workspaceChanged = syncWorkspace(store.workbench);
+      const customNodesChanged = syncCustomNodes(store.ready ? store.customNodes : embeddedNodes);
+      let nodeEditsChanged = nodeEditor.apply();
+      const workStatusChanged = workStatus.apply();
+      nodeEditsChanged = references.sync() || nodeEditsChanged;
+      syncRecordIndicators();
+      const trashChanged = syncNodeTrash(store.ready ? store.nodeTrash : embeddedTrash);
+      nodeTrash.refresh();
+      topButton.title = store.ready ? tr('点击管理笔记') : tr`连接${tr.brand()}目录后可保存笔记`;
+      renderConnections();
+      if (manager.open) fillManager();
+      renderTaskRecords();
+      onChange({nodeEditsChanged, customNodesChanged, trashChanged, workStatusChanged, workspaceChanged});
+    }
+    async function closeEditor(destination = null, event) {
+      if (saving) return;
+      if (dirty && !await globalThis.ResearchDismiss.confirm(draft?.cached ? tr('有尚未写入文件的文字。关闭编辑窗口？草稿会保留在当前浏览器会话中。') : tr('有尚未保存的文字，浏览器也未能暂存草稿。关闭会丢失这些文字，仍要关闭？'), globalThis.ResearchDismiss.anchor(event), tr('关闭编辑'), {discardLabel: draft?.cached ? '' : tr('放弃并关闭')})) return;
+      editor.close(); draft = null; dirty = false;
+      const returnAgent = editorReturnAgent, returnScope = editorReturnScope;
+      editorReturnAgent = false; editorReturnScope = undefined;
+      if (destination === 'connections') showConnections();
+      else if (destination === 'tasks' || returnAgent) runner.open();
+      else if (returnScope) showManager(returnScope);
+    }
+    globalThis.ResearchDismiss.bind(editor, event => closeEditor(null, event));
+    globalThis.ResearchDismiss.bind(manager);
+    globalThis.ResearchDismiss.bind(menu, () => closeMenu(true), () => !menu.hidden);
+    window.addEventListener('beforeunload', event => { if (dirty || saving || store.htmlSync || changingProject) { event.preventDefault(); event.returnValue = ''; } });
+    const draftKey = (nodeId, kind, id) => `atlas-comment-draft:${nodeId}:${kind}:${id || 'new'}`;
+    function updateProcessButton() {
+      const controls = document.querySelectorAll('#comment-save-run, #comment-save-new');
+      if (!controls.length) return;
+      const submitted = !dirty && draft?.submittedRevision && draft.submittedRevision === draft.original?.revision;
+      for (const control of controls) control.disabled = saving || !!submitted || !!draft?.runOptionsPending;
+      const effort = document.getElementById('comment-run-effort');
+      if (effort) effort.disabled = saving || !!submitted || !!draft?.runOptionsPending || !draft?.runEffortReady;
+      const model = document.getElementById('comment-run-model');
+      if (model) model.disabled = saving || !!submitted || !draft?.runModelReady;
+    }
+    async function refreshRunEffort({modelChanged = false} = {}) {
+      if (!editor.open || !draft || draft.kind !== 'request' || saving) return;
+      const current = draft, version = ++runEffortVersion;
+      if (modelChanged) { current.runOptionsPending = true; updateProcessButton(); }
+      const select = document.getElementById('comment-run-effort'), hint = document.getElementById('comment-run-effort-hint');
+      const modelSelect = document.getElementById('comment-run-model');
+      try {
+        const options = await runner.effortOptions(current.nodeId, {model: current.runModel || undefined});
+        if (!editor.open || draft !== current || version !== runEffortVersion || saving) return;
+        const modelSignature = JSON.stringify([options.models, options.savedModel, options.defaultModel, options.online, current.runModel]);
+        if (modelSelect.dataset.options !== modelSignature) {
+          const inheritedModel = options.savedModel || options.defaultModel;
+          const fallback = el('option', '', tr`沿用全局默认${inheritedModel ? tr`（${inheritedModel}）` : ''}`); fallback.value = '';
+          modelSelect.replaceChildren(fallback);
+          for (const model of options.models) { const option = el('option', '', model.name); option.value = model.model; modelSelect.append(option); }
+          if (current.runModel && !options.models.some(model => model.model === current.runModel)) {
+            const option = el('option', '', tr`${current.runModel}（${options.online ? tr('当前不可用') : tr('连接后核对')}）`);
+            option.value = current.runModel; option.disabled = true; modelSelect.append(option);
+          }
+          modelSelect.value = current.runModel; modelSelect.dataset.options = modelSignature;
+        }
+        if (current.runOptionsPending && current.runEffort && !options.efforts.includes(current.runEffort)) {
+          current.runEffort = ''; storeDraft();
+        }
+        const chosen = current.runEffort || '', inherited = options.saved || options.defaultEffort;
+        const signature = JSON.stringify([options, chosen]);
+        if (select.dataset.options !== signature) {
+          const fallback = el('option', '', tr`沿用全局默认${inherited ? tr`（${inherited}）` : ''}`); fallback.value = '';
+          select.replaceChildren(fallback);
+          for (const value of options.efforts) { const option = el('option', '', value); option.value = value; select.append(option); }
+          if (chosen && !options.efforts.includes(chosen)) {
+            const option = el('option', '', tr`${chosen}（${options.online ? tr('当前不可用') : tr('连接后核对')}）`);
+            option.value = chosen; option.disabled = true; select.append(option);
+          }
+          select.value = chosen; select.dataset.options = signature;
+        }
+        current.runOptionsPending = false; current.runEffortReady = options.online;
+        current.runModelReady = options.modelReady;
+        hint.textContent = !options.online ? tr('连接本机服务后可选模型和推理强度。') : (!options.modelReady ? tr('当前服务未提供模型列表，请更新本机服务后选择模型。') : '');
+        hint.hidden = !hint.textContent;
+        updateProcessButton();
+      } catch (error) {
+        if (!editor.open || draft !== current || version !== runEffortVersion || saving) return;
+        current.runOptionsPending = false; current.runModelReady = current.runEffortReady = false; updateProcessButton();
+        hint.textContent = tr`模型与推理强度读取失败：${error.message}`; hint.hidden = false;
+      }
+    }
+    setInterval(() => { if (editor.open && !saving) refreshRunEffort(); }, 2000);
+    function storeDraft() {
+      if (!draft) return;
+      draft.body = document.getElementById('comment-body').value;
+      dirty = draft.body !== (draft.original?.body || '');
+      try {
+        sessionStorage.setItem(draft.key, JSON.stringify({body: draft.body,
+          runModel: draft.runModel || undefined, runEffort: draft.runEffort || undefined}));
+        draft.cached = true;
+      } catch (_) { draft.cached = false; }
+      const state = document.getElementById('comment-save-state'); state.textContent = dirty ? tr('未保存到文件') : (draft.original ? tr('当前内容已保存') : tr('填写后点击保存')); state.dataset.state = dirty ? 'unsaved' : 'saved';
+      updateProcessButton();
+    }
+    async function finishDetailsBeforeTask() {
+      if (await nodeEditor.save()) return true;
+      notify(tr('节点详情尚未保存，请完成保存后再提交 AI 任务。'), {error: true});
+      return false;
+    }
+    async function openEditor(entryId, kind, original = null) {
+      if (kind === 'request' && nodeEditor.busy() && !await finishDetailsBeforeTask()) return;
+      editorReturnAgent = runner.isOpen(); if (editorReturnAgent) runner.close();
+      editorReturnScope = manager.open && managerScope ? {...managerScope} : undefined;
+      closeMenu(); if (manager.open) manager.close();
+      const node = nodes.get(entryId);
+      if (node) jumpTo(entryId);
+      const nodeId = original?.node_id || references.identity(entryId);
+      const key = draftKey(nodeId, kind, original?.id);
+      let cached;
+      try { cached = JSON.parse(sessionStorage.getItem(key)); } catch (_) { /* Start from the saved record. */ }
+      draft = {nodeId, entryId, kind, original, key, runModel: cached?.runModel || '', runEffort: cached?.runEffort || '', body: cached?.body ?? original?.body ?? ''};
+      editor.replaceChildren();
+      const header = el('div', 'comment-dialog-header');
+      header.append(el('h2', '', kind === 'note' ? (original ? tr('编辑笔记') : tr('添加笔记')) : (original ? tr('编辑AI任务') : tr('添加AI任务'))));
+      const body = el('div', 'dialog-body');
+      editor.append(header, body);
+      body.append(el('p', 'comment-node-label', node?.title || original?.node_title || nodeId));
+      const fieldLabel = el('label', 'comment-field-label', kind === 'note' ? tr('笔记内容') : tr('AI任务内容')); fieldLabel.htmlFor = 'comment-body';
+      const input = el('textarea', 'comment-body'); input.id = 'comment-body'; input.value = draft.body; input.rows = 8;
+      input.placeholder = kind === 'note' ? tr('记录想法、线索或以后想回看的内容……') : tr('写清要做什么、范围和完成条件。保存后由 AI 接手处理。');
+      input.addEventListener('input', storeDraft);
+      input.addEventListener('keydown', event => { if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') { event.preventDefault(); if (!saving) saveEditor(); } });
+      const state = el('p', 'comment-save-state'); state.id = 'comment-save-state'; state.setAttribute('role', 'status');
+      body.append(fieldLabel, input);
+      if (kind === 'note') {
+        const destination = el('p', 'comment-help', store.ready ? tr`保存到已连接的“${store.directory.name}”目录。` : tr`首次保存请选择当前 HTML 所在的${tr.brand()}文件夹，并允许浏览器读写。`);
+        destination.id = 'comment-destination'; body.append(destination);
+      }
+      if (kind === 'request') body.append(el('p', 'comment-help', tr('处理任务会沿用项目对话。选「保存并在新对话处理」可单独开一个对话，与其他任务并行处理。')));
+      const actions = el('div', 'comment-editor-actions');
+      const save = button(store.ready ? tr('保存') : tr('连接目录并保存'), 'comment-primary', () => saveEditor()); save.id = 'comment-save';
+      actions.append(save);
+      if (kind === 'request') {
+        const process = button(tr('保存并处理任务'), 'comment-primary comment-save-run', () => saveEditor('project')); process.id = 'comment-save-run';
+        const separate = button(tr('保存并在新对话处理'), 'comment-primary comment-save-run', () => saveEditor('new')); separate.id = 'comment-save-new';
+        actions.append(process, separate);
+        const connections = button(tr('查看连接状态'), 'toolbar-button', event => closeEditor('connections', event));
+        connections.id = 'comment-run-connections'; connections.hidden = true; actions.append(connections);
+      }
+      actions.append(el('span', 'comment-help', tr('Ctrl + S 保存')));
+      const footer = el('div', 'dialog-footer'); footer.append(state);
+      if (kind === 'request') {
+        const settings = el('div', 'comment-run-settings');
+        const modelLabel = el('label', '', tr('模型')), modelSelect = el('select'); modelSelect.id = 'comment-run-model';
+        modelSelect.title = tr('仅用于本次提交；全局默认值在右上角「AI任务」中设置。');
+        const modelFallback = el('option', '', tr('沿用全局默认')); modelFallback.value = ''; modelSelect.append(modelFallback); modelSelect.disabled = true;
+        modelSelect.addEventListener('change', () => { draft.runModel = modelSelect.value; storeDraft(); refreshRunEffort({modelChanged: true}); });
+        modelLabel.append(modelSelect);
+        const label = el('label', '', tr('推理强度')), select = el('select'); select.id = 'comment-run-effort';
+        select.title = tr('仅用于本次提交；全局默认值在右上角「AI任务」中设置。');
+        const fallback = el('option', '', tr('沿用全局默认')); fallback.value = ''; select.append(fallback); select.disabled = true;
+        select.addEventListener('change', () => { draft.runEffort = select.value; storeDraft(); }); label.append(select);
+        const hint = el('p', 'comment-help'); hint.id = 'comment-run-effort-hint'; hint.hidden = true; hint.setAttribute('role', 'status');
+        select.setAttribute('aria-describedby', hint.id); modelSelect.setAttribute('aria-describedby', hint.id);
+        settings.append(modelLabel, label); fieldLabel.before(settings, hint);
+      }
+      footer.append(actions); editor.append(footer);
+      if (!editor.open) editor.showModal();
+      storeDraft(); input.focus({preventScroll: true}); refreshRunEffort();
+    }
+    async function saveEditor(sessionMode = null) {
+      if (!draft || saving) return;
+      const state = document.getElementById('comment-save-state'), input = document.getElementById('comment-body'), save = document.getElementById('comment-save');
+      if (!input.value.trim()) { state.textContent = tr('请先填写内容。'); return; }
+      if (draft.original && !dirty && !sessionMode) { state.textContent = tr('当前内容已保存，无需重复保存。'); return; }
+      const model = draft.runModel || undefined, effort = draft.runEffort || undefined;
+      saving = true; save.disabled = true; input.disabled = true;
+      updateProcessButton();
+      const connections = document.getElementById('comment-run-connections'); if (connections) connections.hidden = true;
+      state.textContent = tr('正在保存……');
+      let committed = false;
+      try {
+        const node = nodes.get(draft.nodeId);
+        const record = {...draft.original, id: draft.original?.id || crypto.randomUUID(), kind: draft.kind,
+          project_id: draft.original?.project_id || ownerOf(draft.nodeId), node_id: draft.nodeId,
+          node_title: node?.title || draft.original?.node_title || draft.nodeId,
+          created_at: draft.original?.created_at || new Date().toISOString(), body: input.value, deleted: false};
+        if (draft.kind === 'request') {
+          record.request_type ??= 'task';
+          delete record.execution_project;
+          record.context = node ? {id: node.id, title: node.title, parent: node.parent, question: node.question, summary: node.summary, source_ids: node.source_ids} : draft.original?.context;
+          record.target_changes ??= [];
+        }
+        const saved = draft.original && !dirty ? draft.original : await store.save(record, draft.original);
+        committed = true;
+        try { sessionStorage.removeItem(draft.key); } catch (_) { /* The disk copy is authoritative. */ }
+        draft.original = saved; draft.key = draftKey(saved.node_id, saved.kind, saved.id);
+        dirty = false;
+        state.textContent = tr('已保存到本地文件'); state.dataset.state = 'saved'; save.textContent = tr('保存');
+        const destination = document.getElementById('comment-destination');
+        if (destination) destination.textContent = tr`保存到已连接的“${store.directory.name}”目录。`;
+        if (sessionMode && saved.kind === 'request') {
+          state.textContent = tr('已保存，正在提交任务……');
+          await runner.start(draft.entryId, saved, {model, effort, sessionMode});
+          draft.submittedRevision = saved.revision;
+          const progress = el('a', 'comment-progress-link', tr('AI任务'));
+          progress.href = '#node-agent-dialog';
+          progress.addEventListener('click', event => {
+            event.preventDefault();
+            closeEditor('tasks');
+          });
+          const submitted = sessionMode === 'new' ? tr('已保存并提交到新对话') : tr('已保存并提交任务');
+          state.replaceChildren(tr`${submitted}，可从顶部「`, progress, tr('」查看进度。'));
+        }
+        // The fixed footer already reports the completed disk write.
+      } catch (error) {
+        state.textContent = committed ? tr`留言已保存，任务未提交：${error.message}` : tr`${message(error)}（尚未保存）`; state.dataset.state = 'error';
+        if (connections && error.code === 'SERVICE_OFFLINE') connections.hidden = false;
+      }
+      finally { saving = false; save.disabled = false; input.disabled = false; updateProcessButton(); }
+    }
+    function handoffPath(relative) {
+      const url = new URL(relative, document.baseURI);
+      if (url.protocol !== 'file:') return url.href;
+      const path = decodeURIComponent(url.pathname);
+      return url.host ? '//' + url.host + path : path.replace(/^\/(?=[a-z]:\/)/i, '');
+    }
+    function handoffText(record) {
+      const claim = store.claimFor(record);
+      const entry = handoffPath(data.build.interaction_entry), base = entry.replaceAll('\\', '/').replace(/\/README\.md$/, '');
+      const overview = base.slice(0, base.lastIndexOf('/'));
+      const editing = record.agent_role === 'overview-editor';
+      const project = data.projects.find(p => p.root_id === record.project_id);
+      const versioned = project?.base_revision;
+      const lines = [`请按接手入口处理这条${workspaceLabel}留言：${entry}`, `任务 ID：${record.id}；复制时版本：${record.revision}。执行前重读原文，以最新版本为准。`, `原文：${base}/requests/${record.id}.json`, `留言位置：${record.node_title}`];
+      lines.push('运行舰桥脚本时，python 指舰桥目录下的 runtime/python/python.exe，缺失时才用系统 Python。');
+      if (versioned) lines.push(`开工时读取当前节点：python "${overview}/tools/overview_assistant.py" node "${record.node_id}" --disk`, 'effective_node 是已保存的当前正文，pending_research 列出待确认的项目提交。');
+      if (editing) {
+        const editorDirectory = `${overview}/agents/overview-editor`;
+        lines.push(`任务角色：独立${workspaceLabel}编辑 agent；请在独立会话执行。`, `工作目录：${editorDirectory}`, `必读规范：${editorDirectory}/AGENTS.md。只整理选中节点详情，按需核对相关记录，不要求全量读取研究或${workspaceLabel}软件状态。`);
+        if (versioned) lines.push('认领后重读当前正文，用任务工具 save-edit --id 留言ID --token 认领token --fields-file 改写稿.json。程序保存到 interactions/node-edits 并保留撤销记录。');
+      }
+      if (project) {
+        const research = overview.slice(0, overview.lastIndexOf('/'));
+        const directory = `${research}/${project.directory}`;
+        lines.push(`${editing ? '来源项目目录' : '工作目录'}：${directory}`, `必读规则：${directory}/AGENTS.md`);
+        if (!editing) lines.push(`当前状态：${research}/${project.state_path}`);
+      }
+      if (claim?.status === 'active') lines.push(`目前由 ${claim.owner} 认领版本 ${claim.request_revision}；先核对交接，不重复执行。`);
+      if (store.resultFor(record)?.status === 'blocked') lines.push(`本轮处理记录：${base}/results/${record.id}.r${record.revision}.json。请先核对已有修改，再继续未完成的部分。`);
+      if (!editing && versioned) lines.push(`只读任务直接回答。涉及研究进展时更新项目记录，若要提交${workspaceLabel}正文，使用 build.py --propose。`);
+      lines.push(editing ? '先读取编辑规范、核对目标节点最新内容和必要来源，运行 claim 认领后修改。' : '先按入口核对用户安排、完成条件及 AGENTS.md / STATE.md，运行 claim 认领后再修改文件。', '完成条件：满足下列留言的明确要求，给出验证结果；含糊之处先澄清。', '验证后用认领 token 写回对应版本 results；中断时 release 并留下接续说明。', `任务工具：${handoffPath(data.build.task_tool)}`, '用户留言原文：', record.body);
+      return lines.join('\n');
+    }
+    async function copyTask(record, card) {
+      const text = handoffText(record);
+      try { await navigator.clipboard.writeText(text); notify(tr('接手说明已复制，可粘贴到目标对话。')); }
+      catch (_) {
+        let field = card.querySelector('.comment-handoff-text');
+        if (!field) { field = el('textarea', 'comment-body comment-handoff-text'); field.readOnly = true; field.setAttribute('aria-label', tr('接手说明，可手动复制')); card.append(field); }
+        field.value = text; field.focus(); field.select(); notify(tr('浏览器未允许自动复制，接手说明已选中，请按 Ctrl+C。'));
+      }
+    }
+    function openTaskInNode(card, record) {
+      closeMenu();
+      card?.closest('dialog[open]')?.close();
+      showNodeRecords(record.node_id, record.id, record.kind);
+    }
+    function assistantTasks({id, node, query}) {
+      const needle = typeof query === 'string' ? query.trim().toLocaleLowerCase() : '';
+      const records = store.records.filter(record => record.kind === 'request' && !record.deleted &&
+        (!id || record.id === id) && (!node || references.identity(record.node_id) === references.identity(node)) &&
+        (!needle || record.body.toLocaleLowerCase().includes(needle)));
+      return records.sort((a, b) => b.updated_at.localeCompare(a.updated_at));
+    }
+    function assistantTaskInfo(record) {
+      const result = store.resultFor(record);
+      const claim = store.claimFor(record);
+      const app = globalThis.ResearchNodeAgent.appLink(result?.thread_id) ||
+        globalThis.ResearchNodeAgent.appLink(runner.threadForTask(record));
+      return {
+        app_url: app?.href, id: record.id, node_id: record.node_id, node_title: record.node_title,
+        path: nodeAddress(record.node_id).map(part => part.title).join(' / '),
+        revision: record.revision, preview: record.body.split('\n', 1)[0].slice(0, 140), updated_at: record.updated_at,
+        status: result?.status || (claim?.request_revision === record.revision ? claim.status : 'pending')
+      };
+    }
+    function assistantTask(id) {
+      if (typeof id !== 'string' || !id.trim()) throw new Error(tr('请提供 AI 任务 ID 或原文首行。'));
+      const [record] = assistantTasks({id});
+      if (record) return record;
+      const matches = assistantTasks({query: id}).filter(task => task.body.split('\n', 1)[0].trim() === id.trim());
+      if (matches.length === 1) return matches[0];
+      if (matches.length) throw new Error(tr`有 ${matches.length} 条任务首行相同，请用 tasks 查询并指定任务 ID。`);
+      throw new Error(tr('没有找到可用的 AI 任务，请重新查询。'));
+    }
+    function openAssistantTask(id) {
+      const record = assistantTask(id);
+      if (!nodes.has(record.node_id) || isDeleted(record.node_id)) throw new Error(tr('任务仍可读取，原节点目前无法定位。'));
+      const dialog = document.activeElement?.closest('dialog:modal') || [...document.querySelectorAll('dialog:modal')].at(-1);
+      if (dialog && dialog !== manager && dialog.id !== 'node-agent-dialog') throw new Error(tr('请先完成或关闭当前弹窗。'));
+      if (nodeEditor.editing()) throw new Error(tr('请先保存或收起当前节点编辑。'));
+      const selector = `[data-record-id="${CSS.escape(record.id)}"]`;
+      const card = dialog?.querySelector(selector);
+      if (dialog && !card) dialog.close();
+      openTaskInNode(card, record);
+      const target = document.getElementById('node-ai-task-records')?.querySelector(selector);
+      if (!target?.open) throw new Error(tr('节点已定位，任务记录未能展开。'));
+      return assistantTaskInfo(record);
+    }
+    async function withdrawRecord(record, origin) {
+      const note = record.kind === 'note';
+      if (!await globalThis.ResearchDismiss.confirm(note ? tr('删除这条笔记？') : tr('撤回这条 AI 留言？'), origin, note ? tr('删除') : tr('撤回'), {removal: true})) return;
+      try { await store.save({...record, deleted: true}, record); notify(tr('记录已移出显示列表。'), {origin}); }
+      catch (error) { notify(message(error), {error: true, origin}); }
+    }
+    function taskDeletionHistory(record) {
+      if (record?.kind !== 'request' || !Array.isArray(record.deletion_history)) return [];
+      return record.deletion_history.filter(row => row?.kind === 'task-delete' && typeof row.date === 'string' && row.data?.requestId === record.id);
+    }
+    async function deleteTask(record, origin) {
+      const active = store.claimFor(record)?.status === 'active' || runner.hasActiveTask(record.id);
+      const question = tr('删除这条 AI 任务？可在「修改记录」撤销，已有回执和 App 对话会保留。') +
+        (active ? tr('网页中正在处理该任务的批次会中断。') : '');
+      if (!await globalThis.ResearchDismiss.confirm(question, origin, tr('删除'), {removal: true})) return;
+      if (deletingTasks.has(record.id)) return;
+      deletingTasks.add(record.id);
+      try {
+        const history = changeHistory.record(taskDeletionHistory(record), {kind: 'task-delete', project: record.project_id,
+          nodeId: record.node_id, title: record.node_title || nodes.get(record.node_id)?.title || 'AI 任务',
+          description: record.body.trim().split('\n')[0].slice(0, 80), data: {requestId: record.id, revision: record.revision}});
+        await store.save({...record, deleted: true, deletion_id: history[0].id, deletion_history: history}, record, {preserveRevision: true});
+        notify(tr('任务已删除，可从「修改记录」恢复。'), {origin});
+      }
+      catch (error) { notify(tr`删除未完成。${error.message}`, {error: true, origin}); }
+      finally { deletingTasks.delete(record.id); }
+    }
+    async function applyTaskDeletion(entry, {redo}) {
+      await store.refresh();
+      const record = store.records.find(r => r.id === entry.data.requestId && r.kind === 'request');
+      const history = taskDeletionHistory(record);
+      const current = history.find(row => row.id === entry.id);
+      if (!current || current.data.revision !== record.revision || Boolean(current.undone) !== redo ||
+          (redo ? record.deleted : !record.deleted || record.deletion_id !== entry.id)) {
+        throw new Error(tr('任务或修改记录已变化，请重新核对。'));
+      }
+      const matches = row => row.id === entry.id;
+      const next = {...record, deleted: redo, deletion_history: redo ? changeHistory.markRedone(history, matches) : changeHistory.markUndone(history, matches)};
+      if (redo) next.deletion_id = entry.id;
+      else delete next.deletion_id;
+      await store.save(next, record, {preserveRevision: true});
+    }
+    async function retryTask(entryId, record, result, control, origin) {
+      if (!await globalThis.ResearchDismiss.confirm(tr('重新提交这条任务？之前写入的文件会保留，AI 会重新读取当前节点和任务。'), origin, tr('重新提交'))) return;
+      control.disabled = true;
+      try {
+        await runner.start(entryId, record, {sessionMode: result.continuation?.session_mode === 'new' ? 'new' : 'project', retryResult: result});
+        notify(tr('已提交重试，可从顶部「AI任务」查看进度。'), {origin});
+      } catch (error) {
+        notify(message(error), {error: true, origin});
+        if (error.code === 'SERVICE_OFFLINE') showConnections();
+      } finally { control.disabled = false; }
+    }
+    // These entries are only for the connected user's search, never the assistant or HTML snapshot.
+    let searchRecords = null;
+    const answerText = new WeakMap();
+    const recordKey = (record, part) => record.kind + '-' + record.id + '-' + part;
+    const visibleAnswer = result => result?.status === 'done' && typeof result.app_answer === 'string'
+      && result.app_answer.trim() ? result.app_answer : '';
+    function recordSearchEntries(nodeId) {
+      if (!store.ready || store.loadedDirectory !== store.directory) return [];
+      if (!searchRecords) {
+        searchRecords = new Map();
+        for (const record of store.records) {
+          if (record.deleted || archived.has(record.project_id)) continue;
+          const owner = references.identity(record.node_id);
+          if (!searchRecords.has(owner)) searchRecords.set(owner, []);
+          const entries = searchRecords.get(owner);
+          const add = (part, label, text) => {
+            if (text) entries.push({key:recordKey(record, part), label, text, record:true});
+          };
+          const note = record.kind === 'note';
+          add('body', note ? tr('笔记') : tr('AI 任务'), record.body);
+          if (note) continue;
+          const result = store.resultFor(record);
+          if (!result) continue;
+          const answer = visibleAnswer(result);
+          if (answer) entries.push({
+            key:recordKey(record, 'answer'), label:result.answer_batch_size > 1 ? tr('本批回答') : tr('AI 回答'), record:true,
+            get text() {
+              // Only parse answers in the searched project or branch.
+              if (!answerText.has(result)) answerText.set(result, globalThis.ResearchReceiptMarkdown.searchText(answer));
+              return answerText.get(result);
+            }
+          });
+          add('receipt', answer ? tr('补充记录') : tr('处理记录'), result.response);
+        }
+      }
+      return searchRecords.get(references.identity(nodeId)) || [];
+    }
+    function recordCard(record, showNode = false, entryId = record.node_id) {
+      const searchable = (element, part) => {
+        element.dataset.searchKey = recordKey(record, part);
+        return element;
+      };
+      const details = el('details', 'comment-record'); details.dataset.recordId = record.id;
+      const result = store.resultFor(record);
+      const isTask = record.kind === 'request';
+      const claim = isTask && store.claimFor(record), matching = claim?.request_revision === record.revision;
+      const blocked = result?.status === 'blocked', continuation = blocked ? result.continuation : null;
+      const terminal = result?.status === 'done' || blocked;
+      let state = record.kind === 'note' ? tr('笔记') : ({done: tr('已处理'), working: tr('处理中')}[result?.status] || tr('待处理'));
+      if (blocked) state = {failed: tr('处理失败'), stopped: tr('已停止')}[continuation?.status] || tr('待接续');
+      if (!terminal && claim?.status === 'active') state = matching ? tr('已认领') : tr('留言已更新，待交接');
+      if (!terminal && matching && claim?.status === 'released') state = tr('待接手');
+      recordCards.set(details, {record, threadId: result?.thread_id});
+      const summary = el('summary', '', state);
+      const preview = ` · ${record.body.split('\n')[0].slice(0, 80)}`;
+      summary.append(el('span', isTask ? 'comment-task-preview' : 'comment-note-preview', preview));
+      details.append(summary);
+      if (showNode) {
+        if (nodes.has(record.node_id)) {
+          if (isTask) details.append(button(record.node_title, 'comment-node-link', () => openTaskInNode(details, record)));
+          else summary.append(el('span', 'note-node-name', record.node_title));
+        }
+        else details.append(el('p', 'comment-help', tr`原节点：${record.node_title}（当前图中已不存在，记录仍保留）`));
+      }
+      if (isTask) {
+        const task = el('section', 'comment-task');
+        task.append(el('h4', '', tr('任务')), searchable(el('div', 'comment-task-body', record.body), 'body'));
+        details.append(task);
+      } else {
+        details.append(searchable(el('p', 'comment-record-body', record.body), 'body'));
+      }
+      const saved = new Date(record.updated_at);
+      const stamp = el('time', 'comment-help');
+      if (Number.isFinite(saved.getTime())) stamp.dateTime = saved.toISOString();
+      const fullDate = tr('保存于 ') + saved.toLocaleString('zh-CN', {hour12:false});
+      const shortDate = saved.toLocaleString('zh-CN', {year:'numeric', month:'numeric', day:'numeric', hour:'2-digit', minute:'2-digit', hour12:false});
+      const actions = el('div', 'comment-record-actions');
+      if (isTask) {
+        const meta = el('div','task-meta-row');
+        if (terminal && showNode && nodes.has(record.node_id)) {
+          meta.append(button(tr('在节点中打开'), 'source-open-button comment-open-node', () => openTaskInNode(details, record)));
+        }
+        const openApp = globalThis.ResearchNodeAgent.appLink(result?.thread_id);
+        if (openApp) {
+          openApp.classList.replace('toolbar-button', 'source-open-button');
+          meta.append(openApp);
+        }
+        stamp.textContent = showNode ? fullDate : shortDate;
+        meta.append(stamp);
+        details.append(meta);
+      } else {
+        details.classList.add('note-record');
+        if (showNode && nodes.has(record.node_id)) {
+          actions.append(button(tr('在节点中打开'), 'source-open-button note-open-node', () => openTaskInNode(details, record)));
+        }
+        stamp.classList.add('note-time');
+        stamp.append(el('span','note-full-date',fullDate),el('span','note-short-date',shortDate));
+      }
+      let receipt = details;
+      if (result?.status === 'done') {
+        const answer = visibleAnswer(result);
+        if (answer) {
+          const panel = el('section', 'comment-answer');
+          const body = searchable(el('div', 'comment-answer-body'), 'answer');
+          const project = data.projects.find(project => project.root_id === record.project_id);
+          globalThis.ResearchReceiptMarkdown.render(body, answer, project?.directory);
+          panel.append(el('h4', '', result.answer_batch_size > 1 ? tr('本批回答') : tr('回答')), body);
+          details.append(panel);
+        }
+        receipt = el('details', 'comment-result comment-receipt');
+        receipt.dataset.recordSection = `receipt-${record.id}`;
+        receipt.append(el('summary', '', answer ? tr('补充记录') : tr('处理记录')));
+        const files = Array.isArray(result.written_files) ? result.written_files.filter(path => typeof path === 'string' && path.trim()) : [];
+        if (files.length) {
+          const written = el('div', 'comment-written-files'), list = el('ul');
+          for (const path of files) list.append(el('li', '', path));
+          written.append(el('strong', '', tr('写入文件')), list);
+          receipt.append(written);
+        }
+        receipt.append(searchable(el('p', 'comment-receipt-text', result.response), 'receipt'));
+        details.append(receipt);
+      }
+      if (isTask) {
+        if (claim) {
+          const label = {active: tr('认领中'), released: tr('已释放'), done: tr('已完成')}[claim.status];
+          receipt.append(el('p', receipt === details ? 'comment-result comment-claim' : 'comment-receipt-text comment-claim', tr`${label}：${claim.owner} · 版本 ${claim.request_revision}\n范围：${claim.scope}${!matching ? tr('\n此认领对应旧版本，执行前须重新核对。') : ''}`));
+          const event = claim.history?.at(-1); if (event?.reason) receipt.append(el('p', 'comment-help', tr`交接说明：${event.reason}`));
+        }
+      }
+      if (result && receipt === details) {
+        const report = el('div', 'comment-result');
+        if (blocked) {
+          report.append(el('strong', '', tr('接续记录')));
+          if (continuation?.reason) report.append(el('p', 'comment-receipt-text', continuation.reason));
+          if (continuation?.last_progress) report.append(el('p', 'comment-help', tr`最后进度：${continuation.last_progress}`));
+          if (continuation?.reply_forwarded_at) report.append(el('p', 'comment-help', tr('本机服务曾转交回复给 Codex。')));
+        }
+        report.append(searchable(el('p', 'comment-receipt-text', result.response), 'receipt'));
+        details.append(report);
+      }
+      if (result?.status === 'done') {
+        details.addEventListener('toggle', () => {
+          if (details.open && details.isConnected && details.getClientRects().length) markOutputsRead(record.node_id, record.id);
+        });
+        if (actions.childElementCount) details.append(actions);
+        return details;
+      }
+      if (isTask) actions.append(button(tr('复制接手说明'), 'toolbar-button comment-handoff', () => copyTask(record, details)));
+      if (blocked && claim?.status !== 'active' && nodes.has(record.node_id)) {
+        const retry = button(tr('重新提交'), 'toolbar-button comment-retry', event => retryTask(entryId, record, result, retry, globalThis.ResearchDismiss.anchor(event)));
+        actions.append(retry);
+      }
+      actions.append(button(tr('编辑'), 'toolbar-button comment-edit', () => openEditor(entryId, record.kind, record)),
+        button(record.kind === 'note' ? tr('删除') : tr('撤回'), 'toolbar-button comment-delete', event => withdrawRecord(record, globalThis.ResearchDismiss.anchor(event))));
+      if (!isTask) actions.append(stamp);
+      details.append(actions); return details;
+    }
+    function group(title, records, showNode = false, open = false, entryId) {
+      const wrapper = el('details', 'comment-group'); wrapper.open = open;
+      wrapper.dataset.commentGroup = title;
+      wrapper.append(el('summary', '', `${title} · ${records.length}`));
+      for (const record of records) wrapper.append(recordCard(record, showNode, entryId));
+      if (!records.length) wrapper.append(el('p', 'comment-help', tr('暂无记录。')));
+      return wrapper;
+    }
+    function taskGroups(filter, showNode, entryId, includeEmptyCompleted = true) {
+      const active = store.list({...filter, kind: 'request'});
+      const done = store.list({...filter, kind: 'request', archived: true});
+      const pending = [], blocked = [];
+      for (const record of active) (store.resultFor(record)?.status === 'blocked' ? blocked : pending).push(record);
+      const groups = [group(tr('AI任务 · 待处理'), pending, showNode, true, entryId),
+        group(tr('待接续'), blocked, showNode, true, entryId)];
+      if (done.length || includeEmptyCompleted) groups.push(group(tr('已处理'), done, showNode, true, entryId));
+      return groups;
+    }
+    function detailAddButton(label, className, action) {
+      const add = button('', 'toolbar-button detail-add-button ' + className, action);
+      add.title = label;
+      add.setAttribute('aria-label', label);
+      add.innerHTML = '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><path d="M8 3v10M3 8h10"/></svg>';
+      return add;
+    }
+    function notesSection(node) {
+      const section = el('section');
+      section.id = 'node-interactions';
+      if (store.ready) {
+        section.append(group(tr('我的笔记'), store.list({nodeId: node.id, kind: 'note'}), false, false, node.id));
+      } else {
+        const placeholder = el('details', 'comment-group');
+        placeholder.dataset.commentGroup = tr('我的笔记');
+        placeholder.append(el('summary', '', tr('我的笔记')), el('p', 'comment-help', tr('连接') + tr.brand() + tr('目录后可查看我的笔记。')));
+        section.append(placeholder);
+      }
+      const actions = el('div', 'comment-quick-actions');
+      actions.append(detailAddButton(tr('添加笔记'), 'add-note', () => openEditor(node.id, 'note')));
+      section.append(actions);
+      return section;
+    }
+    function taskSection(node) {
+      const records = el('section'); records.id = 'node-ai-task-records'; records.tabIndex = -1;
+      records.setAttribute('aria-label', tr('本节点的 AI 任务记录'));
+      if (store.ready) {
+        records.append(...taskGroups({nodeId: node.id}, false, node.id, false));
+      } else records.append(el('p', 'comment-help', tr`连接${tr.brand()}目录后可查看本节点的 AI 任务记录。`));
+      return records;
+    }
+    async function connect(reselect = false) {
+      try { await store.connect(reselect); fillManager(); notify(tr('本地文件已连接。')); }
+      catch (error) { notify(message(error), {error: true}); }
+    }
+    const scrollableRecord = '.comment-record, [data-history-id]';
+    const viewSectionKey = item => item.dataset.recordId || item.dataset.historyId || item.dataset.commentGroup || item.dataset.recordSection;
+    function captureManagerView(container = manager) {
+      const body = container.querySelector('.dialog-body') || container;
+      if (!container.closest('dialog')?.open || !body) return null;
+      const bounds = body.getBoundingClientRect();
+      const records = [...body.querySelectorAll(scrollableRecord)].map(item => ({id: viewSectionKey(item), rect: item.getBoundingClientRect()})).filter(item => item.rect.height > 0);
+      const first = records.findIndex(item => item.rect.bottom > bounds.top);
+      const candidates = first < 0 ? records.slice().reverse() : [...records.slice(first), ...records.slice(0, first).reverse()];
+      const focused = document.activeElement;
+      return {top: body.scrollTop, open: [...body.querySelectorAll('details')].map(item => [viewSectionKey(item), item.open]),
+        anchors: candidates.map(item => ({id: item.id, offset: item.rect.top - bounds.top})),
+        focus: container.contains(focused) ? {id: focused.id, record: viewSectionKey(focused.closest(scrollableRecord) || focused), tag: focused.tagName, text: focused.textContent} : null};
+    }
+    function restoreManagerView(saved, container = manager) {
+      if (!saved) return;
+      const body = container.querySelector('.dialog-body') || container, open = new Map(saved.open);
+      body.querySelectorAll('details').forEach(item => { const key = viewSectionKey(item); if (open.has(key)) item.open = open.get(key); });
+      body.scrollTop = saved.top;
+      const records = new Map([...body.querySelectorAll(scrollableRecord)].map(item => [viewSectionKey(item), item]));
+      for (const anchor of saved.anchors) {
+        const item = records.get(anchor.id);
+        if (item?.getBoundingClientRect().height) {
+          body.scrollTop += item.getBoundingClientRect().top - body.getBoundingClientRect().top - anchor.offset;
+          break;
+        }
+      }
+      if (saved.focus) {
+        const scope = saved.focus.record ? records.get(saved.focus.record) : container;
+        const byId = saved.focus.id && document.getElementById(saved.focus.id);
+        const target = byId && container.contains(byId) ? byId : [...(scope?.querySelectorAll('button,summary') || [])].find(item => item.tagName === saved.focus.tag && (saved.focus.tag === 'SUMMARY' || item.textContent === saved.focus.text));
+        (target?.getBoundingClientRect().height ? target : container).focus({preventScroll: true});
+      }
+    }
+    function projectPicker(id, selection, projectIds, onChange, className) {
+      const label = el('label', `comment-type-label ${className}`, tr('项目筛选'));
+      const control = el('select'); control.id = id; label.htmlFor = id;
+      const projects = new Map([['', tr('全部项目')], ...data.projects.map(project => [project.root_id, nodes.get(project.root_id)?.title || project.root_id])]);
+      for (const project of [...projectIds, selection]) if (project && !projects.has(project)) projects.set(project, nodes.get(project)?.title || archived.get(project)?.title || project);
+      for (const [value, text] of projects) { const option = el('option', '', text); option.value = value; control.append(option); }
+      control.value = selection;
+      control.addEventListener('change', () => onChange(control.value));
+      label.append(control);
+      return label;
+    }
+    function historyEditedByAI(row) {
+      if (row.actor != null) return row.actor === 'ai';
+      const revision = row.request_revision;
+      if (row.kind !== 'edit' || !Number.isSafeInteger(revision) || revision < 1 ||
+          !row.nodeId || !row.project || !store.ready || store.loadedDirectory !== store.directory) return false;
+      const task = store.records.find(record => record.kind === 'request' && record.id === row.request_id);
+      if (task?.agent_role !== 'overview-editor' || task.project_id !== row.project ||
+          references.identity(task.node_id) !== row.nodeId || revision > task.revision) return false;
+      if (revision === task.revision) return true;
+      // A later request doesn't establish which earlier revision the editor handled.
+      if (store.results.some(result => result.request_id === task.id && result.request_revision === revision)) return true;
+      const claim = store.claimFor(task);
+      return claim?.request_revision === revision && claim.edit_input?.node_id === row.nodeId &&
+        claim.edit_input.project_id === row.project && !claim.read_only;
+    }
+    function fillHistory(body, header) {
+      const taskHistory = store.records.flatMap(taskDeletionHistory);
+      const research = data.projects.flatMap(p => (store.ready && store.researchHistory?.[p.root_id]) || p.research_history || []);
+      const workspaceHistory = historyEntries();
+      const events = [...workspaceHistory, ...taskHistory, ...(store.confirmationHistory || []), ...research];
+      const savedEdits = store.ready ? nodeEditor.legacyHistory(new Set(events.filter(row => row.kind === 'edit').map(row => row.nodeId))) : [];
+      const records = [...events, ...savedEdits].filter(row=>row.kind==='project-trash' ||
+        (!archived.has(row.project) && !(row.kind==='transfer' && archived.has(row.data.source))));
+      header.append(projectPicker('history-project-filter', historyProject, records.map(row => row.project), selection => {
+        historyProject = selection;
+        fillManager({reset: true});
+        document.getElementById('history-project-filter')?.focus({preventScroll: true});
+      }, 'history-project-filter'));
+      let source = store.ready ? '' : tr('连接目录后可查看已保存的修改记录。');
+      if (!store.ready && research.length) source = workspaceHistory.length ?
+        tr('当前显示此 HTML 内嵌的研究更新和本浏览器保留的旧修改记录。') : tr('当前显示此 HTML 内嵌的研究更新。连接目录后可查看完整修改记录。');
+      else if (store.workbench || taskHistory.length || savedEdits.length || store.ready && research.length) source = tr`以下修改记录来自${tr.brand()}目录。`;
+      else if (events.length) source = tr('当前显示本浏览器保留的旧修改记录。');
+      if (source) body.append(el('p', 'comment-help', source));
+      const recent = el('div', 'change-history'); recent.dataset.historyAge = 'recent';
+      const older = el('div', 'change-history'); older.dataset.historyAge = 'older';
+      const cutoff = Date.now() - 24 * 60 * 60 * 1000;
+      const labels = {research:tr('研究更新'),'base-confirm':tr('确认变更'),layout: tr('调整节点结构'), transfer: tr('跨项目移动'), 'project-trash':tr('移除项目'), trash: tr('移入回收站'), edit: tr('修改节点详情'), review: tr('确认变更'), 'task-delete': tr('删除 AI 任务'), 'saved-edit': tr('已有详情修改')};
+      const fieldNames = new Map(ResearchReview.fields.map(([key, label]) => [key, label]));
+      fieldNames.set('@exists',tr('节点'));
+      const visible = records.filter(row => !historyProject || row.project === historyProject || (row.kind === 'transfer' && row.data.source === historyProject))
+        .sort((a, b) => (Date.parse(b.date) || 0) - (Date.parse(a.date) || 0));
+      for (const row of visible) {
+        const item = el('section', 'node-edit-list-item');
+        item.dataset.historyId = row.id;
+        item.dataset.historyKind = row.kind;
+        const kind = (row.kind === 'review' && !row.nodeId || row.kind === 'base-confirm' && row.data.review_all) ? tr('确认全部变更') : labels[row.kind];
+        const heading = el('p', 'history-entry-title', kind);
+        if (historyEditedByAI(row)) {
+          const badge = el('span', 'history-ai-badge', 'AI');
+          badge.title = tr('由 AI 修改');
+          heading.append(badge);
+        }
+        item.append(heading);
+        const project = nodes.get(row.project)?.title || archived.get(row.project)?.title || row.project;
+        const stamp = Date.parse(row.date);
+        const time = Number.isFinite(stamp) ? new Date(stamp).toLocaleString('zh-CN', {hour12: false}) : tr('时间未知');
+        const description = row.kind === 'research' ? row.fields.map(f => fieldNames.get(f) || f).join('、') : row.description;
+        if (description) item.append(el('p', 'history-entry-description', description));
+        item.append(el('p', 'comment-help history-entry-meta', [row.title, project, row.undone && tr('已撤销')].filter(Boolean).join(' · ')));
+        const footer = el('div', 'history-entry-footer');
+        const timestamp = el('time', 'comment-help history-entry-time', time);
+        if (row.recovered) timestamp.title = tr('从正式回执恢复，显示回执时间');
+        if (Number.isFinite(stamp)) timestamp.dateTime = new Date(stamp).toISOString();
+        footer.append(timestamp);
+        const actions = el('div', 'comment-quick-actions history-entry-actions');
+        if (nodes.has(row.nodeId) && (row.kind === 'saved-edit' || (['edit','research'].includes(row.kind) && !isDeleted(row.nodeId)))) {
+          actions.append(button(tr('查看／编辑'), 'toolbar-button history-edit', () => { manager.close(); nodeEditor.open(row.nodeId); }));
+        }
+        const choices = row.kind === 'saved-edit' || row.kind === 'research' && !row.reversible ? [] :
+          [[tr('撤销'), 'history-undo', undoChange], [tr('重做'), 'history-redo', redoChange]];
+        for (const [label, className, command] of choices) {
+          const action = button(label, `toolbar-button ${className}`, async () => {
+            const controls = [...actions.children], disabled = controls.map(control => control.disabled);
+            for (const control of controls) control.disabled = true;
+            const done = await command(row);
+            if (done && manager.open && managerScope?.kind === 'edits') fillManager();
+            else controls.forEach((control, index) => { control.disabled = disabled[index]; });
+          });
+          if (row.kind === 'project-trash' || row.kind === 'research' || row.kind === 'task-delete' || row.kind === 'base-confirm' && !row.data.review_node && !row.data.review_all) action.disabled = label === tr('撤销') ? Boolean(row.undone) : !row.undone;
+          action.setAttribute('aria-label', `${label}${labels[row.kind]} ${row.title}`);
+          actions.append(action);
+        }
+        if (actions.childElementCount) footer.append(actions);
+        item.append(footer);
+        (stamp >= cutoff ? recent : older).append(item);
+      }
+      if (recent.childElementCount) body.append(el('h3', 'history-period-title', tr('最近 24 小时')), recent);
+      else body.append(el('p', 'comment-help history-empty', visible.length ? tr('最近 24 小时暂无修改。') : historyProject ? tr('此项目暂无修改记录。') : tr('暂无修改记录。')));
+      if (older.childElementCount) {
+        const group = el('details', 'comment-group history-older'); group.dataset.commentGroup = 'older-history';
+        group.append(el('summary', '', tr`更早的记录 · ${older.childElementCount}`), older);
+        body.append(group);
+      }
+    }
+    function fillManager({reset = false} = {}) {
+      if (menu.parentElement === manager) closeMenu();
+      const saved = reset ? null : captureManagerView();
+      const feedback = !reset && manager.querySelector('.dialog-feedback')?.cloneNode(true);
+      manager.replaceChildren();
+      const scopedNode = managerScope && nodes.get(managerScope.nodeId);
+      manager.dataset.nodeId = managerScope?.nodeId || '';
+      manager.dataset.kind = managerScope?.kind || '';
+      const kind = managerScope?.kind || 'note';
+      const title = `${scopedNode ? scopedNode.title + ' · ' : ''}${kind === 'note' ? tr('笔记') : kind === 'edits' ? tr('修改记录') : tr('AI任务')}`;
+      manager.setAttribute('aria-label', title);
+      const header = el('div', 'comment-dialog-header'); header.append(el('h2', '', title));
+      const body = el('div', 'dialog-body'); manager.append(header, body);
+      const controls = el('div', 'comment-manager-controls');
+      if (scopedNode && store.ready) controls.append(button(managerScope.kind === 'note' ? tr('＋ 添加笔记') : tr('＋ 新增 AI 留言'), 'comment-primary', () => openEditor(managerScope.nodeId, managerScope.kind)));
+      else controls.append(button(store.ready ? tr('更换目录') : (store.rememberedDirectory ? tr('重新授权目录') : tr`连接${tr.brand()}目录`), 'comment-primary', () => connect(store.ready)));
+      if (store.rememberedDirectory && !store.ready) controls.append(button(tr('选择其他目录'), 'toolbar-button', () => connect(true)));
+      if (store.ready) controls.append(button(tr('刷新记录'), 'toolbar-button', async () => { try { await store.refresh(); fillManager(); notify(tr('记录已更新。')); } catch (error) { notify(message(error), {error: true}); } }));
+      body.append(controls);
+      if (kind !== 'edits') body.append(el('p', 'comment-help', store.ready ? tr`已连接：${store.rememberedDirectory.name}。返回本页面时会读取 AI 的最新处理结果。` : tr`请选择当前 HTML 所在的${tr.brand()}文件夹。`));
+      const message = el('p', 'comment-save-state', store.warnings.join(tr('；'))); message.id = 'interaction-message'; message.setAttribute('role', 'status'); body.append(message);
+      if (store.ready) {
+        const filter = managerScope?.nodeId ? {nodeId: managerScope.nodeId} : {};
+        if (kind === 'note') body.append(group(tr('我的笔记'), store.list({...filter, kind: 'note'}), !scopedNode, true));
+        if (kind === 'request') body.append(...taskGroups(filter, !scopedNode, scopedNode?.id));
+      }
+      if (kind === 'edits') fillHistory(body, header);
+      if (feedback) manager.append(feedback);
+      restoreManagerView(saved);
+    }
+    function renderTaskRecords() {
+      const signature = JSON.stringify([store.ready, taskRecordProject, store.records.filter(r => r.kind === 'request'), store.results, store.claims]);
+      if (signature === taskRecordsSignature) return;
+      taskRecordsSignature = signature;
+      const host = runner.recordsHost, saved = captureManagerView(host);
+      host.replaceChildren(el('h3', '', tr('任务记录')));
+      host.append(projectPicker('agent-record-project', taskRecordProject, store.records.filter(record => record.kind === 'request').map(record => record.project_id), selection => {
+        taskRecordProject = selection;
+        renderTaskRecords();
+      }, 'agent-record-filter'));
+      const filter = taskRecordProject ? {projectId: taskRecordProject} : {};
+      if (store.ready) host.append(...taskGroups(filter, true));
+      else host.append(el('p', 'comment-help', tr`连接${tr.brand()}目录后显示已保存的任务与处理结果。`));
+      restoreManagerView(saved, host);
+    }
+    function showManager(scope = {kind: 'note'}) {
+      closeMenu();
+      if (scope.kind === 'edits' && (!manager.open || managerScope?.kind !== 'edits')) historyProject = '';
+      managerScope = scope; fillManager({reset: true});
+      if (!manager.open) manager.showModal();
+    }
+    function closeEffortMenu(restore = false) {
+      effortMenuVersion++; effortMenu.hidden = true;
+      effortTrigger?.setAttribute('aria-expanded', 'false');
+      if (restore) effortTrigger?.focus({preventScroll: true});
+      effortTrigger = null; effortMenu.replaceChildren();
+    }
+    function closeAiMenu(restore = false) {
+      if (effortTrigger?.parentElement === aiMenu) closeEffortMenu();
+      aiMenu.hidden = true;
+      aiTrigger?.setAttribute('aria-expanded', 'false');
+      if (restore) aiTrigger?.focus({preventScroll: true});
+      aiTrigger = null; aiMenu.replaceChildren();
+    }
+    function closeAddressMenu(restore = false) {
+      addressMenu.hidden = true;
+      addressTrigger?.setAttribute('aria-expanded', 'false');
+      if (restore) addressTrigger?.focus({preventScroll: true});
+      addressTrigger = null; addressMenu.replaceChildren();
+    }
+    function closeSubmenus() { closeEffortMenu(); closeAiMenu(); closeAddressMenu(); }
+    function closeMenu(restore = false) {
+      menu.querySelector('.project-session-help:popover-open')?.hidePopover();
+      closeSubmenus(); menu.hidden = true;
+      delete menu.dataset.relatedFiles;
+      delete menu.dataset.relatedNodes;
+      if (menu.parentElement !== document.body) document.body.append(menu);
+      if (restore) menuReturnFocus?.focus({preventScroll: true});
+      menuReturnFocus = null;
+    }
+    function placeMenu(label, x, y, focusTarget, keyboard, host = document.body) {
+      if (menu.parentElement !== host) host.append(menu);
+      menuReturnFocus = focusTarget;
+      menu.setAttribute('aria-label', label); menu.hidden = false;
+      const rect = menu.getBoundingClientRect();
+      menu.style.left = `${Math.max(6, Math.min(x, document.documentElement.clientWidth - rect.width - 6))}px`;
+      menu.style.top = `${Math.max(6, Math.min(y, innerHeight - rect.height - 6))}px`;
+      const first = keyboard && menu.querySelector(':scope > [role=menuitem]:not(:disabled)');
+      (first || menu).focus({preventScroll: true});
+    }
+    function placeSubmenu(panel, trigger) {
+      const anchor = trigger.getBoundingClientRect(), parent = trigger.parentElement.getBoundingClientRect();
+      const {width, height} = panel.getBoundingClientRect();
+      const limit = document.documentElement.clientWidth - width - 6;
+      const root = menu.getBoundingClientRect();
+      const adjacent = [parent.right + 3, parent.left - width - 3].find(x =>
+        x >= 6 && x <= limit && (x >= root.right || x + width <= root.left)
+      );
+      panel.style.left = `${adjacent ?? Math.max(6, Math.min(parent.left, limit))}px`;
+      panel.style.top = `${Math.max(6, Math.min(anchor.top, innerHeight - height - 6))}px`;
+      return adjacent !== undefined;
+    }
+    function menuItem(panel, label, action, className = 'context-menu-item') {
+      const item = button(label, className, action);
+      item.setAttribute('role', 'menuitem'); panel.append(item);
+      return item;
+    }
+    function onMenuHover(item, action) {
+      item.addEventListener('pointermove', event => {
+        if (event.pointerType !== 'mouse' || innerWidth < 450 || hoveredItem === item) return;
+        hoveredItem = item; action();
+      });
+    }
+    function bindSubmenu(item, panel, hover) {
+      item.classList.add('context-submenu-trigger'); item.setAttribute('aria-haspopup', 'menu');
+      item.setAttribute('aria-expanded', 'false'); item.setAttribute('aria-controls', panel.id);
+      onMenuHover(item, () => hover(item));
+    }
+    function openAddressMenu(entryId, trigger, focus = false) {
+      closeSubmenus();
+      addressTrigger = trigger;
+      trigger.setAttribute('aria-expanded', 'true');
+      const back = menuItem(addressMenu, tr('‹ 返回'), () => closeAddressMenu(true), 'context-submenu-back');
+      back.hidden = true;
+      addressMenu.append(el('div', 'address-menu-title', tr('关联已复制的地址')));
+      const entries = copiedIds.map(id => ({id, path: nodeAddress(id).map(part => part.title).join(' / ')}))
+        .filter(entry => entry.path);
+      const paths = new Set(), ambiguous = new Set();
+      for (const {path} of entries) {
+        if (paths.has(path)) ambiguous.add(path);
+        paths.add(path);
+      }
+      if (!entries.length) addressMenu.append(el('p','context-submenu-state',tr('暂无可用地址。请先复制其他节点的地址。')));
+      for (const {id,path} of entries) {
+        const item = menuItem(addressMenu, nodes.get(id).title, () => {
+          closeMenu();
+          nodeEditor.changeRelatedNode(entryId, null, id);
+        });
+        item.classList.add('address-choice');
+        item.dataset.addressId = id;
+        const reason = nodeEditor.relatedBlock(entryId, id);
+        if (reason) {
+          item.disabled = true;
+          item.append(el('span', 'address-reason', reason));
+        }
+        item.append(el('small', '', ambiguous.has(path) ? path + ' · ' + id : path));
+      }
+      addressMenu.hidden = false;
+      addressMenu.scrollTop = 0;
+      const first = addressMenu.querySelector('.address-choice:enabled');
+      const adjacent = placeSubmenu(addressMenu, trigger);
+      if (!adjacent && !focus) { closeAddressMenu(); return; }
+      if (!adjacent || !first) {
+        back.hidden = false;
+        placeSubmenu(addressMenu, trigger);
+      }
+      if (focus) (first || back).focus();
+    }
+    function openAiMenu(nodeId, trigger, focus = false) {
+      closeAddressMenu();
+      if (!aiMenu.hidden) {
+        if (focus) { closeEffortMenu(); aiMenu.querySelector('.context-menu-item').focus({preventScroll: true}); }
+        return;
+      }
+      closeEffortMenu(); aiTrigger = trigger; trigger.setAttribute('aria-expanded', 'true');
+      const back = menuItem(aiMenu, tr('‹ 返回'), () => closeAiMenu(true), 'context-submenu-back');
+      back.hidden = true;
+      const add = menuItem(aiMenu, tr('添加'), () => openEditor(nodeId, 'request'));
+      const process = menuItem(aiMenu, tr('处理'), event => openEffortMenu(nodeId, event.currentTarget, true));
+      process.dataset.agentAction = 'tasks';
+      bindSubmenu(process, effortMenu, item => openEffortMenu(nodeId, item));
+      const records = menuItem(aiMenu, tr('记录'), () => { closeMenu(); showNodeRecords(nodeId); });
+      const key = el('kbd', 'context-menu-key', 'R');
+      key.setAttribute('aria-hidden', 'true'); records.setAttribute('aria-keyshortcuts', 'R');
+      records.append(key);
+      for (const item of [add, records]) onMenuHover(item, () => closeEffortMenu());
+      aiMenu.hidden = false;
+      if (!placeSubmenu(aiMenu, trigger)) {
+        if (!focus) { closeAiMenu(); return; }
+        back.hidden = false; placeSubmenu(aiMenu, trigger);
+      }
+      if (focus) add.focus({preventScroll: true});
+    }
+    async function openEffortMenu(nodeId, trigger, focus = false) {
+      closeAddressMenu();
+      if (!effortMenu.hidden && effortTrigger === trigger) {
+        if (focus) (effortMenu.querySelector('.context-menu-item') || effortMenu).focus({preventScroll: true});
+        return;
+      }
+      if (trigger.parentElement === menu) closeAiMenu();
+      closeEffortMenu(); effortTrigger = trigger;
+      const version = effortMenuVersion;
+      const optimizing = trigger.dataset.agentAction === 'optimize';
+      const actionTitle = optimizing ? tr('优化节点详情') : tr('处理AI任务');
+      effortMenu.setAttribute('aria-label', tr`${actionTitle}的推理强度`);
+      trigger.setAttribute('aria-expanded', 'true'); effortMenu.replaceChildren();
+      menuItem(effortMenu, tr('‹ 推理强度'), () => closeEffortMenu(true), 'context-submenu-back');
+      effortMenu.append(el('p', 'context-submenu-help', tr`${actionTitle} · 仅用于本次提交`), el('p', 'context-submenu-state', tr('正在读取可用档位…')));
+      effortMenu.hidden = false;
+      if (!placeSubmenu(effortMenu, trigger) && !focus) { closeEffortMenu(); return; }
+      if (focus) effortMenu.focus({preventScroll: true});
+      try {
+        const options = await runner.effortOptions(nodeId);
+        if (version !== effortMenuVersion || menu.hidden) return;
+        effortMenu.querySelector('.context-submenu-state').remove();
+        const choose = (label, value) => {
+          const item = button(label, 'context-menu-item', async () => {
+            closeMenu();
+            if (nodeEditor.busy() && !await finishDetailsBeforeTask()) return;
+            const settings = value === undefined ? {} : {effort: value};
+            if (optimizing) runner.optimize(nodeId, settings);
+            else runner.start(nodeId, null, settings);
+          });
+          item.setAttribute('role', 'menuitem'); item.dataset.effort = value === undefined ? 'project' : value; effortMenu.append(item);
+        };
+        choose(tr`沿用全局设置${options.saved || options.defaultEffort ? tr`（${options.saved || options.defaultEffort}）` : ''}`);
+        options.efforts.forEach(value => choose(value, value));
+        if (!options.online) {
+          effortMenu.append(el('p', 'context-submenu-help', tr('连接本机服务后可选择具体档位。')));
+          const connect = button(tr('查看连接状态'), 'context-menu-item', () => { closeMenu(); showConnections(); });
+          connect.setAttribute('role', 'menuitem'); effortMenu.append(connect);
+        }
+      } catch (error) {
+        if (version !== effortMenuVersion || menu.hidden) return;
+        effortMenu.querySelector('.context-submenu-state').textContent = tr`读取失败：${error.message}`;
+        const retry = button(tr('重新读取'), 'context-menu-item', () => { closeEffortMenu(); openEffortMenu(nodeId, trigger, true); });
+        retry.setAttribute('role', 'menuitem'); effortMenu.append(retry);
+      }
+      placeSubmenu(effortMenu, trigger);
+      if (document.activeElement === effortMenu) effortMenu.querySelector('.context-menu-item')?.focus({preventScroll: true});
+    }
+    function deleteMapNode(nodeId, control) {
+      if (!nodeTrash.canDelete(nodeId)) return;
+      const selector = control?.closest('.outline-row') ? '.outline-row' : '.tree-card';
+      const card = document.querySelector(`${selector}[data-node-id="${CSS.escape(nodeId)}"]`);
+      const viewport = card?.closest('#map-viewport,#outline-viewport');
+      if (viewport) {
+        const r = card.getBoundingClientRect(), v = viewport.getBoundingClientRect();
+        if (r.right <= Math.max(0,v.left) || r.left >= Math.min(innerWidth,v.right) ||
+            r.bottom <= Math.max(0,v.top) || r.top >= Math.min(innerHeight,v.bottom))
+          card.scrollIntoView({block:'nearest', inline:'nearest', behavior:'instant'});
+      }
+      nodeTrash.remove(nodeId, card, control);
+    }
+    function openMenu(nodeId, x, y, focusTarget, keyboard = false) {
+      closeMenu(); menu.replaceChildren();
+      menu.append(el('div', 'context-node-title', nodeId ? nodes.get(nodeId).title : tr('地图空白处')));
+      const actions = nodeId ? [
+        [tr('编辑'), () => { closeMenu(); nodeEditor.open(nodeId); }],
+        [tr('设置工作标记'), () => { closeMenu(true); workStatus.open(nodeId); }],
+        [tr('添加笔记'), () => openEditor(nodeId, 'note')],
+        [tr('AI任务'), event => openAiMenu(nodeId, event.currentTarget, true)]
+      ] : [
+        [tr('刷新'), () => { closeMenu(); refreshPage(); }],
+        [tr('新建节点'), () => { closeMenu(); nodeCreator.open(activeProject()); }],
+        [tr('节点样式'), () => { closeMenu(); openNodeSize(); }]
+      ];
+      if (nodeId) actions.push([tr('优化节点详情'), event => openEffortMenu(nodeId, event.currentTarget, true)]);
+      if (nodeId) actions.push([tr('聚焦此分支'), () => { closeMenu(); focusBranch(nodeId); }]);
+      if (nodeId && canCreateChild(nodeId)) actions.push([tr('新建子分支'), () => { closeMenu(); nodeCreator.open(ownerOf(nodeId), nodeId); }]);
+      if (nodeId) actions.push([tr('复制节点地址'), event => {
+        if (event.target.closest('.address-arrow')) { openAddressMenu(nodeId, event.currentTarget, true); return; }
+        closeMenu(true); copyNodeAddress(nodeId, rememberAddress);
+      }]);
+      if (nodeId && nodeTrash.canDelete(nodeId)) actions.push([tr('删除'), () => {
+        closeMenu(); deleteMapNode(nodeId, focusTarget);
+      }]);
+      for (const [text, action] of actions) {
+        const item = menuItem(menu, text, action);
+        if (!nodeId && text === tr('刷新')) item.dataset.assistantRefresh = '';
+        if (text === tr('AI任务')) bindSubmenu(item, aiMenu, item => openAiMenu(nodeId, item));
+        else if (text === tr('复制节点地址')) {
+          item.classList.add('copy-node-address');
+          item.setAttribute('aria-description',tr('按向右键展开「关联已复制的地址」'));
+          const arrow = el('span','address-arrow');
+          arrow.title = tr('关联已复制的地址'); arrow.setAttribute('aria-hidden','true');
+          item.append(arrow);
+          bindSubmenu(item, addressMenu, trigger => openAddressMenu(nodeId, trigger));
+        } else if (text === tr('优化节点详情')) {
+          item.dataset.agentAction = 'optimize';
+          bindSubmenu(item, effortMenu, item => openEffortMenu(nodeId, item));
+        } else onMenuHover(item, closeSubmenus);
+      }
+      menu.append(aiMenu, effortMenu, addressMenu);
+      placeMenu(nodeId ? tr('节点操作') : tr('地图操作'), x, y, focusTarget, keyboard);
+    }
+    async function changeProjectState(project, restore, anchor, history) {
+      if (changingProject) return false;
+      const saved = archived.get(project);
+      const active = data.projects.find(p=>p.root_id===project);
+      const title = restore ? saved?.title : nodes.get(project)?.title;
+      const directory = restore ? saved?.entry.directory : active?.directory;
+      if (!title || !directory || (restore && history && history.data.trashId!==saved.id))
+        throw Error(tr('项目已变化，请刷新后核对。'));
+      if (!restore && !await ResearchDismiss.confirm(tr('从舰桥移除项目「') + title + tr('」吗？研究文件夹「') + directory +
+          tr('」及其中的所有文件都保留在原处。节点、笔记和任务可从回收站恢复。'),anchor,tr('移除项目'),{removal:true})) return false;
+      if (restore && !saved.folder_in_place && !await ResearchDismiss.confirm(
+          tr('旧版已将项目「') + title + tr('」的文件夹移入舰桥回收站。将文件夹「') + directory +
+          tr('」放回原位置并恢复项目吗？'),anchor,tr('恢复项目及文件夹'))) return false;
+      const progress = el('dialog','action-notice',restore ? tr('正在恢复项目…') : tr('正在从舰桥移除项目…'));
+      progress.addEventListener('cancel',event=>event.preventDefault());
+      changingProject=true;
+      try {
+        if (!store.ready) await store.connect();
+        await store.refresh();
+        document.body.append(progress);
+        progress.showModal();
+        await store.projectTrashRequest({action:restore?'restore':'trash', project_id:project, directory, title,
+          revision:active?.base_revision, trash_id:saved?.id, history_id:history?.id});
+        changingProject=false;
+        refreshPage(restore ? project : null);
+        return true;
+      } finally { progress.remove(); changingProject=false; }
+    }
+    function openProjectMenu(tab, x, y, keyboard = false) {
+      const project = tab.dataset.projectId;
+      if (!data.projects.some(p => p.root_id === project)) return;
+      closeMenu(); menu.replaceChildren();
+      menu.append(el('div', 'context-node-title', nodes.get(project).title));
+      const action = button(tr('开启新 AI 对话'), 'context-menu-item', () => { closeMenu(true); projectSession.start(project); });
+      action.setAttribute('role', 'menuitem'); action.id = 'project-new-ai-chat';
+      action.dataset.projectId = project;
+      action.disabled = projectSession.busy(project);
+      const info = el('span','project-session-info','ⓘ');
+      action.setAttribute('aria-busy', String(action.disabled));
+      const help = el('span','project-session-help',tr('同一项目的 AI 任务默认沿用同一对话。'));
+      help.id='project-session-explanation'; help.setAttribute('role','tooltip'); help.setAttribute('popover','manual');
+      info.tabIndex=0; info.setAttribute('role','button'); info.setAttribute('aria-label',tr('新对话说明'));
+      action.setAttribute('aria-describedby',help.id);
+      const showHelp=()=>{ if (!help.matches(':popover-open')) help.showPopover(); ResearchDismiss.place(help,info); };
+      const hideHelp=()=>{ if (help.matches(':popover-open')) help.hidePopover(); };
+      info.addEventListener('pointerenter',showHelp); info.addEventListener('pointerleave',hideHelp);
+      info.addEventListener('focus',showHelp); info.addEventListener('blur',hideHelp);
+      info.addEventListener('click',event=>{event.stopPropagation(); showHelp();});
+      info.addEventListener('keydown',event=>{if (['Enter',' '].includes(event.key)) {event.preventDefault(); showHelp();}});
+      const remove = button(tr('移除项目'),'context-menu-item project-trash-action',()=>{
+        closeMenu(true);
+        changeProjectState(project,false,tab).catch(error=>notify(error.message,{error:true}));
+      });
+      remove.id='project-delete'; remove.setAttribute('role','menuitem');
+      remove.setAttribute('aria-haspopup','dialog');
+      menu.append(action,info,help,el('hr','project-menu-divider'),remove);
+      placeMenu(tr('项目操作'), x, y, tab, keyboard);
+    }
+    function openRecordMenu(target, x, y, keyboard = false) {
+      if (target.closest('a[href],textarea,input,[contenteditable]')) return false;
+      const card = target.closest('.comment-record,.agent-job');
+      if (!card) return false;
+      const saved = recordCards.get(card);
+      const job = card.dataset.jobId ? runner.findJob(card.dataset.jobId) : null;
+      if (!saved && !job) return false;
+      const item = job?.requests?.length === 1 ? job.requests[0] : null;
+      const record = saved?.record || (item && store.records.find(r => !r.deleted && r.id === item.id && r.revision === item.revision && r.body === item.body && r.updated_at === item.updated_at));
+      const openApp = globalThis.ResearchNodeAgent.appLink(job?.thread_id || saved?.threadId);
+      closeMenu(); menu.replaceChildren();
+      const note = record?.kind === 'note';
+      if (!note && record && nodes.has(record.node_id)) menuItem(menu, tr('在节点中打开'), () => openTaskInNode(card, record));
+      else if (job?.node_id) menuItem(menu, tr('查看节点留言'), () => {
+        closeMenu(); runner.close(); showManager({nodeId: job.node_id, kind: 'request'});
+      });
+      if (!note && openApp) {
+        openApp.className = 'context-menu-item agent-open-app';
+        openApp.setAttribute('role', 'menuitem');
+        openApp.addEventListener('click', () => setTimeout(() => {
+          if (!menu.hidden && menu.contains(openApp)) closeMenu(true);
+        }, 0));
+        menu.append(openApp);
+      }
+      if (record) menuItem(menu, tr('删除'), event => {
+        const origin = globalThis.ResearchDismiss.anchor(event, menuReturnFocus);
+        closeMenu(true);
+        if (note) withdrawRecord(record, origin);
+        else deleteTask(record, origin);
+      });
+      if (!menu.childElementCount) return false;
+      placeMenu(note ? tr('笔记') : tr('AI 任务'), x, y, card.querySelector(':scope > summary, :scope > h3'), keyboard, card.closest('dialog[open]') || document.body);
+      return true;
+    }
+    function openRelatedNodesMenu(target, x, y, keyboard = false) {
+      const section = target.closest('#detail-related');
+      if (!section) return false;
+      const entry = section.closest('#detail-content').dataset.nodeId;
+      const link = target.closest('[data-related-id]');
+      closeMenu(); menu.replaceChildren(); menu.dataset.relatedNodes = '';
+      function change(id) {
+        closeMenu();
+        nodeEditor.changeRelatedNode(entry, id);
+      }
+      menuItem(menu, tr('添加关联节点'), () => change(null));
+      if (link) {
+        const remove = menuItem(menu, tr('移除关联'), () => change(link.dataset.relatedId));
+        remove.title = tr('只移除此处的关联，保留目标节点及其内容。');
+      }
+      placeMenu(tr('关联节点操作'), x, y, keyboard ? target : link || section.querySelector('summary'), keyboard);
+      return true;
+    }
+    function openRelatedFilesMenu(target, x, y, keyboard = false) {
+      const detail = target.closest('#detail-content');
+      if (!detail || target.closest('input,textarea,select,[contenteditable],.source-excerpt') || (!keyboard && target.closest('a[href]'))) return false;
+      const materials = target.closest('#detail-panel-materials') ||
+        (target === detail && detail.dataset.detailTab === 'materials' && detail.querySelector('#detail-panel-materials'));
+      const empty = !detail.querySelector('#detail-sources .source-card');
+      if (target.closest('#background-files') ||
+          (!materials && !(empty && (target === detail || target.closest('.detail-title,.detail-summary'))))) return false;
+      const card = target.closest('.source-card'), entryId = detail.dataset.nodeId;
+      closeMenu(); menu.replaceChildren(); menu.dataset.relatedFiles = '';
+      const change = (id, folder = false) => {
+        closeMenu();
+        showMaterials();
+        nodeEditor.changeRelatedFiles(entryId, id, folder);
+      };
+      menuItem(menu, tr('添加相关文件'), () => change(null));
+      menuItem(menu, tr('添加文件夹'), () => change(null, true));
+        if (card) {
+          const unlink = menuItem(menu, card.dataset.kind === 'folder' ? tr('解除文件夹关联') : tr('解除文件关联'), () => change(card.dataset.sourceId));
+          unlink.title = nodeEditor.editing()
+            ? tr('仅解除材料关联，保存后生效。磁盘上的材料保留。')
+            : tr('仅解除材料关联，磁盘上的材料保留。可点「撤销」恢复关联。');
+          unlink.setAttribute('aria-description', unlink.title);
+        }
+      placeMenu(tr('相关文件操作'), x, y, keyboard ? target : card || materials, keyboard);
+      return true;
+    }
+    document.addEventListener('contextmenu', event => {
+      if (openRecordMenu(event.target, event.clientX, event.clientY)) { event.preventDefault(); return; }
+      if (!event.shiftKey && openRelatedNodesMenu(event.target, event.clientX, event.clientY)) { event.preventDefault(); return; }
+      if (!event.shiftKey && openRelatedFilesMenu(event.target, event.clientX, event.clientY)) { event.preventDefault(); return; }
+      const tab = event.target.closest('.project-tab');
+      if (tab) { event.preventDefault(); openProjectMenu(tab, event.clientX, event.clientY); return; }
+      const card = event.target.closest('.tree-card,.outline-row,.project-card');
+      if (!card) {
+        const canvas = event.target.closest('#map-viewport,#outline-viewport');
+        if (canvas && activeProject()) { event.preventDefault(); openMenu(null, event.clientX, event.clientY, canvas); }
+        return;
+      }
+      const nodeId = card.dataset.nodeId || card.dataset.projectId;
+      if (!nodes.has(nodeId)) return;
+      event.preventDefault(); openMenu(nodeId, event.clientX, event.clientY, card.querySelector('.outline-item') || card.querySelector('button') || card);
+    });
+    document.addEventListener('keydown', event => {
+      if (!menu.hidden) {
+        const focused = document.activeElement;
+        const activeMenu = focused.closest('[role=menu]') || menu;
+        const items = [...activeMenu.querySelectorAll(':scope > [role=menuitem]:not(:disabled):not([hidden])')], index = items.indexOf(focused);
+        if (event.key === 'ArrowRight' && focused.classList.contains('context-submenu-trigger')) {
+          event.preventDefault(); (focused.querySelector('.address-arrow') || focused).click();
+        }
+        if (event.key === 'ArrowLeft' && activeMenu !== menu) {
+          event.preventDefault();
+          if (activeMenu === addressMenu) closeAddressMenu(true);
+          else if (activeMenu === effortMenu) closeEffortMenu(true);
+          else closeAiMenu(true);
+        }
+        if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); closeMenu(true); }
+        if (items.length && ['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) { event.preventDefault(); items[event.key === 'Home' ? 0 : event.key === 'End' ? items.length - 1 : index < 0 ? (event.key === 'ArrowDown' ? 0 : items.length - 1) : (index + (event.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length].focus(); }
+        if (event.key === 'Tab') closeMenu();
+      } else if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) {
+        const focused = document.activeElement, r = focused.getBoundingClientRect();
+        if (openRecordMenu(focused, r.left, r.bottom, true)) { event.preventDefault(); return; }
+        if (openRelatedNodesMenu(focused, r.left, r.bottom, true)) { event.preventDefault(); return; }
+        if (openRelatedFilesMenu(focused, r.left, r.bottom, true)) { event.preventDefault(); return; }
+        const tab = document.activeElement.closest('.project-tab');
+        if (tab) { event.preventDefault(); const r = tab.getBoundingClientRect(); openProjectMenu(tab, r.left, r.bottom, true); return; }
+        const card = document.activeElement.closest('.tree-card,.outline-row,.project-card');
+        if (!card) {
+          const canvas = document.activeElement.closest('#map-viewport,#outline-viewport');
+          if (canvas && activeProject()) { event.preventDefault(); const r = canvas.getBoundingClientRect(); openMenu(null, r.left + 25, r.top + 25, canvas, true); }
+          return;
+        }
+        event.preventDefault(); const rect = card.getBoundingClientRect(); openMenu(card.dataset.nodeId || card.dataset.projectId, rect.left + 25, rect.top + 25, document.activeElement, true);
+      }
+    }, true);
+    document.addEventListener('close', event => { if (menu.parentElement === event.target) closeMenu(); }, true);
+    window.addEventListener('resize', () => closeMenu());
+    document.addEventListener('scroll', event => { if (!menu.contains(event.target)) closeMenu(); }, true);
+    window.addEventListener('blur', () => closeMenu());
+    window.addEventListener('focus', async () => { if (store.ready && !saving && !nodeEditor.busy() && !nodeCreator.busy() && !nodeTrash.busy() && !workStatus.busy()) { try { await store.refresh(); } catch (_) { notify(tr('互动记录读取失败，请重新连接或刷新留言。'), {error: true}); } } });
+    function decorate(scope = document) {
+      const cards = scope.querySelectorAll('#graph-nodes > .tree-card,.outline-row');
+      for (const card of cards) {
+        card.querySelectorAll(':scope > :is(.node-comment-actions,.node-output-alert)').forEach(item => item.remove());
+        card.classList.remove('has-comment-actions');
+        card.style.removeProperty('--comment-actions-width');
+      }
+      if (!store.ready) return;
+      cards.forEach(card => {
+        const id = card.dataset.nodeId, owner = references.identity(id);
+        const counts = countsByNode.get(owner);
+        if (!counts) return;
+        const {notes, requests, archived} = counts;
+        const unread = unreadByNode.get(owner)?.size || 0;
+        if (unread) {
+          const label = unread > 99 ? '99+' : String(unread);
+          const alert = button(label, 'node-output-alert', event => {
+            event.stopPropagation();
+            const fresh=new Set(unreadByNode.get(owner)?.keys() || []);
+            showNodeRecords(id,null,'request',fresh);
+          });
+          alert.setAttribute('aria-label', tr`${nodes.get(id).title}：${unread} 条未读 AI 输出，查看任务记录`);
+          alert.setAttribute('aria-controls', 'detail-content');
+          alert.title = tr`${unread} 条未读 AI 输出`;
+          card.append(alert);
+        }
+        if (!notes && !requests) return;
+        const actions = el('div', 'node-comment-actions');
+        for (const [kind, label, count] of [['note', tr('笔记'), notes], ['request', 'AI', requests]]) {
+          if (!count) continue;
+          const control = button(`${label} ${count}`, `node-comment-count comment-count-${kind}`, event => {
+            event.stopPropagation(); showManager({nodeId: id, kind});
+          });
+          control.dataset.kind = kind; control.setAttribute('aria-haspopup', 'dialog');
+          control.setAttribute('aria-controls', 'comment-manager');
+          control.setAttribute('aria-label', tr`${nodes.get(id).title}：查看${count}条${kind === 'note' ? tr('笔记') : tr('AI 待办')}${kind === 'request' && archived ? tr`，另有${archived}条已处理` : ''}`);
+          control.title = kind === 'note' ? tr('查看或编辑本节点笔记') : tr`查看或编辑本节点 AI 留言；${requests} 条待处理，${archived} 条已处理`;
+          actions.append(control);
+        }
+        // These buttons are siblings of the node's main button, never nested
+        // inside it, so opening records does not select/expand the tree node.
+        card.insertBefore(actions, card.querySelector(':scope > .node-output-alert'));
+        if (card.classList.contains('tree-card')) {
+          card.classList.add('has-comment-actions');
+          card.style.setProperty('--comment-actions-width', `${actions.offsetWidth + 4}px`);
+        }
+      });
+    }
+    renderTaskRecords();
+    if (embeddedEdits.length) nodeEditor.apply();
+    if (embeddedWork.length) workStatus.apply();
+    references.sync();
+    store.refreshPage = refreshPage;
+    const storage = ResearchStorage.create({store, data, nodes, notify, busy: () => dirty || saving || changingProject ||
+      nodeEditor.busy() || nodeCreator.busy() || nodeTrash.busy() || projectCreator.busy() || workStatus.busy()});
+    store.restoring = store.restore();
+    store.restoring.then(storage.hint).catch(() => {});
+    store.restoring.then(checkPublishedPage);
+    window.addEventListener('focus', requestPublicationCheck);
+    window.addEventListener('pageshow', requestPublicationCheck);
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) requestPublicationCheck(); });
+    setInterval(checkPublishedPage, 5000);
+    return {store, refreshLanguage() {
+        searchRecords = null;
+        nodeEditor.refreshLanguage();
+        taskRecordsSignature = null;
+        renderTaskRecords();
+        nodeTrash.refresh();
+        runner.refreshLanguage();
+        renderConnections();
+        topButton.title = store.ready ? tr('点击管理笔记') : tr`连接${tr.brand()}目录后可保存笔记`;
+      }, recordSearchEntries, rebaseEditor:nodeEditor.rebase, detailAddButton, notesSection, taskSection, decorate, markOutputsRead, openEditor, locateFile, canTrackMaterial: () => store.overviewRoot && store.materialServiceOnline(), bindRevert: reverter.bind, openTrash: nodeTrash.open, deleteMapNode, workControl: workStatus.control,
+      startAssistant: (actions, view) => globalThis.ResearchAssistant?.start(store, {
+        ...actions, ...storage.actions,
+        tasks: args => assistantTasks(args).map(assistantTaskInfo),
+        task: ({id}) => {
+          const record = assistantTask(id), result = store.resultFor(record);
+          return {...assistantTaskInfo(record), body: record.body,
+            result: result && {response: result.response, app_answer: result.app_answer, written_files: result.written_files}};
+        },
+        'open-task': ({id}) => openAssistantTask(id),
+        'open-app': ({id}) => {
+          const info = assistantTaskInfo(assistantTask(id));
+          if (!info.app_url) throw new Error(tr('这条任务当前没有保存可用的 Codex 会话。'));
+          return info;
+        }
+      }, view),
+      assistantEditPath: id => {
+        const record = nodeEditor.recordFor(id);
+        return record ? `interactions/node-edits/${record.node_id}.json` : undefined;
+      },
+      applyRecordedEdit: nodeEditor.applyRecordedEdit, applyTaskDeletion, restoreTrashedEntry: nodeTrash.restoreEntry, redoTrashEntry: nodeTrash.redoEntry,
+      updateWorkspace: change => store.updateWorkspace(change),
+      refreshHistory: () => { if (manager.open && managerScope?.kind === 'edits') fillManager(); },
+      applyProjectTrash: (row,redo)=>changeProjectState(row.project,!redo,null,row),
+      newProject: () => projectCreator.open(), changeRelatedNode: nodeEditor.changeRelatedNode, mountDetailEditor: nodeEditor.mount, keepDetail: nodeEditor.keepDetail, finishDetail: nodeEditor.save, editingDetail: nodeEditor.editing};
+  }
+  globalThis.ResearchInteractions = {create};
+})();

@@ -1,0 +1,12 @@
+{
+  "name": "jsdiff (npm diff)",
+  "version": "8.0.2",
+  "source": "https://registry.npmjs.org/diff/-/diff-8.0.2.tgz",
+  "upstream": "https://github.com/kpdecker/jsdiff/tree/v8.0.2",
+  "license": "BSD-3-Clause",
+  "package_integrity": "sha512-sSuxWU5j5SR9QQji/o2qMvqRNYRDOcBTgsJ/DeCf4iSN4gW+gNMXM7wFIP+fdXZxoNiAnHUTGjCr+TSWXdRDKg==",
+  "files": {
+    "jsdiff-8.0.2.js": "6290e2290dac851c52b743077a0b8e09f48539e5eaeb4dde4e4152896be49382",
+    "jsdiff-LICENSE.txt": "eda81a415869e67809f6a9f3fd6056062cb83a462118e07eec5e92b2e0c40ce9"
+  }
+}

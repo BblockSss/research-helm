@@ -1,0 +1,1023 @@
+{
+  "schema_version": 1,
+  "snapshot_date": "2026-12-15",
+  "project": {
+    "root_id": "en-example-workbench-guide",
+    "code": "DEMO-EN",
+    "state_path": "project-memory/STATE.md",
+    "history_path": "project-memory/DISCUSSION_LOG.md"
+  },
+  "nodes": [
+    {
+      "id": "en-example-workbench-guide",
+      "parent": null,
+      "title": "Research Project Template",
+      "intro": "Research Helm is a local tool designed to support scientific research. It helps you organize research by bringing the main ideas in each project together in a mind map. See where each line of inquiry stands, open a node to check the evidence, or ask AI to explore a new question.\n\nIf you are new to Research Helm, start with the README[[source:en-guide]].\n\nThis template has two branches. Click a node to see its details. Double-click to expand or collapse a branch.\n\nAuthor: Ze Sun\nEmail: sunze23@mails.ucas.ac.cn",
+      "summary": "Research Helm brings the key ideas from each project together in a mind map. See where each line of inquiry stands, open a node to check the evidence, or ask AI to explore a new question.\n\nThis template has two branches. Click a node to see its details. Double-click to expand or collapse a branch.",
+      "status": "OVERVIEW",
+      "status_note": "The examples use generic names for questions, directions and approaches so you can relate them to your own research.",
+      "evidence_type": "Example",
+      "question": "",
+      "findings": [
+        {
+          "title": "Feature Tour",
+          "text": "Try editing a node, citing materials and finding nodes marked TODO. If an idea occurs to you, ask AI about it on the relevant node and get back to your work. A red dot on the node lets you know when the answer arrives.",
+          "source_ids": [],
+          "status": null,
+          "section": "points"
+        },
+        {
+          "title": "Research Example",
+          "text": "What might a research project look like as a mind map? Collapse the branches to read the main findings for each direction in the parent node. Expand them to see the reasoning, derivations and data behind each finding.",
+          "source_ids": [],
+          "status": null,
+          "section": "points"
+        }
+      ],
+      "next_actions": [],
+      "boundaries": [],
+      "source_ids": [
+        "en-guide",
+        "en-state",
+        "en-history"
+      ],
+      "related_ids": [
+        "en-demo",
+        "en-example-study"
+      ],
+      "last_reviewed": "2026-12-15",
+      "source_date": "2026-12-15"
+    },
+    {
+      "id": "en-demo",
+      "parent": "en-example-workbench-guide",
+      "title": "Feature Tour",
+      "intro": "Here are the main features of Research Helm.",
+      "summary": "Here are the main features of Research Helm.",
+      "status": "OVERVIEW",
+      "status_note": "Use related nodes to move between the feature tour and the research example.",
+      "evidence_type": "Example",
+      "question": "",
+      "findings": [
+        {
+          "title": "Summarize Research",
+          "text": "Record the key points of each project on individual nodes and summarize them at each level of the tree. You can see how different directions relate and decide which questions to tackle first.",
+          "status": null,
+          "section": "points",
+          "source_ids": []
+        },
+        {
+          "title": "Assign AI Tasks",
+          "text": "Ask a question on the relevant node. Research Helm attaches its details and an index of materials so you can skip repeating the background. A red dot alerts you when an answer arrives.",
+          "status": null,
+          "section": "points",
+          "source_ids": []
+        }
+      ],
+      "next_actions": [],
+      "boundaries": [],
+      "source_ids": [],
+      "related_ids": [],
+      "last_reviewed": "2026-12-15",
+      "source_date": "2026-12-15"
+    },
+    {
+      "id": "en-map",
+      "parent": "en-demo",
+      "title": "Summarize Research",
+      "intro": "Write the key ideas from each project on the relevant nodes. Summarize them in the parent nodes, one level at a time, to get an overview of your research.\n\nSee “Research Example” below. Click a citation number in the node details to find the corresponding file or folder on the Materials tab.",
+      "summary": "Write the key ideas from each project on the relevant nodes. Summarize them in the parent nodes, one level at a time, to get an overview of your research.\n\nSee “Research Example” below. Click a citation number in the node details to find the corresponding file or folder on the Materials tab.",
+      "status": null,
+      "status_note": "You can still read the parent summary when a branch is collapsed.",
+      "evidence_type": "Example",
+      "question": "",
+      "findings": [],
+      "next_actions": [],
+      "boundaries": [],
+      "source_ids": [],
+      "related_ids": [
+        "en-example-study"
+      ],
+      "last_reviewed": "2026-12-15",
+      "source_date": "2026-12-15"
+    },
+    {
+      "id": "en-edit",
+      "parent": "en-demo",
+      "title": "Edit a Node",
+      "intro": "Select Edit and click the text you want to change.\nRight-click to insert an equation, an image or a citation. Here are examples of each.\n\nEquation: $\\bar{x}=\\frac{\\sum_{i=1}^{n}w_i x_i}{\\sum_{i=1}^{n}w_i}=\\frac{1\\times2+3\\times6}{1+3}=5$\nCitation[[source:en-proof-two]]\nImage\n![Figure 1, Results 1 and 2](Folder-1/Figure-1.svg)",
+      "summary": "Select Edit and click the text you want to change.\nRight-click to insert an equation, an image or a citation. Here are examples of each.\n\nEquation: $\\bar{x}=\\frac{\\sum_{i=1}^{n}w_i x_i}{\\sum_{i=1}^{n}w_i}=\\frac{1\\times2+3\\times6}{1+3}=5$\nCitation[[source:en-proof-two]]\nImage\n![Figure 1, Results 1 and 2](Folder-1/Figure-1.svg)",
+      "status": null,
+      "status_note": "The verification label applies only to the example materials.",
+      "evidence_type": "Example",
+      "question": "",
+      "findings": [],
+      "next_actions": [],
+      "boundaries": [],
+      "source_ids": [
+        "en-proof-two",
+        "en-fig-one"
+      ],
+      "related_ids": [],
+      "last_reviewed": "2026-12-15",
+      "source_date": "2026-12-15"
+    },
+    {
+      "id": "en-materials",
+      "parent": "en-edit",
+      "title": "Cite Files, Folders and Websites",
+      "intro": "Cite the source next to a finding so you can return to the original text, data or collection of materials later.\n\nSelect a citation number to locate its entry on the Materials tab.\n\nSingle file: Notes 1[[source:en-note-one]]\n\nCollections: Folder-1[[source:en-dir-one]], Folder-2[[source:en-dir-two]]\n\nWebsite: Example page[[source:user-file-a528dc71-a169-5691-914f-2c214cceceee]] (for illustration only)",
+      "summary": "Cite the source next to a finding so you can return to the original text, data or collection of materials later.\n\nSelect a citation number to locate its entry on the Materials tab.\n\nSingle file: Notes 1[[source:en-note-one]]\n\nCollections: Folder-1[[source:en-dir-one]], Folder-2[[source:en-dir-two]]\n\nWebsite: Example page[[source:user-file-a528dc71-a169-5691-914f-2c214cceceee]] (for illustration only)",
+      "status": null,
+      "status_note": "The files and folders come with the template. The website illustrates how to link to a URL.",
+      "evidence_type": "Example",
+      "question": "",
+      "findings": [],
+      "next_actions": [],
+      "boundaries": [],
+      "source_ids": [
+        "en-note-one",
+        "en-dir-one",
+        "en-dir-two"
+      ],
+      "related_ids": [],
+      "last_reviewed": "2026-12-15",
+      "source_date": "2026-12-15",
+      "related_files": [
+        {
+          "id": "en-note-one",
+          "title": "Notes 1",
+          "description": "Assumptions and checks for Approach 1."
+        },
+        {
+          "id": "en-dir-one",
+          "title": "Folder-1",
+          "description": "Derivation 1, Notes 1, Data 1 and Figure 1.",
+          "kind": "folder"
+        },
+        {
+          "id": "en-dir-two",
+          "title": "Folder-2",
+          "description": "Derivation 2, Notes 2 and Data 2.",
+          "kind": "folder"
+        },
+        {
+          "id": "user-file-a528dc71-a169-5691-914f-2c214cceceee",
+          "title": "Example page",
+          "description": "An example of a web link.",
+          "path": "https://example.org/"
+        }
+      ]
+    },
+    {
+      "id": "en-filter",
+      "parent": "en-edit",
+      "title": "Node Tags",
+      "intro": "Tags describe the nature of a node or result and help you filter and find it.\n\nThis node has three tags. WORKING marks research in progress, TODO marks a specific action and OPEN marks an unresolved question.\n\nThese meanings are suggestions. Choose the tags that suit you.",
+      "summary": "Tags describe the nature of a node or result and help you filter and find it.\n\nThis node has three tags. WORKING marks research in progress, TODO marks a specific action and OPEN marks an unresolved question.\n\nThese meanings are suggestions. Choose the tags that suit you.",
+      "status": null,
+      "status_note": "The three tags on this node illustrate filtering by tag.",
+      "evidence_type": "Example",
+      "question": "",
+      "findings": [
+        {
+          "title": "Add tags",
+          "text": "Right-click a node and select Set Work Status. Choose a tag to save it immediately. To add several tags, select More, check the tags you want and select Save Tags.",
+          "source_ids": [],
+          "section": "points",
+          "status": null
+        },
+        {
+          "title": "Filter by tag",
+          "text": "This node has three tags. Select Filter by Tag above the map and try WORKING, TODO or OPEN. All three filters find this node.",
+          "source_ids": [],
+          "section": "points",
+          "status": null
+        }
+      ],
+      "next_actions": [],
+      "boundaries": [],
+      "source_ids": [],
+      "related_ids": [],
+      "last_reviewed": "2026-12-15",
+      "source_date": "2026-12-15",
+      "work_status": "TODO"
+    },
+    {
+      "id": "en-restore-demo",
+      "parent": "en-edit",
+      "title": "Changes and Recovery",
+      "intro": "Undo a mistake or restore an accidentally deleted node from the Trash. Compare versions before confirming changes. Preview what you will lose before clearing storage.",
+      "summary": "Undo a mistake or restore an accidentally deleted node from the Trash. Compare versions before confirming changes. Preview what you will lose before clearing storage.",
+      "status": null,
+      "status_note": "",
+      "evidence_type": "Example",
+      "question": "",
+      "findings": [],
+      "next_actions": [],
+      "boundaries": [],
+      "source_ids": [],
+      "related_ids": [],
+      "last_reviewed": "2026-12-15",
+      "source_date": "2026-12-15"
+    },
+    {
+      "id": "en-edit-log",
+      "parent": "en-restore-demo",
+      "title": "Change History",
+      "intro": "Open Change History at the top right. Find an edit, move or confirmation by project or date. Select Undo when available to reverse the action, or Redo to apply it again.",
+      "summary": "Open Change History at the top right. Find an edit, move or confirmation by project or date. Select Undo when available to reverse the action, or Redo to apply it again.",
+      "status": null,
+      "status_note": "",
+      "evidence_type": "Example",
+      "question": "",
+      "findings": [],
+      "next_actions": [],
+      "boundaries": [],
+      "source_ids": [],
+      "related_ids": [],
+      "last_reviewed": "2026-12-15",
+      "source_date": "2026-12-15"
+    },
+    {
+      "id": "en-trash-demo",
+      "parent": "en-restore-demo",
+      "title": "Trash",
+      "intro": "If you delete a node by mistake, open Trash at the top of the page. Find the deleted branch under its project, check the nodes and select Restore. Its descendants and notes return with it.",
+      "summary": "If you delete a node by mistake, open Trash at the top of the page. Find the deleted branch under its project, check the nodes and select Restore. Its descendants and notes return with it.",
+      "status": null,
+      "status_note": "",
+      "evidence_type": "Example",
+      "question": "",
+      "findings": [],
+      "next_actions": [],
+      "boundaries": [],
+      "source_ids": [],
+      "related_ids": [],
+      "last_reviewed": "2026-12-15",
+      "source_date": "2026-12-15"
+    },
+    {
+      "id": "en-review",
+      "parent": "en-restore-demo",
+      "title": "Compare Versions",
+      "intro": "Compare the current content with the last confirmed version to see what changed and spot accidental deletions.\n\nSelect Pending to compare the draft and revised versions of Current Progress. Red marks deletions and green marks additions.\n\nSelect Confirm Change to update the base version of this node. Future changes will be compared with that version.\n\nThe Pending badge also appears on all ancestors of a node with pending changes. The number includes changes to the node and all its descendants. Select the badge to inspect the whole branch.",
+      "summary": "Compare the current content with the last confirmed version to see what changed and spot accidental deletions.\n\nSelect Pending to compare the draft and revised versions of Current Progress. Red marks deletions and green marks additions.\n\nSelect Confirm Change to update the base version of this node. Future changes will be compared with that version.\n\nThe Pending badge also appears on all ancestors of a node with pending changes. The number includes changes to the node and all its descendants. Select the badge to inspect the whole branch.",
+      "status": null,
+      "status_note": "Once confirmed, this revision becomes the baseline for the next comparison.",
+      "evidence_type": "Example",
+      "question": "",
+      "findings": [],
+      "next_actions": [],
+      "boundaries": [],
+      "source_ids": [],
+      "related_ids": [],
+      "last_reviewed": "2026-12-15",
+      "source_date": "2026-12-15",
+      "progress": ""
+    },
+    {
+      "id": "en-storage-demo",
+      "parent": "en-restore-demo",
+      "title": "Storage",
+      "intro": "Notes, AI tasks and change history usually take up little space. You can still clear records manually in Storage.\n\nSelect Storage at the top to see how much space each category uses. Select Preview Cleanup to see which records will be removed. You cannot undo cleanup in the browser, so back up important records first.\n\nYou can also ask the web assistant to filter records and request cleanup. Records are deleted only after you confirm in the browser.",
+      "summary": "Notes, AI tasks and change history usually take up little space. You can still clear records manually in Storage.\n\nSelect Storage at the top to see how much space each category uses. Select Preview Cleanup to see which records will be removed. You cannot undo cleanup in the browser, so back up important records first.\n\nYou can also ask the web assistant to filter records and request cleanup. Records are deleted only after you confirm in the browser.",
+      "status": null,
+      "status_note": "",
+      "evidence_type": "Example",
+      "question": "",
+      "findings": [],
+      "next_actions": [],
+      "boundaries": [],
+      "source_ids": [],
+      "related_ids": [],
+      "last_reviewed": "2026-12-15",
+      "source_date": "2026-12-15"
+    },
+    {
+      "id": "en-ask",
+      "parent": "en-demo",
+      "title": "Assign AI Tasks",
+      "intro": "While reading a derivation, you wonder, “Would this result still hold without the independence assumption?” Ask AI directly on the node that contains the derivation.\n\nResearch Helm sends the node details and an index of relevant materials with your question. AI can consult the original sources as needed, saving you the trouble of repeating the background.\n\nYou can keep working while AI explores the question. A red dot appears when the answer arrives. Both the question and answer stay on the original node so you can follow up.",
+      "summary": "While reading a derivation, you wonder, “Would this result still hold without the independence assumption?” Ask AI directly on the node that contains the derivation.\n\nResearch Helm sends the node details and an index of relevant materials with your question. AI can consult the original sources as needed, saving you the trouble of repeating the background.\n\nYou can keep working while AI explores the question. A red dot appears when the answer arrives. Both the question and answer stay on the original node so you can follow up.",
+      "status": null,
+      "status_note": "This node contains a saved question and answer and a pending task for trying out unread alerts.",
+      "evidence_type": "Example",
+      "question": "",
+      "findings": [
+        {
+          "title": "Save a question or ask AI to explore it",
+          "text": "Right-click the relevant node, select AI Tasks → Add and enter your question.\n\nSelect Save to keep the question on the node without sending it. To start immediately, connect to the local AI service and select Save and Run Task.",
+          "status": null,
+          "section": "points",
+          "source_ids": []
+        },
+        {
+          "title": "Unread alerts",
+          "text": "A red dot appears in the upper-right corner of the node when AI finishes a task.\n\nThis node has a saved task called “Try an unread alert”. With the local AI service connected, try either method below. Running a task uses your model quota.\n\nOn the AI Tasks tab, expand “Try an unread alert”, select Edit, choose a model and reasoning effort, then select Save and Run Task.\nAlternatively, right-click this node, select AI Tasks → Run and choose a reasoning effort. This queues all pending AI tasks on this node.\n\nSwitch to another node while you wait. When the red dot appears, select it and expand the task to read the answer.",
+          "status": null,
+          "section": "points",
+          "source_ids": []
+        },
+        {
+          "title": "Review questions and answers",
+          "text": "Your question and the AI answer stay on the original node. With the Research Helm folder connected, open the AI Tasks tab on this node and expand an entry under Completed to read the exchange.",
+          "status": null,
+          "section": "points",
+          "source_ids": []
+        },
+        {
+          "title": "When should I start a new conversation?",
+          "text": "By default, AI tasks on different nodes in a project share one conversation. Select Save and Run Task to continue a derivation with the same assumptions.\n\nFor an independent check, select Save and Run in New Chat. Only this task starts a separate conversation. It includes the node details and materials index without the previous discussion.\n\nIf your research changes direction, right-click the project tab and select Start New AI Chat. On the next regular task, AI will reread the project rules and research status. Subsequent tasks will use the new conversation by default. The old conversation and research files remain available.",
+          "status": null,
+          "section": "points",
+          "source_ids": []
+        }
+      ],
+      "next_actions": [],
+      "boundaries": [],
+      "source_ids": [],
+      "related_ids": [],
+      "last_reviewed": "2026-12-15",
+      "source_date": "2026-12-15"
+    },
+    {
+      "id": "en-example-study",
+      "parent": "en-example-workbench-guide",
+      "title": "Research Example",
+      "intro": "This example uses generic labels such as Question 1, Direction 1 and Approach 1 to show how a research project might look on the map.\n\nThe same map shows what you have learned, the evidence behind it, the new questions it raises and how far you have come in answering them.",
+      "summary": "This example uses generic labels such as Question 1, Direction 1 and Approach 1 to show how a research project might look on the map.\n\nThe same map shows what you have learned, the evidence behind it, the new questions it raises and how far you have come in answering them.",
+      "status": "OVERVIEW",
+      "status_note": "The verification label applies only to the example materials.",
+      "evidence_type": "Example",
+      "question": "Question 1 asks what happens under different conditions. Question 2 asks why the results differ.",
+      "findings": [
+        {
+          "title": "Result 1",
+          "text": "Direction 1 takes two approaches. An analytical derivation and a numerical calculation give the same answer.",
+          "status": "VERIFIED",
+          "source_ids": [
+            "en-proof-one",
+            "en-data-one"
+          ]
+        },
+        {
+          "title": "Result 2",
+          "text": "Direction 2 changes the conditions and finds that the original conclusion no longer holds.",
+          "status": "VERIFIED",
+          "source_ids": [
+            "en-data-one",
+            "en-data-two"
+          ]
+        }
+      ],
+      "next_actions": [
+        {
+          "text": "The prediction in Exploration 2 still needs to be tested.",
+          "origin": "source",
+          "source_ids": [
+            "en-note-two"
+          ]
+        }
+      ],
+      "boundaries": [],
+      "source_ids": [
+        "en-proof-one",
+        "en-proof-two",
+        "en-note-two",
+        "en-data-one",
+        "en-data-two"
+      ],
+      "related_ids": [
+        "en-q-one",
+        "en-q-two"
+      ],
+      "last_reviewed": "2026-12-15",
+      "source_date": "2026-12-15",
+      "progress": "Question 1 has two results. Question 2 offers an explanation that remains to be tested."
+    },
+    {
+      "id": "en-q-one",
+      "parent": "en-example-study",
+      "title": "Question 1",
+      "intro": "Compare the findings from different lines of inquiry into the same question and specify when each finding applies.",
+      "summary": "Compare the findings from different lines of inquiry into the same question and specify when each finding applies.",
+      "status": "OVERVIEW",
+      "status_note": "The verification label applies only to the example materials.",
+      "evidence_type": "Example",
+      "question": "Does the original conclusion still hold if the conditions change?",
+      "findings": [
+        {
+          "title": "Result 1",
+          "text": "Under Condition 1, the derivation in Approach 1 agrees with the calculation in Approach 2.",
+          "status": "VERIFIED",
+          "source_ids": [
+            "en-proof-one",
+            "en-data-one"
+          ]
+        },
+        {
+          "title": "Result 2",
+          "text": "Repeating the calculation under Condition 2 gives a different answer from Result 1.",
+          "status": "VERIFIED",
+          "source_ids": [
+            "en-proof-two",
+            "en-data-two"
+          ]
+        }
+      ],
+      "next_actions": [],
+      "boundaries": [],
+      "source_ids": [
+        "en-proof-one",
+        "en-data-one",
+        "en-proof-two",
+        "en-data-two"
+      ],
+      "related_ids": [
+        "en-dir-a",
+        "en-dir-b",
+        "en-q-two"
+      ],
+      "last_reviewed": "2026-12-15",
+      "source_date": "2026-12-15"
+    },
+    {
+      "id": "en-dir-a",
+      "parent": "en-q-one",
+      "title": "Direction 1",
+      "intro": "Use different methods to answer the same question under identical conditions. Check whether the results corroborate each other.",
+      "summary": "Use different methods to answer the same question under identical conditions. Check whether the results corroborate each other.",
+      "status": "OVERVIEW",
+      "status_note": "The verification label applies only to the example materials.",
+      "evidence_type": "Example",
+      "question": "Do the analytical derivation and numerical calculation agree under the same conditions?",
+      "findings": [
+        {
+          "title": "Approach 1",
+          "text": "Derive Result 1 under Condition 1.",
+          "status": "VERIFIED",
+          "source_ids": [
+            "en-proof-one"
+          ]
+        },
+        {
+          "title": "Approach 2",
+          "text": "Calculate the answer independently from Data 1. The result agrees with the derivation.",
+          "status": "VERIFIED",
+          "source_ids": [
+            "en-data-one"
+          ]
+        }
+      ],
+      "next_actions": [],
+      "boundaries": [],
+      "source_ids": [
+        "en-proof-one",
+        "en-data-one"
+      ],
+      "related_ids": [
+        "en-idea-one",
+        "en-idea-two",
+        "en-result-one"
+      ],
+      "last_reviewed": "2026-12-15",
+      "source_date": "2026-12-15"
+    },
+    {
+      "id": "en-idea-one",
+      "parent": "en-dir-a",
+      "title": "Approach 1",
+      "intro": "Start from the basic assumptions and derive an independently testable prediction.",
+      "summary": "Start from the basic assumptions and derive an independently testable prediction.",
+      "status": null,
+      "status_note": "The verification label applies only to the example materials.",
+      "evidence_type": "Example",
+      "question": "What follows from the given conditions?",
+      "findings": [
+        {
+          "title": "Result 1",
+          "text": "The conditions yield a prediction that can be checked independently using the calculation in Approach 2.",
+          "status": "VERIFIED",
+          "source_ids": [
+            "en-proof-one",
+            "en-note-one"
+          ]
+        }
+      ],
+      "next_actions": [],
+      "boundaries": [],
+      "source_ids": [
+        "en-proof-one",
+        "en-note-one"
+      ],
+      "related_ids": [
+        "en-idea-two",
+        "en-result-one"
+      ],
+      "last_reviewed": "2026-12-15",
+      "source_date": "2026-12-15"
+    },
+    {
+      "id": "en-derive",
+      "parent": "en-idea-one",
+      "title": "Analytical Derivation",
+      "intro": "List the assumptions, explain the key steps and specify when the conclusion holds. Attach the full derivation.",
+      "summary": "List the assumptions, explain the key steps and specify when the conclusion holds. Attach the full derivation.",
+      "status": null,
+      "status_note": "The verification label applies only to the example materials.",
+      "evidence_type": "Example",
+      "question": "",
+      "findings": [
+        {
+          "title": "Derivation 1",
+          "text": "List the assumptions in Condition 1 and use the relationship common to all terms to simplify the calculation.",
+          "status": "VERIFIED",
+          "source_ids": [
+            "en-proof-one"
+          ]
+        },
+        {
+          "title": "Result 1",
+          "text": "Substitute Data 1 into the simplified expression to obtain Result 1.",
+          "status": "VERIFIED",
+          "source_ids": [
+            "en-data-one"
+          ]
+        }
+      ],
+      "next_actions": [],
+      "boundaries": [],
+      "source_ids": [
+        "en-proof-one",
+        "en-data-one"
+      ],
+      "related_ids": [],
+      "last_reviewed": "2026-12-15",
+      "source_date": "2026-12-15"
+    },
+    {
+      "id": "en-idea-two",
+      "parent": "en-dir-a",
+      "title": "Approach 2",
+      "intro": "Solve the problem independently using another method, then compare the result with the previous prediction.",
+      "summary": "Solve the problem independently using another method, then compare the result with the previous prediction.",
+      "status": null,
+      "status_note": "The verification label applies only to the example materials.",
+      "evidence_type": "Example",
+      "question": "Can we get the same result from the raw data without using the derivation in Approach 1?",
+      "findings": [
+        {
+          "title": "Result 1",
+          "text": "An independent calculation using Data 1 agrees with the prediction from Approach 1.",
+          "status": "VERIFIED",
+          "source_ids": [
+            "en-data-one",
+            "en-proof-one"
+          ]
+        }
+      ],
+      "next_actions": [],
+      "boundaries": [],
+      "source_ids": [
+        "en-data-one",
+        "en-proof-one"
+      ],
+      "related_ids": [
+        "en-idea-one",
+        "en-result-one"
+      ],
+      "last_reviewed": "2026-12-15",
+      "source_date": "2026-12-15"
+    },
+    {
+      "id": "en-numeric",
+      "parent": "en-idea-two",
+      "title": "Numerical Calculation",
+      "intro": "Record the inputs, method and result. Attach the raw data so you can repeat the calculation later.",
+      "summary": "Record the inputs, method and result. Attach the raw data so you can repeat the calculation later.",
+      "status": null,
+      "status_note": "The verification label applies only to the example materials.",
+      "evidence_type": "Example",
+      "question": "",
+      "findings": [
+        {
+          "title": "Calculated result",
+          "text": "Check each input in Data 1 and repeat the calculation from the original records to obtain Result 1.",
+          "status": "VERIFIED",
+          "source_ids": [
+            "en-data-one"
+          ]
+        }
+      ],
+      "next_actions": [],
+      "boundaries": [],
+      "source_ids": [
+        "en-data-one"
+      ],
+      "related_ids": [],
+      "last_reviewed": "2026-12-15",
+      "source_date": "2026-12-15"
+    },
+    {
+      "id": "en-result-one",
+      "parent": "en-dir-a",
+      "title": "Result 1",
+      "intro": "Summarize the results from different methods and state the conditions under which they agree.",
+      "summary": "Summarize the results from different methods and state the conditions under which they agree.",
+      "status": "VERIFIED",
+      "status_note": "The verification label applies only to the example materials.",
+      "evidence_type": "Example",
+      "question": "",
+      "findings": [
+        {
+          "title": "Result 1",
+          "text": "The analytical derivation and numerical calculation agree. This conclusion assumes Condition 1.",
+          "status": "VERIFIED",
+          "source_ids": [
+            "en-proof-one",
+            "en-data-one"
+          ]
+        }
+      ],
+      "next_actions": [],
+      "boundaries": [],
+      "source_ids": [
+        "en-proof-one",
+        "en-data-one",
+        "en-note-one"
+      ],
+      "related_ids": [
+        "en-derive",
+        "en-numeric",
+        "en-result-two"
+      ],
+      "last_reviewed": "2026-12-15",
+      "source_date": "2026-12-15"
+    },
+    {
+      "id": "en-dir-b",
+      "parent": "en-q-one",
+      "title": "Direction 2",
+      "intro": "Change one key condition and test whether the original conclusion still holds.",
+      "summary": "Change one key condition and test whether the original conclusion still holds.",
+      "status": "OVERVIEW",
+      "status_note": "The verification label applies only to the example materials.",
+      "evidence_type": "Example",
+      "question": "How does the result change when we replace Condition 1 with Condition 2?",
+      "findings": [
+        {
+          "title": "Compare Conditions",
+          "text": "A comparison of Data 1 and Data 2 confirms that only one condition changed.",
+          "status": "VERIFIED",
+          "source_ids": [
+            "en-data-one",
+            "en-data-two"
+          ]
+        },
+        {
+          "title": "Result 2",
+          "text": "Repeating the derivation and calculation under the new condition gives a result different from Result 1.",
+          "status": "VERIFIED",
+          "source_ids": [
+            "en-proof-two",
+            "en-data-two"
+          ]
+        }
+      ],
+      "next_actions": [
+        {
+          "text": "In Question 2, test whether this change accounts for the difference between the two results.",
+          "origin": "source",
+          "source_ids": [
+            "en-note-two"
+          ]
+        }
+      ],
+      "boundaries": [],
+      "source_ids": [
+        "en-proof-one",
+        "en-proof-two",
+        "en-data-one",
+        "en-data-two",
+        "en-note-two"
+      ],
+      "related_ids": [
+        "en-result-one",
+        "en-result-two"
+      ],
+      "last_reviewed": "2026-12-15",
+      "source_date": "2026-12-15",
+      "work_status": "WORKING",
+      "progress": "We have checked the inputs to both calculations and are investigating why the results differ."
+    },
+    {
+      "id": "en-contrast",
+      "parent": "en-dir-b",
+      "title": "Compare Conditions",
+      "intro": "Compare the original materials from both studies. Identify the conditions that changed and those that stayed the same.",
+      "summary": "Compare the original materials from both studies. Identify the conditions that changed and those that stayed the same.",
+      "status": null,
+      "status_note": "The verification label applies only to the example materials.",
+      "evidence_type": "Example",
+      "question": "",
+      "findings": [
+        {
+          "title": "Condition 1",
+          "text": "Use the conditions in Direction 1 as a baseline. The original materials are in Folder-1.",
+          "status": "VERIFIED",
+          "source_ids": [
+            "en-dir-one"
+          ]
+        },
+        {
+          "title": "Condition 2",
+          "text": "Change only the condition under study. Folder-2 contains the relevant materials. Notes 2 records the difference.",
+          "status": "VERIFIED",
+          "source_ids": [
+            "en-dir-two",
+            "en-note-two"
+          ]
+        }
+      ],
+      "next_actions": [],
+      "boundaries": [],
+      "source_ids": [
+        "en-dir-one",
+        "en-dir-two",
+        "en-note-two"
+      ],
+      "related_ids": [],
+      "last_reviewed": "2026-12-15",
+      "source_date": "2026-12-15"
+    },
+    {
+      "id": "en-result-two",
+      "parent": "en-dir-b",
+      "title": "Result 2",
+      "intro": "Figure 1[[source:en-fig-one]] shows Results 1 and 2 side by side so you can compare the outcomes before and after the change.",
+      "summary": "Figure 1[[source:en-fig-one]] shows Results 1 and 2 side by side so you can compare the outcomes before and after the change.",
+      "status": "VERIFIED",
+      "status_note": "The verification label applies only to the example materials.",
+      "evidence_type": "Example",
+      "question": "",
+      "findings": [
+        {
+          "title": "Result 2",
+          "text": "Under Condition 2, Derivation 2 agrees with the calculation using Data 2. Compare this with Result 1 to see how the change affects the conclusion.",
+          "status": "VERIFIED",
+          "source_ids": [
+            "en-proof-two",
+            "en-data-two"
+          ]
+        }
+      ],
+      "next_actions": [],
+      "boundaries": [],
+      "source_ids": [
+        "en-proof-two",
+        "en-data-two",
+        "en-fig-one"
+      ],
+      "related_ids": [
+        "en-result-one",
+        "en-explore-one"
+      ],
+      "last_reviewed": "2026-12-15",
+      "source_date": "2026-12-15"
+    },
+    {
+      "id": "en-q-two",
+      "parent": "en-example-study",
+      "title": "Question 2",
+      "intro": "Use differences between existing results to pose a new research question. Summarize possible explanations and ideas to test.",
+      "summary": "Use differences between existing results to pose a new research question. Summarize possible explanations and ideas to test.",
+      "status": "OVERVIEW",
+      "status_note": "The verification label applies only to the example materials.",
+      "evidence_type": "Example",
+      "question": "Why do Results 1 and 2 differ?",
+      "findings": [
+        {
+          "title": "Exploration 1",
+          "text": "Comparing the two original records revealed a condition that might affect the outcome.",
+          "status": "VERIFIED",
+          "source_ids": [
+            "en-data-one",
+            "en-data-two"
+          ]
+        }
+      ],
+      "next_actions": [
+        {
+          "text": "Change only that condition and see whether the result changes as predicted.",
+          "origin": "source",
+          "source_ids": [
+            "en-note-two"
+          ]
+        }
+      ],
+      "boundaries": [],
+      "source_ids": [
+        "en-data-one",
+        "en-data-two",
+        "en-note-two"
+      ],
+      "related_ids": [
+        "en-result-one",
+        "en-result-two"
+      ],
+      "last_reviewed": "2026-12-15",
+      "source_date": "2026-12-15",
+      "progress": "In Exploration 1, we checked the AI answer. In Exploration 2, we recorded a prediction but have yet to test it."
+    },
+    {
+      "id": "en-explore-one",
+      "parent": "en-q-two",
+      "title": "Exploration 1",
+      "intro": "Ask AI to explore the question, then check the answer against the original materials. Open AI Tasks to read the sample exchange.",
+      "summary": "Ask AI to explore the question, then check the answer against the original materials. Open AI Tasks to read the sample exchange.",
+      "status": null,
+      "status_note": "The verification label applies only to the example materials.",
+      "evidence_type": "Example",
+      "question": "How did the two studies differ? Which differences might affect the conclusion?",
+      "findings": [
+        {
+          "title": "Preliminary finding",
+          "text": "AI identified a difference. We checked the original records and confirmed that it exists.",
+          "status": "VERIFIED",
+          "source_ids": [
+            "en-data-one",
+            "en-data-two"
+          ]
+        }
+      ],
+      "next_actions": [],
+      "boundaries": [],
+      "source_ids": [
+        "en-data-one",
+        "en-data-two",
+        "en-note-two"
+      ],
+      "related_ids": [
+        "en-contrast",
+        "en-explore-two"
+      ],
+      "last_reviewed": "2026-12-15",
+      "source_date": "2026-12-15",
+      "work_status": "WORKING",
+      "progress": "We checked the evidence behind the answer and are designing a test."
+    },
+    {
+      "id": "en-explore-two",
+      "parent": "en-q-two",
+      "title": "Exploration 2",
+      "intro": "Record your prediction in My Notes and save the follow-up question as an AI task. Add the conclusion to the main text once you have checked it independently.",
+      "summary": "Record your prediction in My Notes and save the follow-up question as an AI task. Add the conclusion to the main text once you have checked it independently.",
+      "status": "UNKNOWN",
+      "status_note": "Awaiting independent verification.",
+      "evidence_type": "Example",
+      "question": "If we swap the sample sizes of groups A and B in Data 2 while keeping the group means fixed, how will the combined mean change?",
+      "findings": [],
+      "next_actions": [
+        {
+          "text": "Check independently, compare the result with the prediction and record what matched your expectations.",
+          "origin": "source",
+          "source_ids": [
+            "en-data-two"
+          ]
+        }
+      ],
+      "boundaries": [],
+      "source_ids": [
+        "en-data-two",
+        "en-note-two"
+      ],
+      "related_ids": [
+        "en-numeric",
+        "en-explore-one"
+      ],
+      "last_reviewed": "2026-12-15",
+      "source_date": "2026-12-15",
+      "work_status": "TODO",
+      "progress": "The prediction is in My Notes. The question is saved in AI Tasks and has not been sent."
+    }
+  ],
+  "sources": [
+    {
+      "id": "en-proof-one",
+      "path": "Folder-1/Derivation-1.md",
+      "title": "Derivation 1",
+      "description": "Condition 1, the analytical derivation and Result 1.",
+      "role": "related",
+      "document_date": "2026-12-15",
+      "reviewed_at": "2026-12-15",
+      "recorded_sha256": "cba0a612f9253da47b4d9fb93271cc38a2963f94c13fe24032ade4cfe51f62c6"
+    },
+    {
+      "id": "en-proof-two",
+      "path": "Folder-2/Derivation-2.md",
+      "title": "Derivation 2",
+      "description": "The weighted result under Condition 2.",
+      "role": "related",
+      "document_date": "2026-12-15",
+      "reviewed_at": "2026-12-15",
+      "recorded_sha256": "b85c4793fbe455bb86a5ecc1b3e40774be137887c716e241d098cc8761884343"
+    },
+    {
+      "id": "en-note-one",
+      "path": "Folder-1/Notes-1.md",
+      "title": "Notes 1",
+      "description": "Assumptions and checks for Approach 1.",
+      "role": "related",
+      "document_date": "2026-12-15",
+      "reviewed_at": "2026-12-15",
+      "recorded_sha256": "f3e5e8106f8d0708846d4ac6adba658a8c5c4daa0981489730d144451820536d"
+    },
+    {
+      "id": "en-note-two",
+      "path": "Folder-2/Notes-2.md",
+      "title": "Notes 2",
+      "description": "Differences and conditions to check next.",
+      "role": "related",
+      "document_date": "2026-12-15",
+      "reviewed_at": "2026-12-15",
+      "recorded_sha256": "4a1c6d769a77b7a3844e6cc4e02e7f212e9866e8c720c381247d9f721f8b1322"
+    },
+    {
+      "id": "en-data-one",
+      "path": "Folder-1/Data-1.csv",
+      "title": "Data 1",
+      "description": "Sample inputs with two occurrences of each value.",
+      "role": "related",
+      "document_date": "2026-12-15",
+      "reviewed_at": "2026-12-15",
+      "recorded_sha256": "9cd01c54000e764be660489e9a64acf51d112705e567c8a4670f505fda00beb5"
+    },
+    {
+      "id": "en-data-two",
+      "path": "Folder-2/Data-2.csv",
+      "title": "Data 2",
+      "description": "Sample inputs with different counts for the two values.",
+      "role": "related",
+      "document_date": "2026-12-15",
+      "reviewed_at": "2026-12-15",
+      "recorded_sha256": "061b4a86a251dec213669168580f5fa10cd0034409e39398f3195c07c840f087"
+    },
+    {
+      "id": "en-fig-one",
+      "path": "Folder-1/Figure-1.svg",
+      "title": "Figure 1",
+      "description": "A comparison of Results 1 and 2.",
+      "role": "related",
+      "document_date": "2026-12-15",
+      "reviewed_at": "2026-12-15",
+      "recorded_sha256": "a99b63f9f55f46d44ccbd17038369249e9dcb865644df2a93e946a449ae88cd4"
+    },
+    {
+      "id": "en-dir-one",
+      "path": "Folder-1",
+      "title": "Folder-1",
+      "description": "Derivation 1, Notes 1, Data 1 and Figure 1.",
+      "role": "related",
+      "kind": "folder"
+    },
+    {
+      "id": "en-dir-two",
+      "path": "Folder-2",
+      "title": "Folder-2",
+      "description": "Derivation 2, Notes 2 and Data 2.",
+      "role": "related",
+      "kind": "folder"
+    },
+    {
+      "id": "en-state",
+      "path": "project-memory/STATE.md",
+      "title": "Status Summary",
+      "description": "Current results and next steps.",
+      "role": "background",
+      "document_date": "2026-12-15",
+      "reviewed_at": "2026-12-15",
+      "recorded_sha256": "4272eb7e189010170e2d6ff74cb3a42c09ff64ffcd3be0689ef4348f5114ce97"
+    },
+    {
+      "id": "en-history",
+      "path": "project-memory/DISCUSSION_LOG.md",
+      "title": "Research Log",
+      "description": "Research process and decisions.",
+      "role": "background",
+      "document_date": "2026-12-15",
+      "reviewed_at": "2026-12-15",
+      "recorded_sha256": "26c14a4833a8bc6c7ad0ca51ca209d15fbd5b2769126e16f4be8ffea7215b92a"
+    },
+    {
+      "id": "en-guide",
+      "path": "../README.md",
+      "title": "Research Helm README",
+      "description": "If you are new to Research Helm, read the README to see how it can help with your research.",
+      "role": "related",
+      "document_date": "2026-12-15",
+      "reviewed_at": "2026-12-15",
+      "recorded_sha256": "ff0c06342ebc6cc2eda9e59527f015876df71f66533ece870ebe13d430c26af7"
+    }
+  ]
+}

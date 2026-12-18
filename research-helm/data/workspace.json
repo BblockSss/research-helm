@@ -1,0 +1,12 @@
+{
+  "data_format_version": 1,
+  "label": "科研舰桥",
+  "year": "",
+  "html": "helm.html",
+  "scheme": "research-atlas-share",
+  "history_namespace": "research-workbench",
+  "project_template": "agents/project-template/AGENTS.md",
+  "navigation": "agents/project-template/Research-Project-Guide.md",
+  "workspace_id": "research-workbench-bilingual-20261217",
+  "default_node_style": 3
+}

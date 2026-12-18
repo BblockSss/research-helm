@@ -1,0 +1,42 @@
+{
+  "schema_version": 3,
+  "previous": 5,
+  "revision": 6,
+  "parent_sha256": "21df78b1fe5d2be9fc35cc0c916970dc0b23175ee91e6825cf5265b4ef16e635",
+  "date": "2026-12-15T14:48:03.363Z",
+  "changes": [
+    {
+      "id": "zh-filter",
+      "field": "intro",
+      "value": "标签可以帮你标明节点内容或研究结果的性质，方便筛选和查找。\n\n以本节点的三个标签为例，WORKING 表示研究正在推进，TODO 表示有明确的待办事项，OPEN 表示问题尚未解决。\n\n标签含义仅供参考，可按需标记。",
+      "before": "标签可以帮你标明节点内容或研究结果的性质，方便筛选和查找。\n\nWORKING 表示正在推进，TODO 表示有明确的待办，OPEN 表示问题仍开放。这个节点同时带有三个标签。\n\n标签含义仅供参考，可按需标记。",
+      "had": true,
+      "input_marks": [
+        {
+          "key": "[\"project\",\"zh-filter\",\"intro\"]",
+          "before": "614315097fa7dee7eb5e87e477c5ed51f74a623c040eca2bc147bbbb3e0b784c",
+          "value": "e7c644e2d2a6294892c0278a64613e19c0d0915d5693e55942e4fecf4b8a193b"
+        }
+      ]
+    },
+    {
+      "id": "zh-filter",
+      "field": "summary",
+      "value": "标签可以帮你标明节点内容或研究结果的性质，方便筛选和查找。\n\n以本节点的三个标签为例，WORKING 表示研究正在推进，TODO 表示有明确的待办事项，OPEN 表示问题尚未解决。\n\n标签含义仅供参考，可按需标记。",
+      "before": "标签可以帮你标明节点内容或研究结果的性质，方便筛选和查找。\n\nWORKING 表示正在推进，TODO 表示有明确的待办，OPEN 表示问题仍开放。这个节点同时带有三个标签。\n\n标签含义仅供参考，可按需标记。",
+      "had": true,
+      "input_marks": [
+        {
+          "key": "[\"project\",\"zh-filter\",\"summary\"]",
+          "before": "614315097fa7dee7eb5e87e477c5ed51f74a623c040eca2bc147bbbb3e0b784c",
+          "value": "e7c644e2d2a6294892c0278a64613e19c0d0915d5693e55942e4fecf4b8a193b"
+        }
+      ]
+    }
+  ],
+  "review_node": "zh-filter",
+  "review_title": "节点标签",
+  "review_epoch_node": "zh-filter",
+  "reorder_review": true,
+  "sha256": "28628b683f9c27f1f62cf883d84e0c84cdb9a22ad219f05d531cca18cc38ede6"
+}

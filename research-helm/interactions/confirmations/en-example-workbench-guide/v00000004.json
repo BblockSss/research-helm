@@ -1,0 +1,127 @@
+{
+  "schema_version": 3,
+  "previous": 3,
+  "revision": 4,
+  "parent_sha256": "9556dbd28f5a475e6044e05cb817308ab714f2d3a1296cb64d3bb9d0021cca84",
+  "date": "2026-12-15T14:43:35.514Z",
+  "changes": [
+    {
+      "id": "en-filter",
+      "field": "findings",
+      "value": [
+        {
+          "title": "Add tags",
+          "text": "Right-click a node and select Set Work Status. Choose a tag to save it immediately. To add several tags, select More, check the tags you want and select Save Tags.",
+          "source_ids": [],
+          "section": "points",
+          "status": null
+        },
+        {
+          "title": "Filter by tag",
+          "text": "This node has three tags. Select Filter by Tag above the map and try WORKING, TODO or OPEN. All three filters find this node.",
+          "source_ids": [],
+          "section": "points",
+          "status": null
+        }
+      ],
+      "before": [
+        {
+          "title": "Filter by tag",
+          "text": "Open Filter by Tag above the map. WORKING, TODO and OPEN will each find this node. To check a verified result, filter by VERIFIED and open Result 1.",
+          "source_ids": [],
+          "section": "points",
+          "status": null
+        },
+        {
+          "title": "View the TODO list",
+          "text": "Nodes tagged TODO appear in the list. Select an entry to return to its node.",
+          "source_ids": [],
+          "section": "points",
+          "status": null
+        },
+        {
+          "title": "Add several tags",
+          "text": "Select the work tag, then More. Check the tags and select Save Tags. A “+1” on the card means one more tag is present. Node details show all tags.",
+          "source_ids": [],
+          "section": "points",
+          "status": null
+        }
+      ],
+      "had": true,
+      "input_marks": [
+        {
+          "key": "[\"project\",\"en-filter\",\"findings\"]",
+          "before": null,
+          "value": "61d4ab66faa03e6c107b67745c65d9a0d3fd2f48212d4d5c54a22d6891664fa6"
+        }
+      ]
+    },
+    {
+      "id": "en-filter",
+      "field": "intro",
+      "value": "Tag nodes to find work in progress (WORKING), tasks (TODO) and unresolved questions (OPEN) on the map.",
+      "before": "Use tags to describe a node or a research result and make it easier to find.\n\nWORKING indicates work in progress, TODO marks an action and OPEN indicates an unresolved question. This node has all three tags.\n\nUse these suggested meanings or choose your own.",
+      "had": true,
+      "input_marks": [
+        {
+          "key": "[\"project\",\"en-filter\",\"intro\"]",
+          "before": null,
+          "value": "74cd9fad4e30c725e911d5ffc95f4c2cde14c5ab34bb98582e4304831e7b7c5a"
+        }
+      ]
+    },
+    {
+      "id": "en-filter",
+      "field": "next_actions",
+      "value": [],
+      "before": [
+        {
+          "text": "Open the TODO list at the top and select Exploration 2 to see the question saved but not sent.",
+          "origin": "suggestion",
+          "source_ids": []
+        }
+      ],
+      "had": true,
+      "input_marks": [
+        {
+          "key": "[\"project\",\"en-filter\",\"next_actions\"]",
+          "before": null,
+          "value": "1b711c794e69600117c71c8c8ec5589c7476f0646867c2fa0c9babc53b61aeed"
+        }
+      ]
+    },
+    {
+      "id": "en-filter",
+      "field": "status_note",
+      "value": "The three tags on this node illustrate filtering by tag.",
+      "before": "The three work tags illustrate filters and lists. They do not establish that a result has been verified.",
+      "had": true,
+      "input_marks": [
+        {
+          "key": "[\"project\",\"en-filter\",\"status_note\"]",
+          "before": null,
+          "value": "94f2b10767ae8b86322b98ffd1bddcc3645617314a0e0be463f6b6d2070a4be2"
+        }
+      ]
+    },
+    {
+      "id": "en-filter",
+      "field": "summary",
+      "value": "Tag nodes to find work in progress (WORKING), tasks (TODO) and unresolved questions (OPEN) on the map.",
+      "before": "Use tags to describe a node or a research result and make it easier to find.\n\nWORKING indicates work in progress, TODO marks an action and OPEN indicates an unresolved question. This node has all three tags.\n\nUse these suggested meanings or choose your own.",
+      "had": true,
+      "input_marks": [
+        {
+          "key": "[\"project\",\"en-filter\",\"summary\"]",
+          "before": null,
+          "value": "74cd9fad4e30c725e911d5ffc95f4c2cde14c5ab34bb98582e4304831e7b7c5a"
+        }
+      ]
+    }
+  ],
+  "review_node": "en-filter",
+  "review_title": "Node Tags",
+  "review_epoch_node": "en-filter",
+  "reorder_review": true,
+  "sha256": "b3e74dd31a1c00e39c19af7123ea5bbaee2c60c5e05db51f42e090f633628446"
+}

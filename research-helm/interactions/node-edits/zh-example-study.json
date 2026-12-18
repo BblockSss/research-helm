@@ -1,0 +1,187 @@
+{
+  "schema_version": 2,
+  "kind": "node-edit",
+  "node_id": "zh-example-study",
+  "project_id": "zh-example-workbench-guide",
+  "base": {
+    "title": "研究示例",
+    "intro": "这里展示利用思维导图组织研究工作的例子，即把研究问题拆成不同方向，沿各条思路展开探索，再把结论逐级汇总。收起分支可以看全貌，展开分支可以追溯方法和依据。",
+    "summary": "这里展示利用思维导图组织研究工作的例子，即把研究问题拆成不同方向，沿各条思路展开探索，再把结论逐级汇总。收起分支可以看全貌，展开分支可以追溯方法和依据。",
+    "question": "问题一研究不同条件下会得到什么结果，问题二进一步追问结果为何不同。",
+    "progress": "问题一已得到两项结果。问题二提出了一种解释，还有待验证。",
+    "findings": [
+      {
+        "title": "结果一",
+        "text": "方向一采用两条思路，分别推导和计算，得到了相同的结论。",
+        "status": "VERIFIED",
+        "source_ids": [
+          "zh-proof-one",
+          "zh-proof-two"
+        ]
+      },
+      {
+        "title": "结果二",
+        "text": "方向二改变了研究条件，发现原来的结论不再适用。",
+        "status": "VERIFIED",
+        "source_ids": [
+          "zh-data-one",
+          "zh-data-two"
+        ]
+      }
+    ],
+    "personal_findings": [],
+    "next_actions": [
+      {
+        "text": "沿着「探索二」检验这项解释，再把结论补到「问题二」。",
+        "origin": "source",
+        "source_ids": [
+          "zh-note-two"
+        ]
+      }
+    ],
+    "personal_next_step": "",
+    "boundaries": [],
+    "process_flow": null,
+    "reference_links": [],
+    "related_ids": [
+      "zh-q-one",
+      "zh-q-two"
+    ],
+    "related_files": [
+      {
+        "id": "zh-proof-one",
+        "title": "推导一",
+        "description": "条件一、解析推导与结果一。"
+      },
+      {
+        "id": "zh-proof-two",
+        "title": "推导二",
+        "description": "条件二下的加权结果。"
+      },
+      {
+        "id": "zh-note-two",
+        "title": "笔记二",
+        "description": "记录差异与下一步要核对的条件。"
+      },
+      {
+        "id": "zh-data-one",
+        "title": "数据一",
+        "description": "示例输入，两个数值各出现两次。"
+      },
+      {
+        "id": "zh-data-two",
+        "title": "数据二",
+        "description": "示例输入，两个数值出现次数不同。"
+      }
+    ],
+    "status_note": "验证标记仅针对示例材料。",
+    "evidence_type": "示例"
+  },
+  "changes": {
+    "intro": "这里展示利用思维导图组织研究工作的例子。把研究问题拆成不同方向，沿各条思路展开探索，再把结论逐级汇总。"
+  },
+  "previous": {
+    "schema_version": 2,
+    "base": {
+      "title": "研究示例",
+      "intro": "这里展示利用思维导图组织研究工作的例子，即把研究问题拆成不同方向，沿各条思路展开探索，再把结论逐级汇总。收起分支可以看全貌，展开分支可以追溯方法和依据。",
+      "summary": "这里展示利用思维导图组织研究工作的例子，即把研究问题拆成不同方向，沿各条思路展开探索，再把结论逐级汇总。收起分支可以看全貌，展开分支可以追溯方法和依据。",
+      "question": "问题一研究不同条件下会得到什么结果，问题二进一步追问结果为何不同。",
+      "progress": "问题一已得到两项结果。问题二提出了一种解释，还有待验证。",
+      "findings": [
+        {
+          "title": "结果一",
+          "text": "方向一采用两条思路，分别推导和计算，得到了相同的结论。",
+          "status": "VERIFIED",
+          "source_ids": [
+            "zh-proof-one",
+            "zh-proof-two"
+          ]
+        },
+        {
+          "title": "结果二",
+          "text": "方向二改变了研究条件，发现原来的结论不再适用。",
+          "status": "VERIFIED",
+          "source_ids": [
+            "zh-data-one",
+            "zh-data-two"
+          ]
+        }
+      ],
+      "personal_findings": [],
+      "next_actions": [
+        {
+          "text": "沿着「探索二」检验这项解释，再把结论补到「问题二」。",
+          "origin": "source",
+          "source_ids": [
+            "zh-note-two"
+          ]
+        }
+      ],
+      "personal_next_step": "",
+      "boundaries": [],
+      "process_flow": null,
+      "reference_links": [],
+      "related_ids": [
+        "zh-q-one",
+        "zh-q-two"
+      ],
+      "related_files": [
+        {
+          "id": "zh-proof-one",
+          "title": "推导一",
+          "description": "条件一、解析推导与结果一。"
+        },
+        {
+          "id": "zh-proof-two",
+          "title": "推导二",
+          "description": "条件二下的加权结果。"
+        },
+        {
+          "id": "zh-note-two",
+          "title": "笔记二",
+          "description": "记录差异与下一步要核对的条件。"
+        },
+        {
+          "id": "zh-data-one",
+          "title": "数据一",
+          "description": "示例输入，两个数值各出现两次。"
+        },
+        {
+          "id": "zh-data-two",
+          "title": "数据二",
+          "description": "示例输入，两个数值出现次数不同。"
+        }
+      ],
+      "status_note": "验证标记仅针对示例材料。",
+      "evidence_type": "示例"
+    },
+    "changes": {}
+  },
+  "revision": 1,
+  "updated_at": "2026-12-15T12:35:37.034Z",
+  "edit_history": [
+    {
+      "kind": "edit",
+      "project": "zh-example-workbench-guide",
+      "nodeId": "zh-example-study",
+      "title": "研究示例",
+      "description": "描述",
+      "data": {
+        "base": [],
+        "changes": [
+          [
+            "intro",
+            [],
+            [
+              "这里展示利用思维导图组织研究工作的例子。把研究问题拆成不同方向，沿各条思路展开探索，再把结论逐级汇总。"
+            ]
+          ]
+        ],
+        "revision": 1
+      },
+      "id": "3089f45c-c29e-501e-b6ec-c18166f50232",
+      "date": "2026-12-15T12:35:37.034Z"
+    }
+  ]
+}

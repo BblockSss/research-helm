@@ -1,0 +1,468 @@
+"""Preview only active references. A proposed path never authorizes a read."""
+import codecs
+import ctypes
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import stat
+import threading
+import time
+
+import base_store
+import material_files
+import node_view
+import project_updates
+
+LIMIT = 2 * 1024 * 1024
+MARKDOWN = {'.md', '.markdown', '.mkdown', '.mdown', '.mdwn', '.mkdn', '.mkd', '.rmd', '.qmd', '.mdx'}
+
+
+class Unreadable(Exception):
+    pass
+
+
+def decode(raw):
+    if raw.startswith((codecs.BOM_UTF32_LE, codecs.BOM_UTF32_BE)):
+        encoding = 'utf-32'
+    elif raw.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
+        encoding = 'utf-16'
+    else:
+        if b'\x00' in raw or raw.startswith((b'%PDF-', b'PK\x03\x04', b'\x89PNG', b'GIF87a', b'GIF89a')):
+            raise Unreadable('binary')
+        encoding = 'utf-8-sig'
+    try:
+        text = raw.decode(encoding)
+    except UnicodeError:
+        if encoding != 'utf-8-sig' or raw.startswith(codecs.BOM_UTF8):
+            raise Unreadable('encoding')
+        try:
+            text = raw.decode('gb18030')
+            if raw != text.encode('gb18030') or not re.search('[\u3400-\u9fff]', text):
+                raise Unreadable('encoding')
+        except UnicodeError:
+            raise Unreadable('encoding')
+        encoding = 'gb18030'
+    if re.search(r'[\x00-\x08\x0b\x0e-\x1f\x7f-\x9f]', text):
+        raise Unreadable('binary')
+    return text, encoding.removesuffix('-sig').upper()
+
+
+def local_file(root, path):
+    # Only fixed/removable local drives. Never follow a junction into a network share.
+    if not path.is_absolute() or any(p.is_reserved() for p in path.parents) or path.is_reserved():
+        raise PermissionError
+    if os.name == 'nt':
+        if not re.fullmatch(r'[a-zA-Z]:', path.drive) or ctypes.windll.kernel32.GetDriveTypeW(path.anchor) not in (2, 3, 5, 6):
+            raise PermissionError
+    if path == root or (path.is_relative_to(root) and path.relative_to(root).parts[0].lower() in ('local', 'interactions', 'data')):
+        raise PermissionError
+    for part in [*reversed(path.parents), path]:
+        info = part.lstat()
+        if stat.S_ISLNK(info.st_mode) or getattr(info, 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+            raise PermissionError
+    if not stat.S_ISREG(info.st_mode):
+        raise PermissionError
+    return info
+
+
+def stamp(info):
+    return f'{info.st_mtime_ns}:{info.st_size}'
+
+
+def confirm_paths(paths, english):
+    """Native approval only. Never trust a browser confirmation or a queue receipt."""
+    from file_location import configure_tk
+    configure_tk()
+    import tkinter as tk
+    from tkinter import ttk
+    from tkinter.scrolledtext import ScrolledText
+    dialog = tk.Tk()
+    approved = False
+    def accept():
+        nonlocal approved
+        approved = True
+        dialog.quit()
+    try:
+        dialog.title('Research Helm · Local files' if english else '科研舰桥 · 本机材料')
+        dialog.attributes('-topmost', True)
+        dialog.protocol('WM_DELETE_WINDOW', dialog.quit)
+        dialog.bind('<Escape>', lambda e: dialog.quit())
+        ttk.Label(dialog, text=('Allow this workspace to preview these files after saving?'
+                               if english else '允许本工作区在保存关联后预览以下文件的内容吗？')).pack(anchor='w', padx=16, pady=12)
+        box = ScrolledText(dialog, width=78, height=min(15, max(4, len(paths)*2)), wrap='char')
+        box.pack(fill='both', expand=True, padx=16)
+        box.insert('1.0', '\n\n'.join(map(str, paths)))
+        box.configure(state='disabled')
+        bar = ttk.Frame(dialog)
+        bar.pack(fill='x', padx=16, pady=12)
+        ttk.Button(bar, text='Allow' if english else '允许预览', command=accept).pack(side='right')
+        cancel = ttk.Button(bar, text='Cancel' if english else '取消', command=dialog.quit)
+        cancel.pack(side='right', padx=10)
+        cancel.focus_set()
+        dialog.mainloop()
+        return approved
+    finally:
+        dialog.destroy()
+
+
+def check_ids(project, node):
+    for ident in (project, node):
+        if not isinstance(ident, str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9-]{0,119}', ident):
+            raise PermissionError
+
+
+def proposed(root, address):
+    path = material_files.local_path(root, address)
+    if (not path or any(p.endswith((' ', '.')) for p in path.parts)
+            or re.search(r'[\u202a-\u202e\u2066-\u2069\x7f]', str(path))):
+        raise PermissionError
+    info = local_file(root, path)
+    if not info.st_ino or info.st_nlink != 1:
+        raise PermissionError
+    return path, f'{info.st_dev:x}:{info.st_ino:x}'
+
+
+def guard_key(path, text):
+    # A .key can also be a plain-text research index. Reject private-key
+    # containers and opaque or credential-like values before sending any text.
+    if path.suffix.lower() in ('.p12', '.pfx', '.ppk'):
+        raise Unreadable('sensitive')
+    if re.search(r'(?im)^[ \t]*(?:-----BEGIN [A-Z0-9 -]{0,80}PRIVATE KEY(?: BLOCK)?-----|PuTTY-User-Key-File-)', text):
+        raise Unreadable('sensitive')
+    if path.suffix.lower() == '.key' and (
+            re.search(r'(?i)-----BEGIN|private[-_ ]?key|secret|password|access[-_ ]?key|api[-_ ]?key|token|"kty"|密钥|密码', text)
+            or re.search(r'[A-Za-z0-9+_./=-]{28,}', text)
+            or re.fullmatch(r'\S+', text.strip())):
+        raise Unreadable('sensitive')
+
+
+def published_files(root, entry):
+    """Only active publications at launch, never path fields from personal edits."""
+    project, directory = entry['base_id'], entry['directory']
+    if (not directory or Path(directory).name != directory or directory in ('.', '..')
+            or root.parent/directory == root):
+        return
+    catalog = base_store.read(base_store.folder(root, project)/'catalog.json')
+    if (catalog['project']['root_id'] != project or catalog['project']['directory'] != directory):
+        return
+    base, _ = base_store.current(root, project)
+    tree, materials = project_updates.publication(
+        base['nodes'], base_store.active_sources(catalog, base), base.get('reviewed_inputs', {}),
+        project_updates.read_ledger(root, project)['changes'])
+    used = {sid for node in tree.values()
+            for item in (node, *node.get('findings', []), *node.get('next_actions', []))
+            for sid in item.get('source_ids', [])}
+    for sid in used:
+        source = materials.get(sid)
+        if not source or source.get('kind') == 'folder' or source.get('manual'):
+            continue
+        digest, address = source.get('recorded_sha256'), source['path']
+        if (not isinstance(digest, str) or not re.fullmatch('[a-f0-9]{64}', digest)
+                or source.get('sha256', digest) != digest or not isinstance(address, str)
+                or Path(address).anchor or '..' in Path(address).parts or ':' in address):
+            continue
+        path = material_files.local_path(root.parent, address)
+        # Package guides are siblings of the application and the example projects.
+        # This exception is for two names only, not the rest of the parent directory.
+        if path and (path.is_relative_to(root.parent/directory) or
+                     address in ('README.md', 'README.zh-CN.md')):
+            yield (project, material_files.tracking_ref(source)), (path, digest)
+
+
+class Reader:
+    def __init__(self, root):
+        self.root = root
+        self.portable = {}
+        self.unavailable = {}
+        self.verified = set()
+        self.dialog = threading.Lock()
+        self.pending = {}
+        self.lock = threading.Lock()
+        # The snapshot helps detect inconsistent rebinds. Permission is always
+        # rechecked against the current index and effective node at read time.
+        try:
+            self.index = material_files.read_index(root).data
+        except (OSError, ValueError, TypeError, AttributeError):
+            self.index = {'links': {}, 'files': {}}
+            return
+        # Clean installations must not carry the publisher's machine-specific
+        # file IDs. Pin local metadata only, then verify bytes on the first read.
+        # A pre-existing registration always takes precedence, even if stale.
+        try:
+            entries = json.loads((root/'data/projects.json').read_bytes())['projects']
+            if not isinstance(entries, list):
+                return
+        except (OSError, ValueError, KeyError, TypeError):
+            return
+        for entry in entries:
+            try:
+                candidates = list(published_files(root, entry))
+            except (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError, RecursionError):
+                continue
+            for ident, (path, digest) in candidates:
+                link = self.index['links'].get(ident[1])
+                if link and not link.get('tracking_only'):
+                    continue
+                try:
+                    info = local_file(root, path)
+                    if info.st_nlink != 1 or not info.st_ino:
+                        raise PermissionError
+                    self.portable[ident] = path, f'{info.st_dev:x}:{info.st_ino:x}', digest
+                except FileNotFoundError:
+                    self.unavailable[ident] = 'missing'
+                except (OSError, ValueError):
+                    self.unavailable[ident] = 'denied'
+
+    def ticket(self, kind, value):
+        # Never write picker evidence, access tokens or proposed grants to a
+        # node, a browser-writable queue, or the workspace's persistent state.
+        with self.lock:
+            now = time.monotonic()
+            self.pending = {k:v for k,v in self.pending.items() if v[0] > now}
+            token = secrets.token_hex(24)
+            self.pending[token] = (now + (1800 if kind == 'pick' else 120), kind, value)
+            return token
+
+    def consume(self, token, kind):
+        with self.lock:
+            value = self.pending.pop(token, None)
+        if not value or value[0] < time.monotonic() or value[1] != kind:
+            raise Unreadable('expired')
+        return value[2]
+
+    def pick(self, request):
+        from file_location import pick_files
+        paths = pick_files(english=request.get('en') is True)
+        old = material_files.read_index(self.root).data['links'].get('manual:' + request.get('id',''))
+        items = []
+        for path in paths:
+            replace = False
+            try:
+                target, key = proposed(self.root, path)
+                ticket = self.ticket('pick', (target, key))
+                replace = bool(not items and old and old['requested'] == os.path.normcase(str(target))
+                               and (old['file'] != key or old.get('tracking_only')))
+            except (OSError, ValueError):
+                ticket = None
+            items.append(dict(path=path, ticket=ticket, replace=replace))
+        return dict(items=items)
+
+    def prepare(self, request):
+        project, node = request['project'], request['node']
+        check_ids(project, node)
+        revision = request['revision']
+        files = request['files']
+        if type(revision) is not int or revision < 1 or not isinstance(files, list) or not 0 < len(files) <= 1000:
+            raise PermissionError
+        links = material_files.read_index(self.root).data['links']
+        asks, changes = [], {}
+        for file in files:
+            if not re.fullmatch(r'user-file-[0-9a-f-]{36}', file['id'], re.I):
+                raise PermissionError
+            ref = 'manual:' + file['id']
+            if ref in changes:
+                raise PermissionError
+            old = links.get(ref)
+            selected = file.get('ticket')
+            if old and not selected and not old.get('tracking_only'):
+                requested = material_files.local_path(self.root, file['path'])
+                if requested and old['requested'] == os.path.normcase(str(requested)):
+                    # Undo of an unlink keeps tracking a moved original, even
+                    # when another file now occupies its original path.
+                    continue
+            path, key = proposed(self.root, file['path'])
+            if selected:
+                if self.consume(selected, 'pick') != (path, key):
+                    raise Unreadable('identity')
+            elif old and old['requested'] == os.path.normcase(str(path)):
+                if old['file'] != key:
+                    raise Unreadable('identity')
+                asks.append(path)
+            else:
+                asks.append(path)
+            changes[ref] = (path, key, old)
+        if asks and not confirm_paths(list(dict.fromkeys(asks)), request.get('en') is True):
+            raise Unreadable('cancelled')
+        return dict(token=self.ticket('save', (project, node, revision, changes)))
+
+    def active(self, project, node):
+        check_ids(project, node)
+        registry = json.loads((self.root/'data/projects.json').read_bytes())
+        if not any(p.get('base_id') == project for p in registry['projects']):
+            raise PermissionError
+        return node_view.read_node(self.root, project, node, for_preview=True)
+
+    def commit(self, prepared):
+        project, node, revision, changes = prepared
+        with material_files.index(self.root) as registry:
+            if revision is not None:
+                saved = json.loads((self.root/'interactions/node-edits'/(node+'.json')).read_bytes())
+                if (saved['project_id'], saved['node_id'], saved['revision']) != (project, node, revision):
+                    raise PermissionError
+            sources = self.active(project, node)
+            links = registry.data['links']
+            for ref, (path, key, old) in changes.items():
+                source, = [s for s in sources if s.get('manual') and s.get('kind') != 'folder'
+                           and material_files.tracking_ref(s) == ref]
+                if proposed(self.root, source['path']) != (path, key):
+                    raise Unreadable('identity')
+                binding = dict(file=key, requested=os.path.normcase(str(path)))
+                current = links.get(ref)
+                if current not in (old, binding, dict(binding, tracking_only=True)):
+                    raise Unreadable('identity')
+                links[ref] = binding
+                registry.data['files'][key] = str(path)
+                registry.changed = True
+        return dict(ok=True)
+
+    def grant_saved(self, request):
+        # Recovery for a lost reply, an offline save or an older locator.
+        # Only the current saved association may supply the path here.
+        project, node, ref = request['project'], request['node'], request['ref']
+        source, = [s for s in self.active(project, node) if s.get('manual') and s.get('kind') != 'folder'
+                   and material_files.tracking_ref(s) == ref]
+        path, key = proposed(self.root, source['path'])
+        old = material_files.read_index(self.root).data['links'].get(ref)
+        if old and old['requested'] == os.path.normcase(str(path)):
+            if old['file'] != key:
+                raise Unreadable('identity')
+            if not old.get('tracking_only'):
+                return dict(ok=True)
+        if not confirm_paths([path], request.get('en') is True):
+            raise Unreadable('cancelled')
+        return self.commit((project, node, None, {ref:(path, key, old)}))
+
+    def authorize(self, op, request):
+        try:
+            if op == 'material-commit':
+                return self.commit(self.consume(request['token'], 'save'))
+            if not self.dialog.acquire(False):
+                raise Unreadable('busy')
+            try:
+                if op == 'material-pick':
+                    return self.pick(request)
+                if op == 'material-prepare':
+                    return self.prepare(request)
+                if op == 'material-allow':
+                    return self.grant_saved(request)
+                raise PermissionError
+            finally:
+                self.dialog.release()
+        except Unreadable as error:
+            return dict(error=str(error))
+        except FileNotFoundError:
+            return dict(error='missing')
+        except (PermissionError, TypeError, KeyError, ValueError, AttributeError, IndexError, RecursionError):
+            return dict(error='denied')
+        except Exception:
+            # Includes failure to display the native file picker or consent UI.
+            return dict(error='busy')
+
+    def resolve(self, project, node, ref):
+        check_ids(project, node)
+        if not material_files.valid_ref(ref):
+            raise PermissionError
+        disk = material_files.read_index(self.root).data
+        current = disk['links'].get(ref)
+        binding = current if current and not current.get('tracking_only') else None
+        initial = self.index['links'].get(ref)
+        portable = self.portable.get((project, ref))
+        if not binding and not portable:
+            if initial and not initial.get('tracking_only'):
+                raise Unreadable('identity')
+            raise Unreadable(self.unavailable.get((project, ref), 'unregistered'))
+        records = self.active(project, node)
+        source, = [s for s in records if s.get('kind') != 'folder' and material_files.tracking_ref(s) == ref]
+        origin = self.root if source.get('manual') else self.root.parent
+        path = material_files.local_path(origin, source['path'])
+        if not binding:
+            expected, key, digest = portable
+            if (path != expected or source.get('recorded_sha256') != digest or
+                    source.get('sha256', digest) != digest or
+                    current and (current.get('file') != key or current.get('requested') != os.path.normcase(str(path)))):
+                raise Unreadable('identity')
+            if local_file(self.root, path).st_nlink != 1:
+                raise PermissionError
+            return path, key, digest
+        if not path or os.path.normcase(str(path)) != binding['requested']:
+            raise Unreadable('unregistered' if source.get('manual') else 'denied')
+        key = binding['file']
+        if initial and initial != binding and initial.get('requested') == binding['requested']:
+            # Accept a deliberate same-path rebind only when the old identity
+            # is no longer there. A link swapped to an unrelated ID fails closed.
+            try:
+                info = local_file(self.root, path)
+                if f'{info.st_dev:x}:{info.st_ino:x}' == initial.get('file') != key:
+                    raise Unreadable('identity')
+            except FileNotFoundError:
+                pass
+        # A live repair must also clear the conflict in a running session.
+        # Normal writes prune IDs without a link. A leftover ID still present
+        # at its indexed path is evidence of a broken rebind.
+        used = {row['file'] for row in disk['links'].values()}
+        if len(used) < len(disk['files']):
+            try:
+                info = local_file(self.root, path)
+            except FileNotFoundError:
+                pass
+            else:
+                # Do not open a possible replacement to compare its bytes.
+                # Legitimate moves and multiple live references need no repair.
+                actual = f'{info.st_dev:x}:{info.st_ino:x}'
+                if actual not in used and disk['files'].get(actual) and Path(disk['files'][actual]) == path:
+                    raise Unreadable('identity')
+        for candidate in (Path(disk['files'][key]), path):
+            try:
+                local_file(self.root, candidate)
+            except FileNotFoundError:
+                continue
+            if material_files.identity(candidate) == key:
+                return candidate, key, None
+        moved = material_files.by_id(path, key)
+        if moved:
+            local_file(self.root, moved)
+            return moved, key, None
+        raise Unreadable('identity' if path.exists() else 'missing')
+
+    def request(self, request):
+        try:
+            if not isinstance(request, dict) or set(request) != {'project','node','ref','mode'}:
+                raise PermissionError
+            mode = request['mode']
+            if mode not in ('read', 'stat'):
+                raise PermissionError
+            path, key, digest = self.resolve(request['project'], request['node'], request['ref'])
+            if path.suffix.lower() == '.pdf':
+                raise Unreadable('binary')
+            # Verify the actual open handle as well as the directory entry.
+            with path.open('rb') as handle:
+                info = os.fstat(handle.fileno())
+                if not stat.S_ISREG(info.st_mode) or f'{info.st_dev:x}:{info.st_ino:x}' != key:
+                    raise Unreadable('identity')
+                result = dict(id=hashlib.sha256(key.encode()).hexdigest(), stamp=stamp(info), href=path.as_uri())
+                if mode == 'stat':
+                    return result
+                if info.st_size > LIMIT:
+                    raise Unreadable('size')
+                raw = handle.read(LIMIT + 1)
+                if len(raw) != info.st_size or stamp(os.fstat(handle.fileno())) != stamp(info):
+                    raise Unreadable('busy')
+            if digest and (key, digest) not in self.verified:
+                if hashlib.sha256(raw).hexdigest() != digest:
+                    raise Unreadable('identity')
+            text, encoding = decode(raw)
+            guard_key(path, text)
+            if digest:
+                self.verified.add((key, digest))
+            return dict(result, text=text, encoding=encoding, markdown=path.suffix.lower() in MARKDOWN)
+        except Unreadable as exc:
+            return {'error': str(exc)}
+        except FileNotFoundError:
+            return {'error': 'missing'}
+        except (PermissionError, ValueError, TypeError, KeyError, AttributeError, IndexError, RecursionError):
+            return {'error': 'denied'}
+        except OSError:
+            return {'error': 'busy'}

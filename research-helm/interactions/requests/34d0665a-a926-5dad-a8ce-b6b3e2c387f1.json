@@ -1,0 +1,26 @@
+{
+  "schema_version": 1,
+  "id": "34d0665a-a926-5dad-a8ce-b6b3e2c387f1",
+  "revision": 1,
+  "kind": "request",
+  "project_id": "en-example-workbench-guide",
+  "node_id": "en-explore-two",
+  "node_title": "Exploration 2",
+  "created_at": "2026-12-15T08:07:03.299Z",
+  "updated_at": "2026-12-15T08:07:03.299Z",
+  "deleted": false,
+  "body": "[Sample question] How can I isolate the effect of group sizes on the result?",
+  "request_type": "task",
+  "target_changes": [],
+  "context": {
+    "id": "en-explore-two",
+    "parent": "en-q-two",
+    "title": "Exploration 2",
+    "question": "",
+    "summary": "If we swap the two group sizes, which way will the result shift? Save the prediction and add a conclusion after calculating it independently.",
+    "source_ids": [
+      "en-data-two",
+      "en-note-two"
+    ]
+  }
+}

@@ -1,0 +1,66 @@
+{
+  "schema_version": 3,
+  "previous": 18,
+  "revision": 19,
+  "parent_sha256": "30d58c6199f039a679749b47b46ad3a08ecfb5c88f3f6a134f41f6bd3ac5caf2",
+  "date": "2026-12-15T15:24:59.115Z",
+  "changes": [
+    {
+      "id": "zh-example-study",
+      "field": "findings",
+      "value": [
+        {
+          "title": "结果一",
+          "text": "方向一采用两条思路，分别推导和计算，得到了相同的结论。",
+          "status": "VERIFIED",
+          "source_ids": [
+            "zh-proof-one",
+            "zh-data-one"
+          ]
+        },
+        {
+          "title": "结果二",
+          "text": "方向二改变了研究条件，发现原来的结论不再适用。",
+          "status": "VERIFIED",
+          "source_ids": [
+            "zh-data-one",
+            "zh-data-two"
+          ]
+        }
+      ],
+      "before": [
+        {
+          "title": "结果一",
+          "text": "方向一采用两条思路，分别推导和计算，得到了相同的结论。",
+          "status": "VERIFIED",
+          "source_ids": [
+            "zh-proof-one",
+            "zh-proof-two"
+          ]
+        },
+        {
+          "title": "结果二",
+          "text": "方向二改变了研究条件，发现原来的结论不再适用。",
+          "status": "VERIFIED",
+          "source_ids": [
+            "zh-data-one",
+            "zh-data-two"
+          ]
+        }
+      ],
+      "had": true,
+      "input_marks": [
+        {
+          "key": "[\"project\",\"zh-example-study\",\"findings\"]",
+          "before": null,
+          "value": "e831302260dd6ba4f85e6616b26c4953031cb14412053767f9e655784222d453"
+        }
+      ]
+    }
+  ],
+  "review_node": "zh-example-study",
+  "review_title": "研究示例",
+  "review_epoch_node": "zh-example-study",
+  "reorder_review": true,
+  "sha256": "8deddfbcc0c7d02eb4d3c3d1fa2baa28a7d30d7c16c0170e3f5a10d7f9342893"
+}

@@ -1,0 +1,86 @@
+{
+  "schema_version": 3,
+  "previous": 13,
+  "revision": 14,
+  "parent_sha256": "6208ace1191ca16ee38efaf50b85d1a0210b602512c90671f33c46893f4ded4b",
+  "date": "2026-12-15T15:10:00.995Z",
+  "changes": [
+    {
+      "id": "en-ask",
+      "field": "findings",
+      "value": [
+        {
+          "title": "Save a question or ask AI to explore it",
+          "text": "Right-click the relevant node, select AI Tasks → Add and enter your question.\n\nSelect Save to keep the question on the node without sending it. To start immediately, connect to the local AI service and select Save and Run Task.",
+          "status": null,
+          "section": "points",
+          "source_ids": []
+        },
+        {
+          "title": "Unread alerts",
+          "text": "A red dot appears in the upper-right corner of the node when AI finishes a task.\n\nThis node has a saved task called “Try an unread alert”. With the local AI service connected, try either method below. Running a task uses your model quota.\n\nOn the AI Tasks tab, expand “Try an unread alert”, select Edit, choose a model and reasoning effort, then select Save and Run Task.\nAlternatively, right-click this node, select AI Tasks → Run and choose a reasoning effort. This queues all pending AI tasks on this node.\n\nSwitch to another node while you wait. When the red dot appears, select it and expand the task to read the answer.",
+          "status": null,
+          "section": "points",
+          "source_ids": []
+        },
+        {
+          "title": "Review questions and answers",
+          "text": "Your question and the AI answer stay on the original node. With the Research Helm folder connected, open the AI Tasks tab on this node and expand an entry under Completed to read the exchange.",
+          "status": null,
+          "section": "points",
+          "source_ids": []
+        },
+        {
+          "title": "When should I start a new conversation?",
+          "text": "By default, AI tasks on different nodes in a project share one conversation. Select Save and Run Task to continue a derivation with the same assumptions.\n\nFor an independent check, select Save and Run in New Chat. Only this task starts a separate conversation. It includes the node details and materials index without the previous discussion.\n\nIf your research changes direction, right-click the project tab and select Start New AI Chat. On the next regular task, AI will reread the project rules and research status. Subsequent tasks will use the new conversation by default. The old conversation and research files remain available.",
+          "status": null,
+          "section": "points",
+          "source_ids": []
+        }
+      ],
+      "before": [
+        {
+          "title": "Save a question or ask AI to explore it",
+          "text": "Right-click the relevant node, select AI Tasks → Add and enter your question.\n\nSelect Save to keep the question on the node without sending it. To start immediately, connect to the local AI service and select Save and Run Task.",
+          "status": null,
+          "section": "points",
+          "source_ids": []
+        },
+        {
+          "title": "Unread alerts",
+          "text": "A red dot appears in the upper-right corner of the node when AI finishes a task.\n\nThis node has a saved task called “Try an unread alert”. With the local AI service connected, try either method below. Running a task uses your model quota.\n\nOn the AI Tasks tab, expand “Try an unread alert”, select Edit, choose a model and reasoning effort, then select Save and Run Task.\n\nAlternatively, right-click this node, select AI Tasks → Run and choose a reasoning effort. This queues all pending AI tasks on this node.\n\nSwitch to another node while you wait. When the red dot appears, select it and expand the task to read the answer.",
+          "status": null,
+          "section": "points",
+          "source_ids": []
+        },
+        {
+          "title": "Review questions and answers",
+          "text": "Your question and the AI answer stay on the original node. With the Research Helm folder connected, open the AI Tasks tab on this node and expand an entry under Completed to read the exchange.",
+          "status": null,
+          "section": "points",
+          "source_ids": []
+        },
+        {
+          "title": "When should I start a new conversation?",
+          "text": "By default, AI tasks on different nodes in a project share one conversation. Select Save and Run Task to continue a derivation with the same assumptions.\n\nFor an independent check, select Save and Run in New Chat. Only this task starts a separate conversation. It includes the node details and materials index without the previous discussion.\n\nIf your research changes direction, right-click the project tab and select Start New AI Chat. On the next regular task, AI will reread the project rules and research status. Subsequent tasks will use the new conversation by default. The old conversation and research files remain available.",
+          "status": null,
+          "section": "points",
+          "source_ids": []
+        }
+      ],
+      "had": true,
+      "input_marks": [
+        {
+          "key": "[\"project\",\"en-ask\",\"findings\"]",
+          "before": "82a6bab05d3346ec64ef09b027651211a67e84d41c8e56a1742fbeb55aea3f35",
+          "value": "c0937ce8b0550b1b4ddcc22fdf8041e4917343cc6a9fdcea21d9f3b2b631a898"
+        }
+      ]
+    }
+  ],
+  "review_node": "en-ask",
+  "review_title": "Assign AI Tasks",
+  "review_epoch_node": "en-ask",
+  "reorder_review": true,
+  "sha256": "bf7e3e18c7e0fd84c8c9ec8477e3df37b04c9074cc5442601dfc7faf56b85e9d"
+}

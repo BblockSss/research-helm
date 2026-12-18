@@ -1,0 +1,26 @@
+{
+  "schema_version": 1,
+  "id": "1c4da24a-48b1-50bc-b145-42f925df4cd0",
+  "revision": 1,
+  "kind": "request",
+  "project_id": "zh-example-workbench-guide",
+  "node_id": "zh-explore-two",
+  "node_title": "探索二",
+  "created_at": "2026-12-15T08:07:03.299Z",
+  "updated_at": "2026-12-15T08:07:03.299Z",
+  "deleted": false,
+  "body": "【示例提问】怎样单独检验两组数量对结果的影响？",
+  "request_type": "task",
+  "target_changes": [],
+  "context": {
+    "id": "zh-explore-two",
+    "parent": "zh-q-two",
+    "title": "探索二",
+    "question": "",
+    "summary": "把两组数量对调，结果会向哪一边变化？先保留预测，等独立计算后再写入结论。",
+    "source_ids": [
+      "zh-data-two",
+      "zh-note-two"
+    ]
+  }
+}

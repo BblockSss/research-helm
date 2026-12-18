@@ -1,0 +1,58 @@
+{
+  "schema_version": 3,
+  "previous": 16,
+  "revision": 17,
+  "parent_sha256": "718675c4cfdbf1f587b5c28daef7b9c05823c2526204901ab3d0a4dcf3eddd40",
+  "date": "2026-12-15T15:21:54.324Z",
+  "changes": [
+    {
+      "id": "en-example-workbench-guide",
+      "field": "findings",
+      "value": [
+        {
+          "title": "Feature Tour",
+          "text": "Try editing a node, citing materials and finding nodes marked TODO. If an idea occurs to you, ask AI about it on the relevant node and get back to your work. A red dot on the node lets you know when the answer arrives.",
+          "source_ids": [],
+          "status": null,
+          "section": "points"
+        },
+        {
+          "title": "Research Example",
+          "text": "What might a research project look like as a mind map? Collapse the branches to read the main findings for each direction in the parent node. Expand them to see the reasoning, derivations and data behind each finding.",
+          "source_ids": [],
+          "status": null,
+          "section": "points"
+        }
+      ],
+      "before": [
+        {
+          "title": "Feature Tour",
+          "text": "Try editing a node, citing materials and finding nodes marked TODO. If an idea occurs to you, ask AI about it on the relevant node and get back to your work. A red dot on the node lets you know when the answer arrives.",
+          "source_ids": [],
+          "status": null,
+          "section": "points"
+        },
+        {
+          "title": "Research Example",
+          "text": "See how a research question branches into several directions and how the findings from each approach are summarized at successive levels. Expand Question 1 → Direction 1 → Approach 1 to trace the derivation. Return to Question 1 to compare the conclusions and see how they led to Question 2.",
+          "source_ids": [],
+          "status": null,
+          "section": "points"
+        }
+      ],
+      "had": true,
+      "input_marks": [
+        {
+          "key": "[\"project\",\"en-example-workbench-guide\",\"findings\"]",
+          "before": "40a24eee1b28495314dcbb37fe2d2a22e153377ff87075281a1e681303a6a1fa",
+          "value": "22d9b2c29abc35e0e0b967c26e1f007b81efbe99ec82f1d1889f9a65dd2af967"
+        }
+      ]
+    }
+  ],
+  "review_node": "en-example-workbench-guide",
+  "review_title": "Research Project Template",
+  "review_epoch_node": "en-example-workbench-guide",
+  "reorder_review": true,
+  "sha256": "c7f81e54f3e3b308072095840a314d3d6a83f68e8fe6e29ba769f437f015cafe"
+}

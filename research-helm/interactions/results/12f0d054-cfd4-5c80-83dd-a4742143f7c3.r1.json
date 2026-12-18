@@ -1,0 +1,11 @@
+{
+  "schema_version": 1,
+  "request_id": "12f0d054-cfd4-5c80-83dd-a4742143f7c3",
+  "request_revision": 1,
+  "status": "done",
+  "response": "[Sample answer] Select Save and Run in New Chat. The review includes the node details without the original discussion. Next time, select Save and Run Task to pick up the original conversation.",
+  "app_answer": "[Sample answer] Select Save and Run in New Chat. The review includes the node details without the original discussion. Next time, select Save and Run Task to pick up the original conversation.",
+  "updated_at": "2026-12-15T08:07:03.299Z",
+  "owner": "demo-12f0d054-cfd4-5c80-83dd-a4742143f7c3",
+  "answer_batch_size": 1
+}

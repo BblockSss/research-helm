@@ -1,0 +1,13 @@
+{
+  "schema_version": 1,
+  "id": "d7f41762-e64a-5345-8a4b-1db0ace142ff",
+  "revision": 1,
+  "kind": "note",
+  "project_id": "zh-example-workbench-guide",
+  "node_id": "zh-explore-two",
+  "node_title": "探索二",
+  "created_at": "2026-12-15T08:07:03.299Z",
+  "updated_at": "2026-12-15T08:07:03.299Z",
+  "deleted": false,
+  "body": "【示例笔记】我的预测是结果会往 2 靠近。先逐项列出四个数，再用推导二验算。"
+}

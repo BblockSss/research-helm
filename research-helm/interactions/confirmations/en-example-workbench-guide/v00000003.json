@@ -1,0 +1,29 @@
+{
+  "schema_version": 3,
+  "previous": 2,
+  "revision": 3,
+  "parent_sha256": "16795560d5797ab2746695077c937393d9fda37e1a7c145e9c5233ab9c96d820",
+  "date": "2026-12-15T14:40:11.048Z",
+  "changes": [
+    {
+      "id": "en-example-study",
+      "field": "intro",
+      "value": "Here is an example of organizing research in a mind map. Break the question down into directions, explore the approaches and summarize the findings at each level.",
+      "before": "This example shows how to organize research in a mind map. Divide the question into directions, explore each approach and summarize the findings at each level. Collapse branches for an overview or expand them to trace the methods and evidence.",
+      "had": true,
+      "input_marks": [
+        {
+          "key": "[\"edit\",\"en-example-study\",\"intro\"]",
+          "value": "[\"This example shows how to organize research in a mind map. Divide the question into directions, explore each approach and summarize the findings at each level. Collapse branches for an overview or expand them to trace the methods and evidence.\",\"Here is an example of organizing research in a mind map. Break the question down into directions, explore the approaches and summarize the findings at each level.\"]",
+          "personal": true,
+          "before": null
+        }
+      ]
+    }
+  ],
+  "review_node": "en-example-study",
+  "review_title": "Research Example",
+  "review_epoch_node": "en-example-study",
+  "reorder_review": true,
+  "sha256": "9556dbd28f5a475e6044e05cb817308ab714f2d3a1296cb64d3bb9d0021cca84"
+}

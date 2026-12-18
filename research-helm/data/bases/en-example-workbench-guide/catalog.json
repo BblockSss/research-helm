@@ -1,0 +1,134 @@
+{
+  "project": {
+    "root_id": "en-example-workbench-guide",
+    "code": "DEMO-EN",
+    "state_path": "example-project-en/project-memory/STATE.md",
+    "history_path": "example-project-en/project-memory/DISCUSSION_LOG.md",
+    "directory": "example-project-en",
+    "overview_path": "example-project-en/project-memory/OVERVIEW.json",
+    "overview_sha256": "7e9545209be346790e05174482a37f7d27491230016ac0490e89fd359e09809f",
+    "snapshot_date": "2026-12-15"
+  },
+  "sources": [
+    {
+      "id": "en-proof-one",
+      "path": "example-project-en/Folder-1/Derivation-1.md",
+      "title": "Derivation 1",
+      "description": "Condition 1, the analytical derivation and Result 1.",
+      "role": "related",
+      "document_date": "2026-12-15",
+      "reviewed_at": "2026-12-15",
+      "recorded_sha256": "cba0a612f9253da47b4d9fb93271cc38a2963f94c13fe24032ade4cfe51f62c6"
+    },
+    {
+      "id": "en-proof-two",
+      "path": "example-project-en/Folder-2/Derivation-2.md",
+      "title": "Derivation 2",
+      "description": "The weighted result under Condition 2.",
+      "role": "related",
+      "document_date": "2026-12-15",
+      "reviewed_at": "2026-12-15",
+      "recorded_sha256": "b85c4793fbe455bb86a5ecc1b3e40774be137887c716e241d098cc8761884343"
+    },
+    {
+      "id": "en-note-one",
+      "path": "example-project-en/Folder-1/Notes-1.md",
+      "title": "Notes 1",
+      "description": "Assumptions and checks for Approach 1.",
+      "role": "related",
+      "document_date": "2026-12-15",
+      "reviewed_at": "2026-12-15",
+      "recorded_sha256": "f3e5e8106f8d0708846d4ac6adba658a8c5c4daa0981489730d144451820536d"
+    },
+    {
+      "id": "en-note-two",
+      "path": "example-project-en/Folder-2/Notes-2.md",
+      "title": "Notes 2",
+      "description": "Differences and conditions to check next.",
+      "role": "related",
+      "document_date": "2026-12-15",
+      "reviewed_at": "2026-12-15",
+      "recorded_sha256": "4a1c6d769a77b7a3844e6cc4e02e7f212e9866e8c720c381247d9f721f8b1322"
+    },
+    {
+      "id": "en-data-one",
+      "path": "example-project-en/Folder-1/Data-1.csv",
+      "title": "Data 1",
+      "description": "Sample inputs with two occurrences of each value.",
+      "role": "related",
+      "document_date": "2026-12-15",
+      "reviewed_at": "2026-12-15",
+      "recorded_sha256": "9cd01c54000e764be660489e9a64acf51d112705e567c8a4670f505fda00beb5"
+    },
+    {
+      "id": "en-data-two",
+      "path": "example-project-en/Folder-2/Data-2.csv",
+      "title": "Data 2",
+      "description": "Sample inputs with different counts for the two values.",
+      "role": "related",
+      "document_date": "2026-12-15",
+      "reviewed_at": "2026-12-15",
+      "recorded_sha256": "061b4a86a251dec213669168580f5fa10cd0034409e39398f3195c07c840f087"
+    },
+    {
+      "id": "en-fig-one",
+      "path": "example-project-en/Folder-1/Figure-1.svg",
+      "title": "Figure 1",
+      "description": "A comparison of Results 1 and 2.",
+      "role": "related",
+      "document_date": "2026-12-15",
+      "reviewed_at": "2026-12-15",
+      "recorded_sha256": "a99b63f9f55f46d44ccbd17038369249e9dcb865644df2a93e946a449ae88cd4"
+    },
+    {
+      "id": "en-dir-one",
+      "path": "example-project-en/Folder-1",
+      "title": "Folder-1",
+      "description": "Derivation 1, Notes 1, Data 1 and Figure 1.",
+      "role": "related",
+      "kind": "folder"
+    },
+    {
+      "id": "en-dir-two",
+      "path": "example-project-en/Folder-2",
+      "title": "Folder-2",
+      "description": "Derivation 2, Notes 2 and Data 2.",
+      "role": "related",
+      "kind": "folder"
+    },
+    {
+      "id": "en-state",
+      "path": "example-project-en/project-memory/STATE.md",
+      "title": "Status Summary",
+      "description": "Current results and next steps.",
+      "role": "background",
+      "document_date": "2026-12-15",
+      "reviewed_at": "2026-12-15",
+      "recorded_sha256": "4272eb7e189010170e2d6ff74cb3a42c09ff64ffcd3be0689ef4348f5114ce97"
+    },
+    {
+      "id": "en-history",
+      "path": "example-project-en/project-memory/DISCUSSION_LOG.md",
+      "title": "Research Log",
+      "description": "Research process and decisions.",
+      "role": "background",
+      "document_date": "2026-12-15",
+      "reviewed_at": "2026-12-15",
+      "recorded_sha256": "26c14a4833a8bc6c7ad0ca51ca209d15fbd5b2769126e16f4be8ffea7215b92a"
+    },
+    {
+      "id": "en-guide",
+      "path": "README.md",
+      "title": "Research Helm README",
+      "description": "If you are new to Research Helm, read the README to see how it can help with your research.",
+      "role": "related",
+      "document_date": "2026-12-15",
+      "reviewed_at": "2026-12-15",
+      "recorded_sha256": "ff0c06342ebc6cc2eda9e59527f015876df71f66533ece870ebe13d430c26af7"
+    }
+  ],
+  "first": {
+    "revision": 1,
+    "sha256": "d637c51c4eb4a23f4eb1f0bb78cadea253b3e3f4d3d6c87fb23bf1296e0f52bd"
+  }
+}

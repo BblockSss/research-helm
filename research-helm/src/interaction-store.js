@@ -1,0 +1,1294 @@
+/* User records live outside the HTML; AI owns claims and results. */
+(() => {
+  'use strict';
+  const {workspaceLabel} = document.documentElement.dataset;
+  const MARKER = 'atlas-interactions.json';
+  const RECORDS_DIRECTORY = 'interactions';
+  const overviewPage = new URL(document.baseURI);
+  const overviewFilename = decodeURIComponent(overviewPage.pathname.split('/').at(-1));
+  const embeddedEditsSlot = /(<script id="research-node-edits" type="application\/json">)([\s\S]*?)(<\/script>)/;
+  const embeddedWorkspaceSlot = /(<script id="research-workbench-state" type="application\/json">)([\s\S]*?)(<\/script>)/;
+  const publishedSlot = /<script id="research-data" type="application\/json">([\s\S]*?)<\/script>/;
+  const workspaceFile = 'workbench-state.json';
+  const validId = value => typeof value === 'string' && /^[a-z0-9-]{8,80}$/i.test(value);
+  const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+  const mapping = value => value && typeof value === 'object' && !Array.isArray(value);
+  function workspaceState(value) {
+    if (value === null) return null;
+    if (!mapping(value) || value.schema_version !== 1 || !Number.isInteger(value.revision) || value.revision < 1 ||
+        !mapping(value.layouts) || !mapping(value.reviews) || !Array.isArray(value.project_order) ||
+        !Array.isArray(value.history)) throw new Error(tr`${tr.brand()}状态文件无效，原文件已保留。`);
+    return value;
+  }
+  const fileTemporarilyBusy = error => error?.name === 'NotReadableError' || error?.name === 'NoModificationAllowedError';
+  async function retryFileRead(read) {
+    for (const delay of [35, 80, 150, 0]) {
+      try { return await read(); }
+      catch (error) {
+        if (!delay || !fileTemporarilyBusy(error)) throw error;
+        await new Promise(resolve => setTimeout(resolve, delay));
+      }
+    }
+  }
+  const readText = (directory, name) =>
+    retryFileRead(async () => (await (await directory.getFileHandle(name)).getFile()).text());
+  async function readJSON(directory, name) {
+    try { return JSON.parse(await readText(directory, name)); }
+    catch (error) { if (error.name === 'NotFoundError') return null; throw error; }
+  }
+  async function writeJSON(directory, name, data, reservedAt = null, expected = undefined) {
+    if (expected !== undefined && directory.compareWrite) {
+      return directory.compareWrite(name, expected, JSON.stringify(data, null, 2) + '\n');
+    }
+    let handle, created = false, stream;
+    try { handle = await directory.getFileHandle(name); }
+    catch (error) {
+      if (error.name !== 'NotFoundError') throw error;
+      handle = await directory.getFileHandle(name, {create: true}); created = true;
+    }
+    try {
+      stream = await handle.createWritable();
+      await stream.write(JSON.stringify(data, null, 2) + '\n');
+      if (reservedAt !== null && Date.now() - reservedAt >= 29000) throw new Error(tr('节点写入超时，请重试。'));
+      await stream.close();
+    }
+    catch (error) {
+      if (stream) { try { await stream.abort(); } catch (_) { /* Already closed. */ } }
+      // Only remove an empty entry created by this failed attempt. Existing
+      // records and any content written by another actor must remain intact.
+      if (created) {
+        try {
+          const current = await directory.getFileHandle(name);
+          if (await current.isSameEntry(handle) && (await current.getFile()).size === 0) await directory.removeEntry(name);
+        } catch (_) { /* Revoked permissions can also prevent cleanup. */ }
+      }
+      throw error;
+    }
+  }
+  async function verifyPageRoot(root) {
+    // Identical copies also have identical workspace IDs. Test the directory
+    // served at this page's URL before enabling writes to research records.
+    const local = await root.getDirectoryHandle('local', {create:true});
+    const nonce = crypto.randomUUID(), name = 'directory-check-' + nonce + '.gif';
+    const url = new URL('local/' + name, overviewPage);
+    const proof = Uint8Array.from(atob('R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw=='), c => c.charCodeAt(0));
+    const payload = new Blob([proof, nonce]);
+    try {
+      const out = await (await local.getFileHandle(name,{create:true})).createWritable();
+      try { await out.write(payload); await out.close(); }
+      catch (error) { try { await out.abort(); } catch (_) {} throw error; }
+      if (url.protocol === 'file:') {
+        await new Promise((resolve,reject) => {
+          const probe = new Image();
+          const timer = setTimeout(() => reject(Error(tr('目录核对超时'))), 5000);
+          probe.onload = () => { clearTimeout(timer); resolve(); };
+          probe.onerror = () => { clearTimeout(timer); reject(Error(tr('页面未找到所选目录'))); };
+          probe.src = url.href;
+        });
+      } else {
+        const response = await fetch(url, {cache:'no-store',signal:AbortSignal.timeout(5000)});
+        if (!response.ok || await (await response.blob()).text() !== await payload.text()) throw Error(tr('页面与所选目录不一致'));
+      }
+    } finally {
+      try { await local.removeEntry(name); } catch (_) { /* Permission may have been revoked. */ }
+    }
+  }
+  async function ensureProgramAvailable(root) {
+    if (!root) return;
+    try {
+      const local = await root.getDirectoryHandle('local');
+      if (await readJSON(local,'pending-program-update.json')) throw Error(tr('程序正在更新，请稍后重试。'));
+    } catch (error) {
+      if (error.name !== 'NotFoundError') throw error;
+    }
+  }
+  async function withOverviewWrite(root, update) {
+    // Native builds and all browser tabs reserve a unique file before checking
+    // for another writer. An interrupted tab's reservation expires.
+    const local = await root.getDirectoryHandle('local', {create: true});
+    if (await readJSON(local,'pending-project-trash.json')) throw Error(tr('项目回收或恢复尚未完成，请从项目菜单重试。'));
+    if (await readJSON(local,'pending-program-update.json')) throw Error(tr('程序正在更新，暂缓写入网页。'));
+    const writers = await local.getDirectoryHandle('html-writers', {create: true});
+    const name = crypto.randomUUID().replaceAll('-', '') + '.lock';
+    const deadline = Date.now() + 35000;
+    while (Date.now() < deadline) {
+      const reservedAt = Date.now();
+      await writers.getFileHandle(name, {create: true});
+      try {
+        let occupied = false;
+        for await (const entry of writers.values()) {
+          if (entry.name === name || entry.kind !== 'file' || !entry.name.endsWith('.lock')) continue;
+          try {
+            if (Date.now() - (await entry.getFile()).lastModified < 30000) { occupied = true; break; }
+          } catch (error) { if (error.name !== 'NotFoundError') throw error; }
+        }
+        if (!occupied) {
+          // A long installation can outlive a writer reservation.
+          await ensureProgramAvailable(root);
+          return await update(reservedAt);
+        }
+      } finally {
+        try { await writers.removeEntry(name); } catch (_) { /* The reservation expires if access was revoked. */ }
+      }
+      await new Promise(resolve => setTimeout(resolve, 30 + Math.random() * 70));
+    }
+    throw new Error(tr`${tr.brand()}网页正在更新`);
+  }
+  async function htmlEdits(directory, owners) {
+    let edits;
+    try { edits = await directory.getDirectoryHandle('node-edits'); }
+    catch (error) { if (error.name === 'NotFoundError') return []; throw error; }
+    const names = [];
+    for await (const file of edits.values()) {
+      if (file.kind === 'file' && file.name.endsWith('.json') && owners.has(file.name.slice(0, -5))) names.push(file.name);
+    }
+    const records = [];
+    for (const name of names.sort()) {
+      let text;
+      try { text = await readText(edits, name); }
+      catch (error) { if (error.name === 'NotFoundError') continue; throw error; }
+      if (!text) continue;
+      const record = JSON.parse(text);
+      if (!globalThis.ResearchNodeEditor.valid(record, name) || owners.get(record.node_id) !== record.project_id) {
+        throw new Error(tr('无法读取节点编辑记录 ') + name);
+      }
+      const {schema_version, kind, node_id, project_id, revision, updated_at, changes, base} = record;
+      const keys = Object.keys(changes);
+      if (keys.length) {
+        const baseFields = [...new Set([...keys, 'title', 'intro'])].sort();
+        records.push({schema_version, kind, node_id, project_id, revision, updated_at, changes,
+          base: Object.fromEntries(baseFields.map(key => [key, base[key]]))});
+      }
+    }
+    return records;
+  }
+  async function htmlRecords(directory, folder, accept, validate) {
+    let records;
+    try { records = await directory.getDirectoryHandle(folder); }
+    catch (error) { if (error.name === 'NotFoundError') return []; throw error; }
+    const names = [];
+    for await (const item of records.values()) if (item.kind === 'file' && item.name.endsWith('.json')) names.push(item.name);
+    const result = [];
+    for (const name of names.sort()) {
+      const row = await readJSON(records, name);
+      if (!row || !accept(row)) continue;
+      if (!validate(row, name)) throw new Error(tr('无法读取显示记录 ') + folder + '/' + name);
+      result.push(row);
+    }
+    return result;
+  }
+  async function readProjectUpdates(directory, project) {
+    try { return await readJSON(await directory.getDirectoryHandle('project-updates'), project + '.json'); }
+    catch (error) { if (error.name === 'NotFoundError') return null; throw error; }
+  }
+  const historySummaries = ledger => ledger.history.map(({patch, submission_sha256, ...event}) => event);
+  async function syncOverviewHTML(root, directory) {
+    return withOverviewWrite(root, async reservedAt => {
+      if (await readJSON(directory, 'pending-branch-transfer.json')) throw Error(tr('请重新连接目录以完成跨项目移动。'));
+      return writeOverview(root,directory,reservedAt);
+    });
+  }
+  async function writeOverview(root,directory,reservedAt) {
+      const {handle, html} = await retryFileRead(async () => {
+        const handle = await root.getFileHandle(overviewFilename);
+        return {handle, html: await (await handle.getFile()).text()};
+      });
+      const slot = html.match(embeddedEditsSlot);
+      const workspaceSlot = html.match(embeddedWorkspaceSlot);
+      const published = html.match(publishedSlot);
+      if (!slot || !published) throw new Error(tr('当前 HTML 缺少节点编辑区'));
+      const data = JSON.parse(published[1]);
+      if (Object.hasOwn(data,'base_layouts')) {
+        const updated = [], layouts = {}, members = {}, materials = [];
+        const existing = new Map(data.sources.map(s => [s.id,s]));
+        for (const project of data.projects) {
+          const {dir,log} = await AtlasVersions.directories(root,project.root_id);
+          const {base,head} = await AtlasVersions.recover(dir,log);
+          updated.push(...base.nodes);
+          members[project.root_id] = base.nodes.map(n=>n.id);
+          project.base_revision = head.revision;
+          project.base_snapshot_path = 'data/bases/' + project.root_id + '/' + AtlasVersions.filename(head.revision);
+          project.overview_path = (project.overview_path || '').replace(/[^/]+$/, AtlasVersions.filename(head.revision));
+          Object.assign(project, base.project_overrides);
+          if (base.reviewed_inputs) project.reviewed_inputs = base.reviewed_inputs;
+          if (base.review_epochs) project.review_epochs = base.review_epochs;
+          if (base.review_order) project.review_order = base.review_order;
+          if (base.initial_reviewed) project.initial_reviewed = base.initial_reviewed;
+          const catalog=await readJSON(dir,'catalog.json');
+          const sources=new Map(catalog.sources.map(s=>[s.id,existing.get(s.id) ?? s]));
+          for (const [id,source] of Object.entries(base.source_overrides || {})) {
+            const original = source && !existing.has(id) && (existing.get(source.tracking_id) ||
+              data.sources.find(s=>s.tracking_id===id || (s.path===source.path && s.title===source.title)));
+            const previous=existing.get(id) || (original && {...original,id,tracking_id:source.tracking_id});
+            // A native rebuild can refresh the file hash and excerpt after adoption.
+            const derived=new Set(['href','exists','sha256','excerpt','total_lines','excerpt_start','excerpt_end','excerpt_truncated','excerpt_needs_review']);
+            const matches=source && previous && [...new Set([...Object.keys(previous),...Object.keys(source)])]
+              .every(key=>derived.has(key) || (previous.tracking_href && ['tracking_href','path'].includes(key)) ||
+                same(previous[key],source[key]));
+            sources.set(id,matches ? previous : source);
+          }
+          materials.push(...[...sources.values()].filter(Boolean));
+          const ledger = await readProjectUpdates(directory, project.root_id);
+          if (ledger) {
+            project.research_changes = ledger.changes;
+            if (ledger.history) project.research_history = historySummaries(ledger);
+            if (ledger.publication_order) project.publication_order = ledger.publication_order;
+          }
+          if (base.layout) layouts[project.root_id] = base.layout;
+        }
+        data.nodes = updated; data.base_layouts = layouts; data.base_members = members; data.build.node_count = updated.length;
+        data.sources = materials; data.build.source_count = materials.length;
+        data.snapshot_date = data.projects.map(p=>p.snapshot_date).sort()[0] ?? null;
+      }
+      const byId = new Map(data.nodes.map(node => [node.id, node])), owners = new Map();
+      for (const [project,ids] of Object.entries(data.base_members || {})) for (const id of ids) owners.set(id,project);
+      if (!data.base_members) for (const node of data.nodes) {
+        let root = node;
+        while (root.parent != null) root = byId.get(root.parent);
+        owners.set(node.id, root.id);
+      }
+      const projects = new Set(data.projects.map(project => project.root_id));
+      for (const p of data.projects) for (const r of p.research_changes || []) {
+        if (r.field === '@exists' && (p.reviewed_inputs?.[r.key] ?? r.initial) !== r.token) {
+          if (r.present) owners.set(r.id,p.root_id); else owners.delete(r.id);
+        }
+      }
+      const belongs = row => projects.has(row.project_id);
+      const custom_nodes = await htmlRecords(directory, 'custom-nodes', row => belongs(row) && !owners.has(row.node_id), globalThis.ResearchCustomNodes.valid);
+      for (const row of custom_nodes) owners.set(row.node_id, row.project_id);
+      const trash = await htmlRecords(directory, 'trash', belongs, globalThis.ResearchNodeTrash.valid);
+      const work_status = await htmlRecords(directory, 'work-status', row => owners.get(row.node_id) === row.project_id, globalThis.ResearchWorkStatus.valid);
+      const records = await htmlEdits(directory, owners);
+      const json = value => JSON.stringify(value).replace(/</g, '\\u003c').replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029');
+      let next = html.replace(publishedSlot, () => '<script id="research-data" type="application/json">' + json(data) + '<\/script>').replace(embeddedEditsSlot, (_, open, __, close) => open + json(records) + close);
+      if (workspaceSlot) {
+        const state = workspaceState(await readJSON(directory, workspaceFile));
+        const snapshot = state ? {layouts: state.layouts, reviews: state.reviews, project_order: state.project_order} : {};
+        if (custom_nodes.length) snapshot.custom_nodes = custom_nodes;
+        if (trash.length) snapshot.trash = trash;
+        if (work_status.length) snapshot.work_status = work_status;
+        next = next.replace(embeddedWorkspaceSlot, (_, open, __, close) => open + json(snapshot) + close);
+      }
+      if (next === html) return {previous:published[1],current:data};
+      const stream = await handle.createWritable();
+      try {
+        await stream.write(next);
+        if (Date.now() - reservedAt >= 29000) throw new Error(tr('等待写入超时'));
+        await stream.close();
+      } catch (error) {
+        try { await stream.abort(); } catch (_) { /* The stream may already be closed. */ }
+        throw error;
+      }
+      return {previous:published[1],current:data};
+  }
+  const overviewRootKey = 'base-overview:' + new URL('.', overviewPage).href;
+  function rememberedHandle(value, key = 'directory') {
+    return new Promise((resolve, reject) => {
+      const request = indexedDB.open('research-atlas-interactions-v1', 1);
+      request.onupgradeneeded = () => request.result.createObjectStore('handles');
+      request.onerror = () => reject(request.error);
+      request.onsuccess = () => {
+        const db = request.result;
+        const tx = db.transaction('handles', value === undefined ? 'readonly' : 'readwrite');
+        const store = tx.objectStore('handles');
+        const operation = value === undefined ? store.get(key) : store.put(value, key);
+        tx.oncomplete = () => { db.close(); resolve(operation.result); };
+        tx.onerror = () => { db.close(); reject(tx.error); };
+      };
+    });
+  }
+  class Store {
+    constructor(onChange, notify, initialWorkspace) { this.onChange = onChange; this.notify = notify; this.initialWorkspace = initialWorkspace; this.workbench = null; this.workspaceWrites = 0; this.overviewRoot = null; this.directory = null; this.records = []; this.results = []; this.claims = []; this.nodeEdits = []; this.customNodes = []; this.nodeTrash = []; this.workStatuses = []; this.warnings = []; this.ready = false; this.loading = null; this.htmlSync = null; }
+    queueHTMLSync(root = this.overviewRoot, directory = this.directory) {
+      if (!root || overviewPage.protocol !== 'file:') return;
+      const pending = (this.htmlSync || Promise.resolve()).then(() => syncOverviewHTML(root, directory))
+        .catch(error => {
+          const reason = error.name === 'RequestTooLargeError' ? error.message :
+            tr`同步 HTML 失败，重新连接${tr.brand()}目录可重试。` + error.message;
+          this.notify(tr('节点记录已保留。') + reason, {error:true});
+        })
+        .finally(() => { if (this.htmlSync === pending) this.htmlSync = null; });
+      this.htmlSync = pending;
+    }
+    get rememberedDirectory() { return this.overviewRoot || this.directory; }
+    static fileTemporarilyBusy(error) { return fileTemporarilyBusy(error); }
+    static publicationSnapshot(text) {
+      const data = JSON.parse(text);
+      delete data.build.generated_at;
+      return JSON.stringify(data);
+    }
+    async publishedContent(previous = null) {
+      const root = this.overviewRoot;
+      if (!this.ready || !root) return null;
+      const local = await root.getDirectoryHandle('local', {create:true});
+      if (await readJSON(local,'pending-program-update.json')) return null;
+      const file = await (await root.getFileHandle(overviewFilename)).getFile();
+      if (root !== this.overviewRoot || !this.ready) return null;
+      const {lastModified, size} = file;
+      if (previous?.root === root && previous.lastModified === lastModified && previous.size === size) return previous;
+      const content = (await file.text()).match(publishedSlot)?.[1];
+      return content && root === this.overviewRoot && this.ready
+        ? {root, lastModified, size, snapshot: Store.publicationSnapshot(content)} : null;
+    }
+    async restore() {
+      // A verified manual selection supersedes any startup reads still in flight.
+      const bridge = globalThis.ResearchWorkspaceBridge;
+      const attempt = this.pendingRestore = {applying: false, bridge};
+      try {
+        let root;
+        if (bridge) {
+          root = await bridge.open();
+        } else {
+          [root] = await Promise.all([rememberedHandle(undefined, overviewRootKey), rememberedHandle()]);
+          if (this.pendingRestore !== attempt) return;
+          // A remembered subfolder alone cannot grant access to the overview root.
+          this.overviewRoot = root || null;
+          if (await root?.queryPermission({mode:'readwrite'}) !== 'granted') {
+            if (this.pendingRestore === attempt) this.onChange();
+            return;
+          }
+        }
+        if (this.pendingRestore !== attempt) return;
+        const records = await this.recordsIn(root);
+        await this.useDirectory(records, root, attempt);
+      } catch (error) {
+        if (this.pendingRestore !== attempt) return;
+        this.ready = false;
+        if (bridge) {
+          // An interrupted post-verification read must not revoke the next
+          // document's session. Reload still repeats all directory checks.
+          if (attempt.newSession && !bridge.interrupted?.(error)) bridge.forget();
+          this.bridgeLost = true;
+          this.overviewRoot = this.directory = null;
+          if (!this.bridgeRetries) this.notify(tr('本机目录连接失败。') + this.recoveryHint, {error:true});
+        }
+        this.onChange();
+      } finally {
+        if (this.pendingRestore === attempt) this.pendingRestore = null;
+      }
+    }
+    async checkDirectoryAccess() {
+      if (!this.ready) return false;
+      const directory = this.directory;
+      let accessible = false;
+      try {
+        if (await this.rememberedDirectory.queryPermission({mode:'readwrite'}) === 'granted') {
+          await this.verifyDirectory(directory);
+          accessible = true;
+        }
+      } catch (_) { /* A removed directory also needs to be connected again. */ }
+      if (!accessible && this.directory === directory && this.ready) {
+        this.ready = false;
+        if (this.overviewRoot?.launcher) {
+          this.bridgeLost = true;
+          this.overviewRoot = this.directory = null;
+        }
+        this.onChange();
+      }
+      return this.ready;
+    }
+    async verifyDirectory(directory) {
+      const marker = await readJSON(directory, MARKER);
+      if (marker?.schema_version !== 1 || marker?.kind !== 'research-atlas-interactions') throw new Error(tr`找不到有效的${tr.brand()}记录目录。请选择当前 HTML 所在的${tr.brand()}文件夹。`);
+    }
+    async recordsIn(root) {
+      try {
+        const dataDir = await root.getDirectoryHandle('data');
+        const cfg = await readJSON(dataDir,'workspace.json');
+        if (cfg?.workspace_id !== document.documentElement.dataset.workspaceId) throw Error(tr('目录身份不匹配'));
+        const records = await root.getDirectoryHandle(RECORDS_DIRECTORY);
+        await root.getFileHandle(overviewFilename);
+        await verifyPageRoot(root);
+        return records;
+      } catch (_) { throw new Error(tr`请选择当前 HTML 所在的${tr.brand()}文件夹。`); }
+    }
+    async selectDirectory() {
+      if (!window.showDirectoryPicker) throw new Error(tr`当前浏览器不支持直接保存文件，请用桌面版 Chrome 或 Edge 打开${tr.brand()}。`);
+      return window.showDirectoryPicker({id:'research-atlas-overview', mode:'readwrite'});
+    }
+    async connect(reselect = false) {
+      if (!reselect && globalThis.ResearchWorkspaceBridge && this.restoring) {
+        await this.restoring;
+        if (this.ready) return;
+      }
+      let selected = !reselect && this.rememberedDirectory;
+      if (selected) {
+        if (await selected.requestPermission({mode:'readwrite'}) !== 'granted') throw new Error(tr('未获得文件写入授权，内容尚未保存。'));
+      } else selected = await this.selectDirectory();
+      if (!await readJSON(selected, MARKER)) await this.useDirectory(await this.recordsIn(selected), selected);
+      else throw new Error(tr`请选择当前 HTML 所在的${tr.brand()}文件夹。`);
+    }
+    async useDirectory(directory, overviewRoot = null, attempt = null) {
+      await this.verifyDirectory(directory);
+      if (this.loading) await this.loading;
+      if (attempt) {
+        if (this.pendingRestore !== attempt) return;
+        attempt.applying = true;
+      } else {
+        // Finish an already committed restore before replacing its active directory.
+        if (this.pendingRestore?.applying) await this.restoring;
+        this.pendingRestore = null;
+      }
+      this.bridgeLost = false;
+      this.bridgeRetries = 0;
+      this.nextBridgeRetry = 0;
+      this.overviewRoot = overviewRoot;
+      // The page challenge, record marker and current attempt are verified.
+      // A reload can happen as soon as ready is visible, before refresh finishes.
+      if (attempt?.bridge && overviewRoot?.launcher) attempt.newSession = attempt.bridge.remember();
+      this.directory = directory; this.nodeStyle = this.customNodeStyle = undefined; this.ready = true;
+      if (await this.recoverTransfer()) return;
+      try {
+        if (!attempt && !overviewRoot?.launcher) {
+          globalThis.ResearchWorkspaceBridge?.forget();
+          await Promise.all([rememberedHandle(overviewRoot, overviewRootKey), rememberedHandle(overviewRoot ? null : directory)]);
+        }
+      } catch (_) { /* Disk still works; user reconnects next visit. */ }
+      await this.refresh();
+      if (this.initialWorkspace) await this.updateWorkspace(this.initialWorkspace);
+      await this.flushEditHistory();
+      this.onChange();
+      this.queueHTMLSync();
+      this.checkBasic();
+    }
+    async availableImageRoot() {
+      try {
+        if (this.overviewRoot && await this.checkDirectoryAccess()) return this.overviewRoot;
+      } catch (_) { /* Reconnecting can restore access. */ }
+      return null;
+    }
+    async pickImageRoot() {
+      if (this.overviewRoot) {
+        await this.connect();
+        return this.overviewRoot;
+      }
+      const root = await this.selectDirectory();
+      const records = await this.recordsIn(root);
+      await this.verifyMatchingRecords(records);
+      await this.useDirectory(records, root);
+      return root;
+    }
+    async verifyMatchingRecords(records) {
+      if (this.ready && !await records.isSameEntry(this.directory)) {
+        throw new Error(tr`所选${tr.brand()}与当前连接不同。请在「连接状态」中切换到这份${tr.brand()}。`);
+      }
+    }
+    async materialRequest(ref, url, register = false) {
+      const local = await this.overviewRoot.getDirectoryHandle('local', {create:true});
+      // Offline enrollments must be picked up even if the user never starts AI.
+      const basic = this.basicOnline() || (register && !this.materialServiceOnline?.());
+      const dir = await local.getDirectoryHandle(basic ? 'basic-material-requests' : 'material-requests', {create:true});
+      const id = crypto.randomUUID();
+      await writeJSON(dir, id + '.json', {ref, url, register});
+      if (register) return;
+      try {
+        const deadline = Date.now() + 10000;
+        while (Date.now() < deadline) {
+          const result = await readJSON(dir, id + '.result.json');
+          if (result) {
+            if (!result.ok) throw new Error(tr.service(result.error) || tr('材料定位失败。'));
+            const file = new URL(result.href);
+            if (file.protocol !== 'file:' || file.host) throw new Error(tr('材料定位响应无效。'));
+            return file;
+          }
+          await new Promise(resolve => setTimeout(resolve, 120));
+        }
+        throw new Error(tr('未收到材料定位响应。') + this.recoveryHint);
+      } finally {
+        for (const suffix of ['.json', '.result.json']) {
+          try { await dir.removeEntry(id + suffix); } catch (_) { /* May not exist. */ }
+        }
+      }
+    }
+    async materialAction(action, request={}) {
+      const root=await globalThis.ResearchMaterialConnect(this,true)
+        .catch(code=>{throw Error(ResearchMaterialReader.message(code));});
+      const result=await root.material(action,{...request,en:document.documentElement.lang==='en'});
+      if (result?.error) throw Error(ResearchMaterialReader.message(result.error));
+      return {root,result};
+    }
+    async pickMaterialFiles(folder = false, fileId = '') {
+      const label = folder ? tr('选择文件夹') : tr('选择文件');
+      if (!folder && this.materialAction && globalThis.ResearchMaterialConnect) {
+        const {result}=await this.materialAction('pick',{id:fileId});
+        const paths=result.items.map(item=>item.path);
+        paths.tickets=result.items.map(item=>item.ticket);
+        paths.replaceFirst=result.items[0]?.replace;
+        return paths;
+      }
+      if (!this.ready || !this.overviewRoot) throw new Error(tr`请先连接当前舰桥目录，再点「${label}」。`);
+      if (location.protocol !== 'file:' || !/^win/i.test(navigator.userAgentData?.platform || navigator.platform)) {
+        throw new Error(tr`请在 Windows 上打开舰桥本地网页${label}，也可以直接粘贴路径。`);
+      }
+      const id = crypto.randomUUID();
+      // Launch in a child frame so the editor's beforeunload guard only sees actual page exits.
+      const launcher = document.createElement('iframe');
+      launcher.hidden = true;
+      launcher.src = document.documentElement.dataset.workspaceScheme + '://pick-files/' + id;
+      document.body.append(launcher);
+      try {
+        return await this.fileLocationRequest(id, {schema_version:1, action:folder ? 'pick-folder' : 'pick-files'}, true);
+      } finally {
+        launcher.remove();
+      }
+    }
+    async locateFile(id, href, ref = null, folder = false) {
+      if (folder) return this.fileLocationRequest(id, {schema_version:1, action:'open-folder', file_url:href});
+      return this.fileLocationRequest(id, ref ? {schema_version:2, file_url:href, ref} : {schema_version:1, file_url:href});
+    }
+    async fileLocationRequest(id, request, pick = false) {
+      const local = await this.overviewRoot.getDirectoryHandle('local', {create:true});
+      const queue = await local.getDirectoryHandle('file-locations', {create:true});
+      const name = id + '.json';
+      const reply = id + '.result.json';
+      try {
+        await writeJSON(queue, name, request);
+        const deadline = Date.now() + (pick ? 300000 : 30000);
+        while (Date.now() < deadline) {
+          const result = await readJSON(queue, reply);
+          if (result?.ok === true) {
+            if (!pick) return;
+            if (!Array.isArray(result.paths) || !result.paths.every(path => typeof path === 'string')) {
+              throw new Error(tr('文件选择结果无效，请重试。'));
+            }
+            return result.paths;
+          }
+          if (result?.ok === false) throw new Error(tr.service(result.error));
+          await new Promise(resolve => setTimeout(resolve, 200));
+        }
+        throw new Error(tr`未收到资源管理器响应。请确认已安装${tr.brand()}的本机启动入口，并允许浏览器打开它。`);
+      } finally {
+        for (const entry of [name, reply]) {
+          try { await queue.removeEntry(entry); } catch (_) { /* The launcher may not have replied. */ }
+        }
+      }
+    }
+    async convertPdf(pdf, format, page, root) {
+      const local = await root.getDirectoryHandle('local', {create:true});
+      const queue = await local.getDirectoryHandle('pdf-conversion', {create:true});
+      const name = crypto.randomUUID();
+      const job = await queue.getDirectoryHandle(name, {create:true});
+      let submitted = false, finished = false;
+      try {
+        const input = await job.getFileHandle('source.pdf', {create:true});
+        const stream = await input.createWritable();
+        try { await stream.write(pdf); await stream.close(); }
+        catch (error) { try { await stream.abort(); } catch (_) {} throw error; }
+        await writeJSON(job, 'request.json', {format, page});
+        submitted = true;
+        const deadline = Date.now() + 55000;
+        while (Date.now() < deadline) {
+          const result = await readJSON(job, 'result.json');
+          if (result) {
+            finished = true;
+            if (!result.ok) throw new Error(tr.service(result.error));
+            if (result.format !== format) throw new Error(tr('转换结果格式不符，请重试。'));
+            const image = await (await job.getFileHandle('converted.' + format)).getFile();
+            const filename = pdf.name.slice(0, -4) + '-p' + page + '.' + format;
+            return new File([await image.arrayBuffer()], filename, {type:globalThis.ResearchImages.mime(filename)});
+          }
+          await new Promise(resolve => setTimeout(resolve, 250));
+        }
+        throw new Error(tr('未收到本机转换结果。请确认浏览器已允许打开转换器，再重试。'));
+      } finally {
+        if (finished || !submitted) {
+          for (const file of ['source.pdf', 'request.json', 'result.json', 'converted.svg', 'converted.png']) {
+            try { await job.removeEntry(file); } catch (_) { /* A failed conversion may have no output. */ }
+          }
+          try { await queue.removeEntry(name); } catch (_) {}
+        }
+      }
+    }
+    async copyImage(file, projectId, filename, root) {
+      const images = globalThis.ResearchImages;
+      if (!globalThis.ResearchNodeEditor.validNodeId(projectId) || !/^[a-f0-9-]{36}\.[a-z0-9]+$/i.test(filename) || !images.mime(filename)) {
+        throw new Error(tr('无法确定图片保存位置。'));
+      }
+      const dataDir = await root.getDirectoryHandle('data');
+        const cfg = await readJSON(dataDir,'workspace.json');
+        if (cfg?.workspace_id !== document.documentElement.dataset.workspaceId) throw Error(tr('目录身份不匹配'));
+        const records = await root.getDirectoryHandle(RECORDS_DIRECTORY);
+      await this.verifyDirectory(records);
+      await this.verifyMatchingRecords(records);
+      let directory = root;
+      for (const part of [...images.assetDirectory.split('/'), projectId]) directory = await directory.getDirectoryHandle(part, {create:true});
+      try {
+        await directory.getFileHandle(filename);
+        throw new Error(tr('图片名称已被占用，请重新选择图片。'));
+      } catch (error) { if (error.name !== 'NotFoundError') throw error; }
+      const handle = await directory.getFileHandle(filename, {create:true});
+      let stream;
+      const path = [images.assetDirectory, projectId, filename].join('/');
+      try {
+        stream = await handle.createWritable();
+        await stream.write(file);
+        await stream.close();
+        const check = new Image();
+        check.src = images.source(path);
+        try { await check.decode(); }
+        catch (_) { throw new Error(tr`当前网页无法读取写入的图片，请重新选择当前 HTML 所在的${tr.brand()}根目录。`); }
+      } catch (error) {
+        try { await stream?.abort(); } catch (_) { /* The write may already have closed. */ }
+        try {
+          if (await handle.isSameEntry(await directory.getFileHandle(filename))) await directory.removeEntry(filename);
+        } catch (_) { /* Permission loss can prevent cleanup of the attempted copy. */ }
+        throw error;
+      }
+    }
+    async folder(kind, create = false) {
+      if (!this.ready) throw new Error(tr`请先连接${tr.brand()}目录。`);
+      if (kind === 'notes') {
+        if (!this.overviewRoot) throw Error(tr`笔记需要连接${tr.brand()}根目录`);
+        return (await this.overviewRoot.getDirectoryHandle('data')).getDirectoryHandle('notes', {create});
+      }
+      return this.directory.getDirectoryHandle(kind, {create});
+    }
+    async syncLanguage() {
+      const directory = this.directory;
+      const commit = async () => {
+        let folder;
+        try { folder = await directory.getDirectoryHandle('personalization'); }
+        catch (error) { if (error.name !== 'NotFoundError') throw error; }
+        const file = 'language.json';
+        const saved = folder && await readJSON(folder, file);
+        if (saved != null && !tr.validChoice(saved)) throw Error(tr('读取语言偏好失败，原文件已保留。'));
+        if (directory !== this.directory) return;
+        tr.restore(saved);
+        const choice = tr.preference();
+        if (choice && (!saved || choice.updated_at > saved.updated_at)) {
+          folder ??= await directory.getDirectoryHandle('personalization', {create:true});
+          await writeJSON(folder, file, {...saved, ...choice});
+        }
+      };
+      return navigator.locks ? navigator.locks.request('atlas-language', commit) : commit();
+    }
+    async syncNodeStyle(requested, custom) {
+      const directory = this.directory;
+      const commit = async () => {
+        let folder;
+        try { folder = await directory.getDirectoryHandle('personalization'); }
+        catch (error) { if (error.name !== 'NotFoundError') throw error; }
+        const file = 'node-style.json';
+        const record = folder && await readJSON(folder, file);
+        const validStyle = v => Store.nodeSize(v) && typeof v.showDescription==='boolean' &&
+          (v.titleOnly===undefined || typeof v.titleOnly==='boolean');
+        if ((record!=null && (record.schema_version!==1 || !Object.hasOwn(record,'node_style'))) ||
+            (record?.node_style!=null && !validStyle(record.node_style)) ||
+            (record?.custom_node_style!=null && !validStyle(record.custom_node_style))) {
+          throw new Error(tr('节点样式文件格式无效，原文件已保留。'));
+        }
+        if ((requested!==undefined && !validStyle(requested)) || (custom!==undefined && !validStyle(custom))) {
+          throw new Error(tr('节点样式参数无效。'));
+        }
+        const preset = custom===undefined ? record?.custom_node_style : Store.nodeSize(custom);
+        let size = requested===undefined ? record?.node_style : Store.nodeSize(requested);
+        if (!size) {
+          try { size = Store.nodeSize(JSON.parse(localStorage.getItem('research-atlas-node-size-v1'))); }
+          catch (_) { /* No usable legacy preference. */ }
+        }
+        if ((size && !same(size, record?.node_style)) || !same(preset,record?.custom_node_style)) {
+          folder ??= await directory.getDirectoryHandle('personalization', {create:true});
+          const next = {...record, schema_version:1, node_style:size ?? null};
+          if (custom!==undefined) next.custom_node_style=preset;
+          await writeJSON(folder, file, next);
+        }
+        if (directory !== this.directory) throw new Error(tr`${tr.brand()}目录已切换，请重新操作。`);
+        const changed = !same(this.nodeStyle, size ?? null) || !same(this.customNodeStyle,preset ?? null);
+        this.nodeStyle = size ?? null;
+        this.customNodeStyle = preset ?? null;
+        return changed;
+      };
+      return navigator.locks ? navigator.locks.request('atlas-node-style', commit) : commit();
+    }
+    static nodeSize(size) {
+      if (!size || !Number.isInteger(size.width) || size.width < 116 || size.width > 640 ||
+          !Number.isInteger(size.height) || size.height < 40 || size.height > 480) return null;
+      return {width:Math.max(120, size.width), height:size.height,
+        showDescription:size.titleOnly!==true && size.showDescription!==false,
+        ...(size.titleOnly===true ? {titleOnly:true} : {})};
+    }
+    async readFolder(name, validate) {
+      let directory;
+      try { directory = await this.folder(name); }
+      catch (error) { if (error.name === 'NotFoundError') return []; throw error; }
+      const result = [];
+      for await (const entry of (directory.records?.() ?? directory.values())) {
+        if (entry.kind !== 'file' || !entry.name.endsWith('.json')) continue;
+        try {
+          const value = JSON.parse(await retryFileRead(async () => (await entry.getFile()).text()));
+          if (this.archivedProjects?.has(value?.project_id)) continue;
+          if (!validate(value, entry.name)) throw new Error(tr('字段或文件名不匹配'));
+          result.push(value);
+        } catch (error) {
+          // A temporarily unreadable file is not a deleted record. Keep the last good refresh intact.
+          if (fileTemporarilyBusy(error)) throw error;
+          this.warnings.push(tr`${name}/${entry.name} 无法读取，原文件已保留`);
+        }
+      }
+      return result;
+    }
+    async resultSignature() {
+      let directory;
+      try { directory = await this.folder('results'); }
+      catch (error) { if (error.name === 'NotFoundError') return '[]'; throw error; }
+      const entries = [];
+      for await (const entry of directory.values()) {
+        if (entry.kind === 'file' && entry.name.endsWith('.json')) entries.push(entry);
+      }
+      const metadata = await Promise.all(entries.map(async entry => {
+        const file = await retryFileRead(() => entry.getFile());
+        return [entry.name, file.lastModified, file.size];
+      }));
+      return JSON.stringify(metadata.sort((a, b) => a[0].localeCompare(b[0])));
+    }
+    recordWrite(name,commit) {
+      if (!navigator.locks) return commit();
+      return navigator.locks.request('atlas-branch-transfer',{mode:'shared'},() => navigator.locks.request(name,commit));
+    }
+    async recoverTransfer() {
+      if (!this.overviewRoot) return false;
+      const plan = await readJSON(this.directory,'pending-branch-transfer.json');
+      if (!plan) return false;
+      await this.transferBranch(null);
+      this.refreshPage(plan.destination);
+      return true;
+    }
+    async transferBranch(context) {
+      const root = this.overviewRoot, directory = this.directory;
+      if (!this.ready || !root) throw Error(tr('请连接舰桥根目录后再移动节点。'));
+      await this.loading;
+      await this.htmlSync;
+      const commit = () => withOverviewWrite(root,async reservedAt => {
+        if (directory !== this.directory) throw Error(tr('连接目录已更换，请重新操作。'));
+        const io = {read:readJSON,write:(dir,name,value)=>writeJSON(dir,name,value,reservedAt),
+          publish:()=>writeOverview(root,directory,reservedAt)};
+        if (!context) return ResearchBranchTransfer.recover(this,io);
+        if (await readJSON(directory,'pending-branch-transfer.json')) throw Error(tr('请重新连接目录以完成上次移动。'));
+        await ResearchBranchTransfer.transfer(this,context,io);
+      });
+      this.transferring = true;
+      try {
+        await (navigator.locks ? navigator.locks.request('atlas-branch-transfer',
+          () => navigator.locks.request('atlas-workbench-state',commit)) : commit());
+      } catch (error) {
+        if (await readJSON(directory,'pending-branch-transfer.json')) {
+          this.ready = false;
+          throw Error(tr('移动尚未完成，请重新连接目录以恢复。') + error.message);
+        }
+        throw error;
+      } finally { this.transferring = false; }
+    }
+    async refresh() {
+      if (!this.ready || this.transferring) return;
+      if (this.loading) return this.loading;
+      this.loading = (async () => {
+        this.warnings = [];
+        const workspaceWrites = this.workspaceWrites;
+        let workbench = workspaceState(await readJSON(this.directory, workspaceFile));
+        const records = [];
+        this.confirmationHistory = [];
+        if (this.overviewRoot) {
+          let journal;
+          try { journal = await this.directory.getDirectoryHandle('confirmations'); }
+          catch (e) { if (e.name !== 'NotFoundError') throw e; }
+          if (journal) for await (const group of journal.values()) {
+            if (group.kind !== 'directory') continue;
+            const rows = [];
+            for await (const file of group.values()) {
+              if (!/^v[0-9]{8}\.json$/.test(file.name)) continue;
+              const tx = await readJSON(group,file.name);
+              if (tx) rows.push(tx);
+            }
+            const events = new Map();
+            for (const tx of rows.sort((a,b)=>a.revision-b.revision)) {
+              if (tx.transfer) continue;
+              if (tx.target) {
+                const item = events.get(tx.target);
+                if (item) item.undone = tx.undo ? tx.date : undefined;
+              } else {
+                events.set(tx.revision,{id:'base-'+group.name+'-'+tx.revision,kind:'base-confirm',project:group.name,
+                  nodeId:tx.review_all ? null : tx.review_node ?? tx.changes[0].id,title:tx.review_title ?? ('基础正文 v'+tx.revision),date:tx.date,
+                  description:tx.review_node || tx.review_all ? undefined : '采纳 '+tx.changes.length+' 项修改',data:tx});
+              }
+            }
+            this.confirmationHistory.push(...events.values());
+          }
+        }
+        for (const [folder, kind] of [['notes', 'note'], ['requests', 'request']]) {
+          records.push(...await this.readFolder(folder, (r, name) => r.schema_version === 1 && validId(r.id) && name === `${r.id}.json` && r.kind === kind && Number.isInteger(r.revision) && r.revision >= 1 && typeof r.body === 'string' && typeof r.project_id === 'string' && typeof r.node_id === 'string' && typeof r.updated_at === 'string'));
+        }
+        const results = await this.readFolder('results', (r, name) => r.schema_version === 1 && validId(r.request_id) && Number.isInteger(r.request_revision) && r.request_revision >= 1 && name === `${r.request_id}.r${r.request_revision}.json` && ['working', 'done', 'blocked'].includes(r.status) && typeof r.response === 'string');
+        const claims = await this.readFolder('claims', (r, name) => r.schema_version === 1 && validId(r.request_id) && name === `${r.request_id}.json` && Number.isInteger(r.request_revision) && r.request_revision >= 1 && ['active', 'released', 'done'].includes(r.status) && typeof r.owner === 'string' && typeof r.execution_project === 'string' && typeof r.scope === 'string');
+        const nodeEdits = await this.readFolder('node-edits', globalThis.ResearchNodeEditor.valid);
+        const ledgers = await this.readFolder('project-updates', (r, name) =>
+          r.schema_version === 1 && name === r.project_id + '.json' && Array.isArray(r.changes) &&
+          (r.history === undefined || Array.isArray(r.history)));
+        const researchHistory = Object.fromEntries(ledgers.filter(r => r.history)
+          .map(r => [r.project_id, historySummaries(r)]));
+        const customNodes = await this.readFolder('custom-nodes', globalThis.ResearchCustomNodes.valid);
+        const nodeTrash = await this.readFolder('trash', globalThis.ResearchNodeTrash.valid);
+        const workStatuses = await this.readFolder('work-status', globalThis.ResearchWorkStatus.valid);
+        if (workspaceWrites !== this.workspaceWrites) workbench = this.workbench;
+        const changed = !same(researchHistory, this.researchHistory) || !same(workbench, this.workbench) || !same(records, this.records) || !same(results, this.results) || !same(claims, this.claims) || !same(nodeEdits, this.nodeEdits) || !same(customNodes, this.customNodes) || !same(nodeTrash, this.nodeTrash) || !same(workStatuses, this.workStatuses);
+        this.researchHistory = researchHistory;
+        this.workbench = workbench;
+        this.records = records; this.results = results; this.claims = claims;
+        this.resultsByVersion = null;
+        this.nodeEdits = nodeEdits;
+        this.loadedDirectory = this.directory;
+        this.customNodes = customNodes;
+        this.nodeTrash = nodeTrash;
+        this.workStatuses = workStatuses;
+        let styleChanged = false;
+        try { await this.syncLanguage(); }
+        catch (_) { this.warnings.push(tr('读取语言偏好失败，原文件已保留。')); }
+        try { styleChanged = await this.syncNodeStyle(); }
+        catch (error) { this.warnings.push(tr('读取节点样式失败：') + error.message); }
+        if (changed) this.onStorageChange?.();
+        if (changed || styleChanged || this.warnings.length) this.onChange();
+      })();
+      try { await this.loading; } finally { this.loading = null; }
+    }
+    async updateWorkspace(change) {
+      if (!this.ready) await this.connect();
+      await this.loading;
+      const directory = this.directory, root = this.overviewRoot;
+      const commit = async () => {
+        const previous = workspaceState(await readJSON(directory, workspaceFile));
+        const next = change(previous || this.initialWorkspace());
+        if (directory !== this.directory) throw new Error(tr`${tr.brand()}目录已变化，请重新操作。`);
+        if (same(previous, next)) return;
+        const saved = workspaceState({...next, schema_version: 1, revision: (previous?.revision || 0) + 1});
+        await writeJSON(directory, workspaceFile, saved, null, previous);
+        this.workspaceWrites++;
+        this.workbench = saved;
+        this.onStorageChange?.();
+        this.queueHTMLSync(root, directory);
+        this.onChange();
+      };
+      return navigator.locks ? navigator.locks.request('atlas-workbench-state', commit) : commit();
+    }
+    resultFor(record) {
+      // refresh() replaces the whole array. Keep old revisions distinct so a
+      // completed reply cannot mark a newly edited request as complete.
+      if (!this.resultsByVersion) {
+        this.resultsByVersion = new Map();
+        for (const result of this.results) {
+          this.resultsByVersion.set(`${result.request_id}.r${result.request_revision}`, result);
+        }
+      }
+      return this.resultsByVersion.get(`${record.id}.r${record.revision}`);
+    }
+    claimFor(record) { return this.claims.find(claim => claim.request_id === record.id); }
+    requestFolder(request) {
+      const prefix = request.service_instance?.startsWith('basic-') ? 'local-' : '';
+      return prefix + (request.kind === 'project-create' ? 'project-requests' : 'review-requests');
+    }
+    basicOnline() {
+      const row = this.basicStatus;
+      const age = Date.now()/1000 - row?.heartbeat;
+      return this.ready && this.basicRoot === this.overviewRoot && row?.state === 'ready' &&
+        row.kind === 'helm-basic' && /^basic-[0-9a-f-]{36}$/.test(row.instance_id) && age >= -1 && age < 12;
+    }
+    async checkBasic(interactive = false) {
+      const root = this.overviewRoot;
+      if (!root || !this.ready) return false;
+      if (this.basicRoot !== root) {
+        this.basicRoot = root;
+        this.basicStatus = null;
+        this.basicFailures = 0;
+        this.nextBasicAttempt = 0;
+        this.basicPending = null;
+      }
+      if (this.basicPending) {
+        const ok = await this.basicPending;
+        if (root !== this.overviewRoot || !this.ready) return false;
+        if (ok || !interactive) return ok;
+        if (this.basicPending) return this.basicPending;
+      }
+      const current = () => root === this.overviewRoot && this.ready;
+      const read = async () => {
+        const row = await this.agentRead(null, 'basic-service.json').catch(() => null);
+        if (!current()) return false;
+        this.basicStatus = row;
+        if (!this.basicOnline()) return false;
+        this.basicFailures = 0;
+        this.nextBasicAttempt = 0;
+        return true;
+      };
+      const check = async () => {
+        if (await read()) return true;
+        if (!current() || (!interactive && (this.basicFailures >= 3 || Date.now() < this.nextBasicAttempt))) return false;
+        let ticket, launch, folder;
+        try {
+          if (root.launcher) {
+            if (!await root.ensureBasic()) return false;
+          } else {
+            // Never open an external protocol on a timer, tab switch or automatic restore.
+            if (!interactive || location.protocol !== 'file:' || !navigator.userActivation?.isActive ||
+                Date.now() < (this.basicPromptAfter || 0)) return false;
+            this.basicPromptAfter = Date.now() + 60000;
+            const id = crypto.randomUUID();
+            folder = await root.getDirectoryHandle('local', {create:true});
+            ticket = 'basic-' + id + '.json';
+            await writeJSON(folder, ticket, {id, kind:'basic-start'});
+            if (!current()) return false;
+            launch = document.createElement('iframe');
+            launch.hidden = true;
+            launch.src = document.documentElement.dataset.workspaceScheme + '://basic/' + id;
+            document.body.append(launch);
+          }
+          const end = Date.now() + (root.launcher ? 2500 : 8000);
+          while (current() && Date.now() < end) {
+            await new Promise(resolve => setTimeout(resolve, 250));
+            if (await read()) return true;
+          }
+        } catch (_) { /* Keep directory operations and drafts available. */ }
+        finally {
+          launch?.remove();
+          if (ticket) await folder.removeEntry(ticket).catch(()=>{});
+          if (current() && !this.basicOnline()) {
+            this.basicFailures++;
+            this.nextBasicAttempt = Date.now() + 4000;
+          }
+        }
+        return false;
+      };
+      const pending = this.basicPending = check();
+      try { return await pending; }
+      finally {
+        if (this.basicPending === pending) {
+          this.basicPending = null;
+          this.basicChanged?.();
+        }
+      }
+    }
+    get recoveryHint() {
+      return tr('请先保存或复制未保存的内容，再手动刷新网页。若仍未恢复，请重新运行本目录的「Initialize.cmd」。');
+    }
+    async operationService(capability) {
+      const root = this.overviewRoot;
+      if (await this.checkBasic(Boolean(root?.launcher)) && this.basicOnline() && root === this.overviewRoot) return this.basicStatus;
+      // An already-running older service can finish requests through its own queues.
+      const service = await this.agentRead(null, 'agent-service.json').catch(()=>null);
+      if (this.ready && root === this.overviewRoot && service?.state === 'ready' &&
+          Date.now()/1000 - service.heartbeat <= 15 && service.capabilities?.[capability]) return service;
+      if (root && !root.launcher && root === this.overviewRoot && await this.checkBasic(true) &&
+          root === this.overviewRoot && this.basicOnline()) return this.basicStatus;
+      throw Error(tr('本地基础服务暂不可用。') + this.recoveryHint);
+    }
+    async agentRead(folder, name) {
+      if (!this.ready) return null;
+      try { return await readJSON(folder ? await this.folder(folder) : this.directory, name); }
+      catch (error) { if (error.name === 'NotFoundError') return null; throw error; }
+    }
+    async agentWrite(folder, name, value) {
+      if (!this.ready) throw new Error(tr`请先连接${tr.brand()}目录。`);
+      if (!/^(agent-(requests|controls|replies|clients|settings)|assistant-(pages|responses))$/.test(folder) ||
+          !/^[a-z0-9-]+\.json$/i.test(name)) throw new Error(tr('本机交互记录路径无效'));
+      if (folder === 'agent-requests') await ensureProgramAvailable(this.overviewRoot);
+      await writeJSON(await this.folder(folder, true), name, value);
+    }
+    list({nodeId, projectId, kind, archived = false} = {}) {
+      const identity = this.nodeIdentity || (id => id);
+      return this.records.filter(record => !record.deleted && (!nodeId || identity(record.node_id) === identity(nodeId)) && (!projectId || record.project_id === projectId) && (!kind || record.kind === kind) && (record.kind !== 'request' || (this.resultFor(record)?.status === 'done') === archived))
+        .sort((a, b) => b.updated_at.localeCompare(a.updated_at));
+    }
+    async saveReviewRevert(request) {
+      if (!this.ready || !validId(request.id) || request.kind !== 'review-revert') throw new Error(tr('撤销请求无效或目录未连接'));
+      await ensureProgramAvailable(this.overviewRoot);
+      const folder = await this.folder(this.requestFolder(request), true), name = `${request.id}.json`;
+      const existing = await readJSON(folder, name);
+      if (existing && !same(existing, request)) throw new Error(tr('撤销请求已变化，未覆盖'));
+      if (!existing) await writeJSON(folder, name, request);
+    }
+    async saveSessionReset(request) {
+      if (!this.ready || !validId(request.id) || request.kind !== 'session-reset' || request.agent_role !== 'project') throw new Error(tr('新对话请求无效或目录未连接'));
+      await ensureProgramAvailable(this.overviewRoot);
+      const folder = await this.folder('session-requests', true), name = `${request.id}.json`;
+      const existing = await readJSON(folder, name);
+      if (existing && !same(existing, request)) throw new Error(tr('新对话请求已变化，未覆盖'));
+      if (!existing) await writeJSON(folder, name, request);
+    }
+    async save(record, expected = null, {preserveRevision = false} = {}) {
+      if (!this.ready) await this.connect();
+      if (!validId(record.id)) throw new Error(tr('记录编号无效。'));
+      const commit = async () => {
+        const folder = await this.folder(record.kind === 'note' ? 'notes' : 'requests', true);
+        const previous = await readJSON(folder, `${record.id}.json`);
+        if (!same(previous, expected)) throw new Error(tr('这条记录已在其他窗口修改。草稿仍保留，请重新读取最新记录后再编辑。'));
+        // Visibility and its history share the same file. They must not move
+        // the request to a new content revision or detach an existing receipt.
+        const revision = preserveRevision && previous ? previous.revision : (previous?.revision || 0) + 1;
+        const updatedAt = preserveRevision ? Math.max(Date.now(), (Date.parse(previous?.updated_at) || 0) + 1) : Date.now();
+        const next = {...record, schema_version: 1, revision, updated_at: new Date(updatedAt).toISOString()};
+        if (record.kind === 'note') {
+          const legacySource = record.source || previous?.source;
+          next.author = record.author || previous?.author ||
+            (legacySource && legacySource !== '用户' ? legacySource : 'Personal User');
+          delete next.source;
+        }
+        await writeJSON(folder, `${record.id}.json`, next, null, previous);
+        await this.refresh();
+        return next;
+      };
+      return this.recordWrite(`atlas-record-${record.id}`,commit);
+    }
+    async saveNodeTrash(projectId, entries, expected) {
+      if (!this.ready) await this.connect();
+      if (!globalThis.ResearchNodeEditor.validNodeId(projectId)) throw new Error(tr('项目编号无效'));
+      const commit = async () => {
+        const folder = await this.folder('trash', true), previous = await readJSON(folder, `${projectId}.json`);
+        if (!same(previous, expected)) throw new Error(tr('回收站已在其他窗口更新，请刷新后重新操作'));
+        const next = {schema_version: 1, kind: 'node-trash', project_id: projectId, entries, revision: (previous?.revision || 0) + 1, updated_at: new Date().toISOString()};
+        if (!globalThis.ResearchNodeTrash.valid(next)) throw new Error(tr('回收站记录无效'));
+        await writeJSON(folder, `${projectId}.json`, next); this.queueHTMLSync(); await this.refresh(); return next;
+      };
+      return this.recordWrite(`atlas-trash-${projectId}`,commit);
+    }
+    projectTrashRequest(options) { return this.launchRequest('project-trash', options); }
+    async pendingProgramUpdate() {
+      const root = this.overviewRoot;
+      if (!this.ready || !root) return undefined;
+      try {
+        const local = await root.getDirectoryHandle('local');
+        const cached = await readJSON(local,'program-download.json');
+        if (cached?.schema_version !== 3 || 'language' in cached || typeof cached.private !== 'boolean' ||
+            typeof cached.repository !== 'string' || !/^[0-9a-f]{64}$/.test(cached.digest) ||
+            !/^\d{1,6}(\.\d{1,6}){1,2}$/.test(cached.version) || typeof cached.notes !== 'string') return null;
+        const folder = await local.getDirectoryHandle('program-downloads');
+        await folder.getFileHandle(cached.digest + '.zip');
+        return root === this.overviewRoot ? cached : null;
+      } catch (error) {
+        if (error.name === 'NotFoundError') return null;
+        throw error;
+      }
+    }
+    async launchRequest(kind, options, onProgress) {
+      const updating = kind === 'program-update';
+      const installing = updating && options.action === 'install';
+      if (!updating && kind !== 'project-trash') throw Error(tr('未知本机操作。'));
+      if (!this.ready || !this.overviewRoot || !this.workbench) throw Error(tr('请先连接当前舰桥根目录。'));
+      await this.htmlSync;
+      const root=this.overviewRoot;
+      const id=crypto.randomUUID(), local=await root.getDirectoryHandle('local',{create:true});
+      const queue=await local.getDirectoryHandle(updating ? 'program-actions' : 'project-actions',{create:true});
+      const frame=document.createElement('iframe');
+      frame.hidden=true;
+      const send=async()=>{
+        if(root!==this.overviewRoot) throw Error(tr('连接目录已变化，请重新操作。'));
+        await writeJSON(queue,id+'.json',{...options,id,schema_version:1,workspace_revision:this.workbench.revision});
+        try {
+          frame.src=document.documentElement.dataset.workspaceScheme+'://'+kind+'/'+id;
+          document.body.append(frame);
+          const deadline=Date.now()+(updating && options.action!=='check' ? 300000 : 65000);
+          let progress = '';
+          while(Date.now()<deadline) {
+            const reply=await readJSON(queue,id+'.result.json');
+            if(reply) {
+              if(!reply.ok) throw Object.assign(Error(tr.service(reply.error) || tr('本机操作失败。')), {redownload:reply.redownload, detail:reply.detail, recovery:reply.recovery, reload:reply.reload});
+              return reply;
+            }
+            if (updating && onProgress) {
+              const step=await readJSON(queue,id+'.progress.json');
+              if (step?.message && step.message!==progress) onProgress(tr.service(progress=step.message));
+            }
+            await new Promise(resolve=>setTimeout(resolve,250));
+          }
+          throw Error(tr('未收到回执，请刷新核对结果。如未启动本机工具，请运行 Initialize.cmd 后重试。'));
+        } finally {
+          frame.remove();
+          for(const suffix of ['.json','.result.json','.progress.json']) await queue.removeEntry(id+suffix).catch(()=>{});
+        }
+      };
+      if (updating && !installing) return send();
+      return navigator.locks ? navigator.locks.request('atlas-branch-transfer',
+        ()=>navigator.locks.request('atlas-workbench-state',send)) : send();
+    }
+    async saveProjectRequest(request) {
+      if(!this.ready||!validId(request.id)||request.kind!=='project-create')throw new Error(tr('新建项目请求无效'));
+      const commit=async()=>{
+        await ensureProgramAvailable(this.overviewRoot);
+        const folder=await this.folder(this.requestFolder(request),true),name=`${request.id}.json`,existing=await readJSON(folder,name);
+        if(existing&&!same(existing,request))throw new Error(tr('创建请求已变化，未覆盖'));
+        if(!existing)await writeJSON(folder,name,request);
+      };
+      return navigator.locks?navigator.locks.request(`atlas-project-create-${request.id}`,commit):commit();
+    }
+    async saveCustomNode(record, validateParent = () => {}) {
+      if (!this.ready) await this.connect();
+      const next = {...record, schema_version: 1, revision: 1, updated_at: new Date().toISOString()};
+      if (!globalThis.ResearchCustomNodes.valid(next)) throw new Error(tr('新节点的标题或说明无效。'));
+      await globalThis.ResearchImages.ensureNodeImages(this.overviewRoot, record.project_id, [record.title, record.intro]);
+      const commit = async () => {
+        if (record.parent_id) { await this.refresh(); validateParent(); }
+        const folder = await this.folder('custom-nodes', true);
+        const previous = await readJSON(folder, `${record.node_id}.json`);
+        if (previous) {
+          // A successful file close followed by a failed refresh can be retried
+          // with the same draft ID without making a second node.
+          if (!globalThis.ResearchCustomNodes.valid(previous) || (previous.parent_id ?? null) !== (record.parent_id ?? null) || !['project_id', 'title', 'intro', 'created_at'].every(k => previous[k] === record[k])) throw new Error(tr('该节点已在其他窗口创建，未覆盖原文件。'));
+        } else { await writeJSON(folder, `${record.node_id}.json`, next); this.queueHTMLSync(); }
+        await this.refresh(); return previous || next;
+      };
+      return this.recordWrite(`atlas-custom-node-${record.node_id}`,commit);
+    }
+    async saveWorkStatus(record, expected = null) {
+      if (!this.ready) await this.connect();
+      if (!globalThis.ResearchNodeEditor.validNodeId(record.node_id)) throw new Error(tr('节点编号无效'));
+      const commit = async () => {
+        const folder = await this.folder('work-status', true), previous = await readJSON(folder, `${record.node_id}.json`);
+        if (!same(previous, expected)) throw new Error(tr('工作标记已在其他窗口更新，请先重新读取已保存版本'));
+        if (previous && previous.work_status === record.work_status && previous.base_work_status === record.base_work_status &&
+            previous.project_id === record.project_id && same(previous.extra_tags || [], record.extra_tags || [])) return previous;
+        const next = {...record, schema_version: 1, revision: (previous?.revision || 0) + 1, updated_at: new Date().toISOString()};
+        if (!globalThis.ResearchWorkStatus.valid(next)) throw new Error(tr('工作标记无效'));
+        await writeJSON(folder, `${record.node_id}.json`, next); this.queueHTMLSync(); await this.refresh(); return next;
+      };
+      return this.recordWrite(`atlas-work-status-${record.node_id}`,commit);
+    }
+    async flushEditHistory() {
+      const pending = this.nodeEdits.flatMap(r => r.edit_history || []);
+      if (!pending.length) return;
+      await this.updateWorkspace(state => {
+        const known = new Set(state.history.map(r => r.id));
+        const cursor = {...state.edit_history_cursor};
+        const fresh = pending.filter(row => row.data.revision > (cursor[row.nodeId] || 0));
+        if (!fresh.length) return state;
+        for (const row of fresh) cursor[row.nodeId] = Math.max(cursor[row.nodeId] || 0, row.data.revision);
+        const missing = fresh.filter(row => !known.has(row.id));
+        return {...state,edit_history_cursor:cursor,history:[...missing,...state.history].sort((a,b) => b.date.localeCompare(a.date))};
+      });
+    }
+    async restoreResearch(entry, redo, project) {
+      if (!this.ready || !this.overviewRoot) await this.connect();
+      const root = this.overviewRoot, directory = this.directory, equal = ResearchReview.equal;
+      const saved = await withOverviewWrite(root, async reservedAt => {
+        const ledger = await readProjectUpdates(directory, entry.project);
+        const index = ledger?.history?.findIndex(e => e.id === entry.id) ?? -1;
+        const row = ledger?.history?.[index];
+        if (!row?.reversible || !row.patch || Boolean(row.undone) !== redo) throw Error(tr('此条研究更新的状态已变化。'));
+        const {dir,log} = await AtlasVersions.directories(root, entry.project);
+        const {base} = await AtlasVersions.recover(dir,log);
+        const node = base.nodes.find(n => n.id === row.nodeId), fields = new Set(row.fields);
+        const relevant = r => r.id === row.nodeId && fields.has(r.field);
+        const later = ledger.history.slice(index + 1).some(e => !e.undone && e.nodeId === row.nodeId &&
+          e.fields.some(f => f === '@exists' || fields.has(f)));
+        const patch = row.patch;
+        if (later || !node || !equal(patch.base, Object.fromEntries(row.fields.map(f => [f, Object.hasOwn(node,f) ? [node[f]] : []]))) ||
+            Object.entries(patch.reviewed).some(([k,v]) => (base.reviewed_inputs?.[k] ?? null) !== v) ||
+            !equal(ledger.changes.filter(relevant), redo ? patch.before : patch.after)) {
+          throw Error(tr('该栏目已有后续修改或确认，无法应用这条研究更新记录。'));
+        }
+        if (base.revision !== project.base_revision || !equal(ledger.changes, project.research_changes || []))
+          throw Error(tr('页面的研究更新已过期，请刷新后重新核对。'));
+        ledger.changes = [...ledger.changes.filter(r => !relevant(r)), ...(redo ? patch.after : patch.before)];
+        if (redo) delete row.undone; else row.undone = new Date().toISOString();
+        await writeJSON(await directory.getDirectoryHandle('project-updates'), entry.project + '.json', ledger, reservedAt);
+        return {ledger, base};
+      });
+      // The ledger is durable even if another tab delays the HTML refresh.
+      try { await syncOverviewHTML(root,directory); }
+      catch (error) { this.notify(tr('研究更新记录已保存，HTML 同步失败：') + error.message, {error:true}); }
+      return saved;
+    }
+    async confirmItems(project, expected, changes, validateSelection, operation) {
+      if (!this.ready || !this.overviewRoot) await this.connect();
+      const root = this.overviewRoot;
+      let committed;
+      await withOverviewWrite(root, async () => {
+        await this.refresh();
+        const ledger = await readProjectUpdates(this.directory,project);
+        if (!operation?.target) {
+          validateSelection(ledger?.changes || []);
+          const tokens = new Map((ledger?.changes || []).map(r=>[r.key,r.token]));
+          if (changes.some(c=>c.input_marks?.some(m=>!m.personal && tokens.get(m.key)!==m.value)))
+            throw Error(tr('研究更新已变化，请刷新网页后再核对。'));
+        } else validateSelection();
+        committed = await AtlasVersions.commit(root,project,expected,changes,operation,ledger?.changes || []);
+      });
+      const publication = await syncOverviewHTML(root,this.directory);
+      this.onSnapshotCommit?.(project,committed,publication);
+      return committed;
+    }
+    async saveNodeEdit(record, expected = null, eventFor = null, picks = null, rebindOnly = false) {
+      if (!this.ready) await this.connect();
+      if (!globalThis.ResearchNodeEditor.validNodeId(record.node_id)) throw new Error(tr('节点编号无效。'));
+      const root = this.overviewRoot, directory = this.directory;
+      const commit = async () => {
+        const folder = await directory.getDirectoryHandle('node-edits', {create: true});
+        const next = rebindOnly ? expected : {...record, schema_version: record.schema_version || 1, revision: (expected?.revision || 0) + 1, updated_at: new Date().toISOString()};
+        if (!globalThis.ResearchNodeEditor.valid(next)) throw new Error(tr('节点正文无效，或修改了正文之外的来源与状态'));
+        await globalThis.ResearchImages.ensureNodeImages(root, record.project_id, next.changes);
+        const changedFiles = (next.changes.related_files || []).filter(file=>file.kind!=='folder' && file.path &&
+          (picks?.get(file.id)?.replace || !expected?.changes?.related_files?.some(old=>old.id===file.id && old.path===file.path && old.kind===file.kind)));
+        const tracked=[], previews=[];
+        if (root && overviewPage.protocol==='file:') {
+          for (const file of changedFiles) {
+            const href=ResearchNodeEditor.relatedFileHref(file.path);
+            if (!href?.startsWith('file:///')) continue;
+            if (!ResearchMaterialReader.localURL({href})) { tracked.push({id:file.id,href}); continue; }
+            const selection=picks?.get(file.id);
+            previews.push({id:file.id,path:file.path,ticket:selection?.path===file.path?selection.ticket:undefined});
+          }
+        }
+        // Never keep a writer reservation while the user considers a native prompt.
+        let approval, deferred=false;
+        if (previews.length) {
+          picks?.clear();
+          approval=await this.materialAction('prepare',{project:next.project_id,node:next.node_id,
+            revision:next.revision,files:previews});
+        }
+        const persist = async (reservedAt = null) => {
+          const name = `${record.node_id}.json`;
+          const previous = await readJSON(folder, name);
+          if (!same(previous, expected)) throw new Error(tr('节点修改已在其他窗口更新，请先重新读取已保存版本'));
+          // Selecting a different file at the identical spelling changes only
+          // the local binding. Do not manufacture a content edit or undo entry.
+          if (!rebindOnly) {
+            next.updated_at = new Date().toISOString();
+            if (previous?.edit_history) next.edit_history = [...previous.edit_history];
+            const event = eventFor?.(next);
+            if (event) next.edit_history = [...(next.edit_history || []), {...event, id: crypto.randomUUID(), date: next.updated_at}];
+            await writeJSON(folder, name, next, reservedAt);
+          }
+          if (approval) {
+            try {
+              const result=await approval.root.material('commit',{token:approval.result.token},AbortSignal.timeout(12000));
+              deferred=!result?.ok;
+            } catch (_) { deferred=true; }
+            if (!deferred) this.onMaterialBinding?.(previews.map(file=>'manual:'+file.id));
+          }
+        };
+        if (root) await withOverviewWrite(root, persist);
+        else await persist();
+        if (rebindOnly && (!approval || deferred)) throw Error(ResearchMaterialReader.message('identity'));
+        if (deferred) this.notify(tr('材料已保存，未完成预览授权。请点材料名重试，在本机核对。'));
+        if (tracked.length) {
+          try {
+            for (const file of tracked) await this.materialRequest('manual:' + file.id, file.href, !this.materialServiceOnline?.());
+          } catch (_) { this.notify(tr('材料已保存，文件标识将在下次构建或打开材料时登记。')); }
+        }
+        // Closing the file commits this revision; a later read cannot undo that success.
+        let refreshFailed = false;
+        try {
+          this.queueHTMLSync(root, directory);
+          if (!root && overviewPage.protocol === 'file:') this.notify(tr`节点已保存。连接当前 HTML 所在的${tr.brand()}目录后会同步。`);
+          await this.refresh();
+        } catch (_) { refreshFailed = true; }
+        if (directory === this.directory) {
+          const current = this.nodeEdits.find(row => row.node_id === next.node_id && row.project_id === next.project_id);
+          // An older in-flight refresh may finish after the write. Retain the known
+          // committed version, while respecting a newer version read from another writer.
+          if (!current || current.revision < next.revision) {
+            this.nodeEdits = [...this.nodeEdits.filter(row => row.node_id !== next.node_id || row.project_id !== next.project_id), next];
+            try { this.onChange(); } catch (_) { refreshFailed = true; }
+          }
+        } else refreshFailed = true;
+        return {record: next, refreshFailed};
+      };
+      return this.recordWrite(`atlas-node-edit-${record.node_id}`,commit);
+    }
+  }
+  globalThis.ResearchInteractionStore = Store;
+})();

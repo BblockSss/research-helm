@@ -1,0 +1,2 @@
+# Preserve snapshot and source fingerprints across Git checkouts.
+* -text

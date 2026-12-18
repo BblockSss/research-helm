@@ -1,0 +1,42 @@
+{
+  "schema_version": 3,
+  "previous": 6,
+  "revision": 7,
+  "parent_sha256": "f1189d61c44609f92a3c6882f8e6a70ac484b135ffca41babc947466a0d980e0",
+  "date": "2026-12-15T14:53:03.186Z",
+  "changes": [
+    {
+      "id": "en-storage-demo",
+      "field": "intro",
+      "value": "Notes, AI tasks and change history usually take up little space. You can still clear records manually in Storage.\n\nSelect Storage at the top to see how much space each category uses. Select Preview Cleanup to see which records will be removed. You cannot undo cleanup in the browser, so back up important records first.\n\nYou can also ask the web assistant to filter records and request cleanup. Records are deleted only after you confirm in the browser.",
+      "before": "Notes, AI tasks and change history usually take up little space. You can still clear records manually in Storage.\n\nSelect Storage at the top to see how much space each category uses. Select Preview Cleanup to see which records will be removed. You cannot undo cleanup in the browser, so back up important records first.\n\nIn addition to manual cleanup, you can ask the web assistant to clear records as needed. The system deletes them only after you confirm in the browser.",
+      "had": true,
+      "input_marks": [
+        {
+          "key": "[\"project\",\"en-storage-demo\",\"intro\"]",
+          "before": null,
+          "value": "579b12eca7996b63dacc7d91af7618a94adcd20842710c823bf63bc1d5ad54b3"
+        }
+      ]
+    },
+    {
+      "id": "en-storage-demo",
+      "field": "summary",
+      "value": "Notes, AI tasks and change history usually take up little space. You can still clear records manually in Storage.\n\nSelect Storage at the top to see how much space each category uses. Select Preview Cleanup to see which records will be removed. You cannot undo cleanup in the browser, so back up important records first.\n\nYou can also ask the web assistant to filter records and request cleanup. Records are deleted only after you confirm in the browser.",
+      "before": "Notes, AI tasks and change history usually occupy very little disk space. You can clear these records manually in Storage.\n\nSelect Storage at the top to see how much space each category uses. Select Preview Cleanup to see which records will be removed. You cannot undo cleanup in the browser, so back up important records first.\n\nYou can also ask the web assistant to filter records and submit a cleanup request. Records are deleted only after you confirm in the browser.",
+      "had": true,
+      "input_marks": [
+        {
+          "key": "[\"project\",\"en-storage-demo\",\"summary\"]",
+          "before": null,
+          "value": "579b12eca7996b63dacc7d91af7618a94adcd20842710c823bf63bc1d5ad54b3"
+        }
+      ]
+    }
+  ],
+  "review_node": "en-storage-demo",
+  "review_title": "Storage",
+  "review_epoch_node": "en-storage-demo",
+  "reorder_review": true,
+  "sha256": "934a7945c39f9a1ab29f57869435abfcf758f402ca982420e2113af4297ab032"
+}

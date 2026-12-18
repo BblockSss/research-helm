@@ -1,0 +1,113 @@
+{
+  "schema_version": 2,
+  "kind": "node-edit",
+  "node_id": "en-map",
+  "project_id": "en-example-workbench-guide",
+  "base": {
+    "title": "Summarize Research",
+    "intro": "Select Research Example below. Read the parent summary first, then expand Question 1 → Direction 1 to compare two approaches that yield the same result.",
+    "summary": "Select Research Example below. Read the parent summary first, then expand Question 1 → Direction 1 to compare two approaches that yield the same result.",
+    "question": "",
+    "progress": "",
+    "findings": [],
+    "personal_findings": [],
+    "next_actions": [],
+    "personal_next_step": "",
+    "boundaries": [],
+    "process_flow": null,
+    "reference_links": [],
+    "related_ids": [
+      "en-example-study"
+    ],
+    "related_files": [
+      {
+        "id": "en-guide",
+        "title": "Template Guide",
+        "description": "Use the map to find conclusions, supporting materials and unfinished investigations."
+      }
+    ],
+    "status_note": "You can still read the parent summary when a branch is collapsed.",
+    "evidence_type": "Example"
+  },
+  "changes": {},
+  "previous": {
+    "schema_version": 2,
+    "base": {
+      "title": "Summarize Research",
+      "intro": "Select Research Example below. Read the parent summary first, then expand Question 1 → Direction 1 to compare two approaches that yield the same result.",
+      "summary": "Select Research Example below. Read the parent summary first, then expand Question 1 → Direction 1 to compare two approaches that yield the same result.",
+      "question": "",
+      "progress": "",
+      "findings": [],
+      "personal_findings": [],
+      "next_actions": [],
+      "personal_next_step": "",
+      "boundaries": [],
+      "process_flow": null,
+      "reference_links": [],
+      "related_ids": [
+        "en-example-study"
+      ],
+      "related_files": [
+        {
+          "id": "en-guide",
+          "title": "Template Guide",
+          "description": "Use the map to find conclusions, supporting materials and unfinished investigations."
+        }
+      ],
+      "status_note": "You can still read the parent summary when a branch is collapsed.",
+      "evidence_type": "Example"
+    },
+    "changes": {
+      "related_ids": []
+    }
+  },
+  "revision": 2,
+  "updated_at": "2026-12-15T09:11:48.061Z",
+  "edit_history": [
+    {
+      "kind": "edit",
+      "project": "en-example-workbench-guide",
+      "nodeId": "en-map",
+      "title": "Summarize Research",
+      "description": "Related Nodes",
+      "data": {
+        "base": [],
+        "changes": [
+          [
+            "related_ids",
+            [],
+            [
+              []
+            ]
+          ]
+        ],
+        "revision": 1
+      },
+      "id": "cc0bc8a1-98d3-5185-ae00-43a2adc4f080",
+      "date": "2026-12-15T09:05:43.591Z"
+    },
+    {
+      "kind": "edit",
+      "project": "en-example-workbench-guide",
+      "nodeId": "en-map",
+      "title": "Summarize Research",
+      "description": "Related Nodes",
+      "data": {
+        "base": [],
+        "changes": [
+          [
+            "related_ids",
+            [
+              []
+            ],
+            []
+          ]
+        ],
+        "revision": 2
+      },
+      "id": "f24f8488-426d-59aa-994b-47782e33769a",
+      "date": "2026-12-15T09:11:48.061Z"
+    }
+  ]
+}

@@ -1,0 +1,116 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1254" height="1254" viewBox="0 0 1254 1254">
+  <title>科研舰桥 · 四色电路树</title>
+  <g fill="#000180">
+    <path d="M528 797 L572 758 L627 730 L682 758 L726 797 V1155 A99 99 0 0 1 528 1155 Z"/>
+    <g fill="none" stroke="#000180" stroke-linejoin="round" stroke-linecap="round">
+      <path d="M627 68 V421 L652 446 V577 L627 606 V678 L689 741 Q702 754 714 745" stroke-width="90"/>
+      <path d="M496 132 L604 240" stroke-width="54"/>
+      <path d="M758 132 L650 240" stroke-width="54"/>
+      <path d="M391 200 L468 277 V312 L609 453 V569 L587 593 V701 L645 759 V1168" stroke-width="86"/>
+      <path d="M863 200 L786 277 V312 L671 427" stroke-width="82"/>
+      <path d="M272 282 V417 L343 488 V579" stroke-width="76"/>
+      <path d="M982 282 V417 L911 488 V579" stroke-width="76"/>
+      <path d="M438 406 L365 479 V580 L480 696 Q490 705 507 705" stroke-width="71"/>
+      <path d="M816 406 L889 479 V580 L774 696 Q764 705 747 705" stroke-width="71"/>
+      <path d="M85 406 L153 474 V519 L249 615 H340 L430 705 H500 L572 777 V1120" stroke-width="88"/>
+      <path d="M1169 406 L1101 474 V519 L1005 615 H914 L824 705 H754 L682 777 V1120" stroke-width="88"/>
+      <path d="M42 614 L79 651 H226 Q238 651 249 640 L274 615" stroke-width="59"/>
+      <path d="M1212 614 L1175 651 H1028 Q1016 651 1005 640 L980 615" stroke-width="59"/>
+    </g>
+    <circle cx="627" cy="68" r="65"/>
+    <circle cx="496" cy="132" r="34"/>
+    <circle cx="758" cy="132" r="34"/>
+    <circle cx="391" cy="200" r="42"/>
+    <circle cx="863" cy="200" r="42"/>
+    <circle cx="272" cy="282" r="56"/>
+    <circle cx="982" cy="282" r="56"/>
+    <circle cx="438" cy="406" r="40"/>
+    <circle cx="816" cy="406" r="40"/>
+    <circle cx="85" cy="406" r="41"/>
+    <circle cx="1169" cy="406" r="41"/>
+    <circle cx="42" cy="614" r="34"/>
+    <circle cx="1212" cy="614" r="34"/>
+    <circle cx="627" cy="1168" r="86"/>
+  </g>
+  <g fill="#0130DA">
+    <path d="M544 797 L572 766 L627 730 L682 766 L710 797 V1155 A83 83 0 0 1 544 1155 Z"/>
+    <g fill="none" stroke="#0130DA" stroke-linejoin="round" stroke-linecap="round">
+      <path d="M627 68 V421 L652 446 V577 L627 606 V678 L689 741 Q702 754 714 745" stroke-width="55"/>
+      <path d="M496 132 L604 240" stroke-width="33"/>
+      <path d="M758 132 L650 240" stroke-width="33"/>
+      <path d="M391 200 L468 277 V312 L609 453 V569 L587 593 V701 L645 759 V1168" stroke-width="55"/>
+      <path d="M863 200 L786 277 V312 L671 427" stroke-width="50"/>
+      <path d="M272 282 V417 L343 488 V579" stroke-width="48"/>
+      <path d="M982 282 V417 L911 488 V579" stroke-width="48"/>
+      <path d="M438 406 L365 479 V580 L480 696 Q490 705 507 705" stroke-width="46"/>
+      <path d="M816 406 L889 479 V580 L774 696 Q764 705 747 705" stroke-width="46"/>
+      <path d="M85 406 L153 474 V519 L249 615 H340 L430 705 H500 L572 777 V1120" stroke-width="57"/>
+      <path d="M1169 406 L1101 474 V519 L1005 615 H914 L824 705 H754 L682 777 V1120" stroke-width="57"/>
+      <path d="M42 614 L79 651 H226 Q238 651 249 640 L274 615" stroke-width="36"/>
+      <path d="M1212 614 L1175 651 H1028 Q1016 651 1005 640 L980 615" stroke-width="36"/>
+    </g>
+    <circle cx="627" cy="68" r="49"/>
+    <circle cx="496" cy="132" r="23"/>
+    <circle cx="758" cy="132" r="23"/>
+    <circle cx="391" cy="200" r="29"/>
+    <circle cx="863" cy="200" r="29"/>
+    <circle cx="272" cy="282" r="42"/>
+    <circle cx="982" cy="282" r="42"/>
+    <circle cx="438" cy="406" r="28"/>
+    <circle cx="816" cy="406" r="28"/>
+    <circle cx="85" cy="406" r="28"/>
+    <circle cx="1169" cy="406" r="28"/>
+    <circle cx="42" cy="614" r="23"/>
+    <circle cx="1212" cy="614" r="23"/>
+    <circle cx="627" cy="1168" r="69"/>
+  </g>
+  <g fill="#01F6FC">
+    <path fill="#000180" d="M587 739.891 L598.5 751.391 V762.391 L587 750.891 Z"/>
+    <path d="M598.5 751.391 L619.5 772.391 V1168 H598.5 Z"/>
+    <g fill="none" stroke="#01F6FC" stroke-linejoin="round" stroke-linecap="round">
+      <path d="M627 68 V421 L652 446 V577 L627 606 V678 L682 733" stroke-width="20"/>
+      <path d="M496 132 L604 240" stroke-width="14"/>
+      <path d="M758 132 L650 240" stroke-width="14"/>
+      <path d="M391 200 L468 277 V312 L609 453 V569 L587 593 V701 L645 759 V1168" stroke-width="21"/>
+      <path d="M863 200 L786 277 V312 L671 427" stroke-width="19"/>
+      <path d="M272 282 V417 L343 488 V579" stroke-width="17"/>
+      <path d="M982 282 V417 L911 488 V579" stroke-width="17"/>
+      <path d="M438 406 L365 479 V580 L461 677" stroke-width="17"/>
+      <path d="M816 406 L889 479 V580 L793 677" stroke-width="17"/>
+      <path d="M85 406 L153 474 V519 L249 615 H340 L430 705 H500 L572 777 V1120" stroke-width="21"/>
+      <path d="M1169 406 L1101 474 V519 L1005 615 H914 L824 705 H754 L682 777 V1120" stroke-width="21"/>
+      <path d="M42 614 L79 651 H230 Q236 651 242 645 L247 640" stroke-width="14"/>
+      <path d="M1212 614 L1175 651 H1024 Q1018 651 1012 645 L1007 640" stroke-width="14"/>
+    </g>
+    <circle cx="627" cy="68" r="32"/>
+    <circle cx="496" cy="132" r="16"/>
+    <circle cx="758" cy="132" r="16"/>
+    <circle cx="391" cy="200" r="21"/>
+    <circle cx="863" cy="200" r="21"/>
+    <circle cx="272" cy="282" r="28"/>
+    <circle cx="982" cy="282" r="28"/>
+    <circle cx="438" cy="406" r="20"/>
+    <circle cx="816" cy="406" r="20"/>
+    <circle cx="85" cy="406" r="20"/>
+    <circle cx="1169" cy="406" r="20"/>
+    <circle cx="42" cy="614" r="16"/>
+    <circle cx="1212" cy="614" r="16"/>
+    <circle cx="627" cy="1168" r="48"/>
+  </g>
+  <g fill="#FFFFFF">
+    <circle cx="627" cy="68" r="17"/>
+    <circle cx="496" cy="132" r="8"/>
+    <circle cx="758" cy="132" r="8"/>
+    <circle cx="391" cy="200" r="11"/>
+    <circle cx="863" cy="200" r="11"/>
+    <circle cx="272" cy="282" r="15"/>
+    <circle cx="982" cy="282" r="15"/>
+    <circle cx="438" cy="406" r="10"/>
+    <circle cx="816" cy="406" r="10"/>
+    <circle cx="85" cy="406" r="10"/>
+    <circle cx="1169" cy="406" r="10"/>
+    <circle cx="42" cy="614" r="8"/>
+    <circle cx="1212" cy="614" r="8"/>
+    <circle cx="627" cy="1168" r="26"/>
+  </g>
+</svg>

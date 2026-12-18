@@ -1,0 +1,104 @@
+{
+  "schema_version": 3,
+  "previous": 14,
+  "revision": 15,
+  "parent_sha256": "a110d4d325fa0d26701d8f010c1f4455a57ec091315252792e8c71e783d3b51d",
+  "date": "2026-12-15T15:16:39.989Z",
+  "changes": [
+    {
+      "id": "zh-example-workbench-guide",
+      "field": "findings",
+      "value": [
+        {
+          "title": "舰桥主要功能演示",
+          "text": "在这里，你可以试着编辑节点、引用材料、按标签查找待办。临时有了想法，还可以在对应节点上把问题交给 AI，接着做手头的事。收到回答后，节点上的红点会提醒你回来查看。",
+          "source_ids": [],
+          "status": null,
+          "section": "points"
+        },
+        {
+          "title": "研究示例",
+          "text": "看看怎样把一个研究问题拆成几个方向，再把各条思路得到的结论逐级汇总。沿着「问题一 → 方向一 → 思路一」展开，可以追溯具体的推导。回到「问题一」，还能看到两个方向的结论有何不同，又怎样引出「问题二」。",
+          "source_ids": [],
+          "status": null,
+          "section": "points"
+        }
+      ],
+      "before": [
+        {
+          "title": "舰桥主要功能演示",
+          "text": "在节点里编辑正文、引用材料、记录笔记和提交 AI 任务。用工作标记和变更对照找回上次的进度。",
+          "source_ids": [
+            "zh-guide"
+          ],
+          "status": null,
+          "section": "points"
+        },
+        {
+          "title": "研究示例",
+          "text": "问题一比较两种条件下的结果，问题二沿着差异继续探索。收起分支看结论，展开分支看方法和原始材料。",
+          "source_ids": [
+            "zh-state"
+          ],
+          "status": null,
+          "section": "points"
+        }
+      ],
+      "had": true,
+      "input_marks": [
+        {
+          "key": "[\"project\",\"zh-example-workbench-guide\",\"findings\"]",
+          "before": null,
+          "value": "21111675388fa3cee3ce0c05687692c95ef14dab26509b0d9bd53266f703c072"
+        }
+      ]
+    },
+    {
+      "id": "zh-example-workbench-guide",
+      "field": "intro",
+      "value": "科研舰桥用思维导图（简称脑图）汇总各个项目的研究要点。你可以从脑图上看清各个方向的进展，点开节点回查依据，也可以把新问题直接交给 AI 探索。\n\n这个模板有两条分支。单击节点查看详情，双击节点展开或收起分支。",
+      "before": "科研舰桥用脑图汇总各个项目的研究要点，让你随时看清进展、回查依据，也能把新问题直接交给 AI 探索。\n\n「舰桥主要功能演示」介绍常用操作，「研究示例」展示如何从问题出发，沿不同思路得到结果，再据此提出新问题。",
+      "had": true,
+      "input_marks": [
+        {
+          "key": "[\"project\",\"zh-example-workbench-guide\",\"intro\"]",
+          "before": null,
+          "value": "607645e4cf00c5bc5c63293bfb3cb72467fb391e81fe028cefa417cd7f0cc293"
+        }
+      ]
+    },
+    {
+      "id": "zh-example-workbench-guide",
+      "field": "status_note",
+      "value": "示例中的问题、方向和思路都用了通用名称，方便你对照自己的研究。",
+      "before": "验证标记仅针对示例材料。",
+      "had": true,
+      "input_marks": [
+        {
+          "key": "[\"project\",\"zh-example-workbench-guide\",\"status_note\"]",
+          "before": null,
+          "value": "dc3f79572e4421cc13b7f422fbc5b36edbd28fb3bbda9024e94ac0be9e6178d2"
+        }
+      ]
+    },
+    {
+      "id": "zh-example-workbench-guide",
+      "field": "summary",
+      "value": "科研舰桥用思维导图（简称脑图）汇总各个项目的研究要点。你可以从脑图上看清各个方向的进展，点开节点回查依据，也可以把新问题直接交给 AI 探索。\n\n这个模板有两条分支。单击节点查看详情，双击节点展开或收起分支。",
+      "before": "科研舰桥用脑图汇总各个项目的研究要点，让你随时看清进展、回查依据，也能把新问题直接交给 AI 探索。\n\n「舰桥主要功能演示」介绍常用操作，「研究示例」展示如何从问题出发，沿不同思路得到结果，再据此提出新问题。",
+      "had": true,
+      "input_marks": [
+        {
+          "key": "[\"project\",\"zh-example-workbench-guide\",\"summary\"]",
+          "before": null,
+          "value": "607645e4cf00c5bc5c63293bfb3cb72467fb391e81fe028cefa417cd7f0cc293"
+        }
+      ]
+    }
+  ],
+  "review_node": "zh-example-workbench-guide",
+  "review_title": "研究项目模板",
+  "review_epoch_node": "zh-example-workbench-guide",
+  "reorder_review": true,
+  "sha256": "2d679202cdb74988db83eeb11bcd34f084e79de6a0afc7a648cca2942426f145"
+}

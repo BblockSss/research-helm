@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "title": "科研舰桥",
+  "projects": [
+    {
+      "directory": "example-project-zh",
+      "overview": "project-memory/OVERVIEW.json",
+      "base_id": "zh-example-workbench-guide"
+    },
+    {
+      "directory": "example-project-en",
+      "overview": "project-memory/OVERVIEW.json",
+      "base_id": "en-example-workbench-guide"
+    }
+  ]
+}

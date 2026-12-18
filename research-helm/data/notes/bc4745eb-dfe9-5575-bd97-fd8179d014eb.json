@@ -1,0 +1,13 @@
+{
+  "schema_version": 1,
+  "id": "bc4745eb-dfe9-5575-bd97-fd8179d014eb",
+  "revision": 1,
+  "kind": "note",
+  "project_id": "en-example-workbench-guide",
+  "node_id": "en-explore-two",
+  "node_title": "Exploration 2",
+  "created_at": "2026-12-15T08:07:03.299Z",
+  "updated_at": "2026-12-15T08:07:03.299Z",
+  "deleted": false,
+  "body": "[Sample note] I predict the result will move closer to 2. List the four values individually, then check using Derivation 2."
+}

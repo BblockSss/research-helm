@@ -1,0 +1,42 @@
+{
+  "schema_version": 3,
+  "previous": 5,
+  "revision": 6,
+  "parent_sha256": "7c8d24515b4fdcf6e5ab9c14fa2d2e9d6dc03bdfa7d605c18abe8e0ed34ea505",
+  "date": "2026-12-15T14:48:03.363Z",
+  "changes": [
+    {
+      "id": "en-filter",
+      "field": "intro",
+      "value": "Tags describe the nature of a node or result and help you filter and find it.\n\nThis node has three tags. WORKING marks research in progress, TODO marks a specific action and OPEN marks an unresolved question.\n\nThese meanings are suggestions. Choose the tags that suit you.",
+      "before": "Use tags to describe a node or a research result and make it easier to find.\n\nWORKING indicates work in progress, TODO marks an action and OPEN indicates an unresolved question. This node has all three tags.\n\nUse these suggested meanings or choose your own.",
+      "had": true,
+      "input_marks": [
+        {
+          "key": "[\"project\",\"en-filter\",\"intro\"]",
+          "before": "e85dd4787ac71f1101de56db762f7b350f1ade4b92ed04588b0097d9a6587474",
+          "value": "b7549dae44a5ed3fb356c55785dc127374a6de298fca5a85298f6f5276761162"
+        }
+      ]
+    },
+    {
+      "id": "en-filter",
+      "field": "summary",
+      "value": "Tags describe the nature of a node or result and help you filter and find it.\n\nThis node has three tags. WORKING marks research in progress, TODO marks a specific action and OPEN marks an unresolved question.\n\nThese meanings are suggestions. Choose the tags that suit you.",
+      "before": "Use tags to describe a node or a research result and make it easier to find.\n\nWORKING indicates work in progress, TODO marks an action and OPEN indicates an unresolved question. This node has all three tags.\n\nUse these suggested meanings or choose your own.",
+      "had": true,
+      "input_marks": [
+        {
+          "key": "[\"project\",\"en-filter\",\"summary\"]",
+          "before": "e85dd4787ac71f1101de56db762f7b350f1ade4b92ed04588b0097d9a6587474",
+          "value": "b7549dae44a5ed3fb356c55785dc127374a6de298fca5a85298f6f5276761162"
+        }
+      ]
+    }
+  ],
+  "review_node": "en-filter",
+  "review_title": "Node Tags",
+  "review_epoch_node": "en-filter",
+  "reorder_review": true,
+  "sha256": "f1189d61c44609f92a3c6882f8e6a70ac484b135ffca41babc947466a0d980e0"
+}

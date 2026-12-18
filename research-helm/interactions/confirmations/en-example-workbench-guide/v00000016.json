@@ -1,0 +1,42 @@
+{
+  "schema_version": 3,
+  "previous": 15,
+  "revision": 16,
+  "parent_sha256": "0940d30cab4285183d0fb67e13382c322441838d7a767015465675ecd52a9e68",
+  "date": "2026-12-15T15:17:53.209Z",
+  "changes": [
+    {
+      "id": "en-review",
+      "field": "intro",
+      "value": "Compare the current content with the last confirmed version to see what changed and spot accidental deletions.\n\nSelect Pending to compare the draft and revised versions of Current Progress. Red marks deletions and green marks additions.\n\nSelect Confirm Change to update the base version of this node. Future changes will be compared with that version.\n\nThe Pending badge also appears on all ancestors of a node with pending changes. The number includes changes to the node and all its descendants. Select the badge to inspect the whole branch.",
+      "before": "Compare the current content with the last confirmed version to see what changed and spot accidental deletions.\n\nSelect Pending to compare the draft and revised versions of Current Progress. Red marks deletions and green marks additions.\n\nSelect Confirm Change to update the base version of this node. Future changes will be compared with that version.",
+      "had": true,
+      "input_marks": [
+        {
+          "key": "[\"project\",\"en-review\",\"intro\"]",
+          "before": null,
+          "value": "3f1c7d4c324cc4e4e9c3b4664562d0f387c840b504a1ae6359974ea30c06485b"
+        }
+      ]
+    },
+    {
+      "id": "en-review",
+      "field": "summary",
+      "value": "Compare the current content with the last confirmed version to see what changed and spot accidental deletions.\n\nSelect Pending to compare the draft and revised versions of Current Progress. Red marks deletions and green marks additions.\n\nSelect Confirm Change to update the base version of this node. Future changes will be compared with that version.\n\nThe Pending badge also appears on all ancestors of a node with pending changes. The number includes changes to the node and all its descendants. Select the badge to inspect the whole branch.",
+      "before": "Compare the current content with the last confirmed version to see what changed and spot accidental deletions.\n\nSelect Pending to compare the draft and revised versions of Current Progress. Red marks deletions and green marks additions.\n\nSelect Confirm Change to update the base version of this node. Future changes will be compared with that version.",
+      "had": true,
+      "input_marks": [
+        {
+          "key": "[\"project\",\"en-review\",\"summary\"]",
+          "before": null,
+          "value": "3f1c7d4c324cc4e4e9c3b4664562d0f387c840b504a1ae6359974ea30c06485b"
+        }
+      ]
+    }
+  ],
+  "review_node": "en-review",
+  "review_title": "Compare Versions",
+  "review_epoch_node": "en-review",
+  "reorder_review": true,
+  "sha256": "718675c4cfdbf1f587b5c28daef7b9c05823c2526204901ab3d0a4dcf3eddd40"
+}

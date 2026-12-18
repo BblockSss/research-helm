@@ -1,0 +1,58 @@
+{
+  "schema_version": 3,
+  "previous": 16,
+  "revision": 17,
+  "parent_sha256": "8fa25452bce3f7b50ce197cc2d6b5f6a657c6dc346316bf0d1e71f40ec74831d",
+  "date": "2026-12-15T15:21:54.324Z",
+  "changes": [
+    {
+      "id": "zh-example-workbench-guide",
+      "field": "findings",
+      "value": [
+        {
+          "title": "舰桥主要功能演示",
+          "text": "在这里，你可以试着编辑节点、引用材料、按标签查找待办。临时有了想法，还可以在对应节点上把问题交给 AI，接着做手头的事。收到回答后，节点上的红点会提醒你回来查看。",
+          "source_ids": [],
+          "status": null,
+          "section": "points"
+        },
+        {
+          "title": "研究示例",
+          "text": "用思维导图把研究工作组织起来，大致会是什么样子？在这张示例脑图里，收起分支，可以在父节点的详情中看到各个研究方向的主要结论。展开分支，可以看到每项结论背后的思路、推导和数据。",
+          "source_ids": [],
+          "status": null,
+          "section": "points"
+        }
+      ],
+      "before": [
+        {
+          "title": "舰桥主要功能演示",
+          "text": "在这里，你可以试着编辑节点、引用材料、按标签查找待办。临时有了想法，还可以在对应节点上把问题交给 AI，接着做手头的事。收到回答后，节点上的红点会提醒你回来查看。",
+          "source_ids": [],
+          "status": null,
+          "section": "points"
+        },
+        {
+          "title": "研究示例",
+          "text": "看看怎样把一个研究问题拆成几个方向，再把各条思路得到的结论逐级汇总。沿着「问题一 → 方向一 → 思路一」展开，可以追溯具体的推导。回到「问题一」，还能看到两个方向的结论有何不同，又怎样引出「问题二」。",
+          "source_ids": [],
+          "status": null,
+          "section": "points"
+        }
+      ],
+      "had": true,
+      "input_marks": [
+        {
+          "key": "[\"project\",\"zh-example-workbench-guide\",\"findings\"]",
+          "before": "21111675388fa3cee3ce0c05687692c95ef14dab26509b0d9bd53266f703c072",
+          "value": "57cbb3b3eee75de687424ca3993155da456b7857a9e796a18610512965fb1881"
+        }
+      ]
+    }
+  ],
+  "review_node": "zh-example-workbench-guide",
+  "review_title": "研究项目模板",
+  "review_epoch_node": "zh-example-workbench-guide",
+  "reorder_review": true,
+  "sha256": "f347f429893f769bdad0df25c0de3b493d893a958accfd0210a9e03915716092"
+}

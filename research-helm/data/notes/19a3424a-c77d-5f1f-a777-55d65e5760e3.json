@@ -1,0 +1,13 @@
+{
+  "schema_version": 1,
+  "id": "19a3424a-c77d-5f1f-a777-55d65e5760e3",
+  "revision": 1,
+  "kind": "note",
+  "project_id": "zh-example-workbench-guide",
+  "node_id": "zh-explore-one",
+  "node_title": "探索一",
+  "created_at": "2026-12-15T08:07:03.299Z",
+  "updated_at": "2026-12-15T08:07:03.299Z",
+  "deleted": false,
+  "body": "【示例笔记】先确认数据一、数据二的数量一栏，再看两种算法为什么给出不同的数值。"
+}

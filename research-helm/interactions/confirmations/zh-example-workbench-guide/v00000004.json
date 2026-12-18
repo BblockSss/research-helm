@@ -1,0 +1,127 @@
+{
+  "schema_version": 3,
+  "previous": 3,
+  "revision": 4,
+  "parent_sha256": "a6070b3de9ed324cc4e3786cb1a905f1bde6a56eb77e1ff828c0a8e0d004846d",
+  "date": "2026-12-15T14:43:35.514Z",
+  "changes": [
+    {
+      "id": "zh-filter",
+      "field": "findings",
+      "value": [
+        {
+          "title": "添加标签",
+          "text": "右键点击节点，选择「设置工作标记」，点击一个标签即可保存。要同时添加多个标签，点击「更多」，勾选所需标签，再点击「保存标签」。",
+          "source_ids": [],
+          "section": "points",
+          "status": null
+        },
+        {
+          "title": "按标签筛选",
+          "text": "这个节点同时带有三个标签。点击脑图上方的「标签筛选」，分别选择 WORKING、TODO 或 OPEN，都能找到这个节点。",
+          "source_ids": [],
+          "section": "points",
+          "status": null
+        }
+      ],
+      "before": [
+        {
+          "title": "按标签筛选",
+          "text": "在脑图上方打开「标签筛选」，分别选择 WORKING、TODO 或 OPEN，都能找到这个节点。要核对已验证的结果，可按 VERIFIED 筛选，查看「结果一」。",
+          "source_ids": [],
+          "section": "points",
+          "status": null
+        },
+        {
+          "title": "查看 TODO 清单",
+          "text": "带 TODO 的节点会出现在清单中。点击清单条目就能回到对应节点。",
+          "source_ids": [],
+          "section": "points",
+          "status": null
+        },
+        {
+          "title": "同时添加多个标签",
+          "text": "点击工作标签，选择「更多」，勾选需要的标签后点击「保存标签」。卡片上的「+1」表示还有一个标签，节点详情会列出全部标签。",
+          "source_ids": [],
+          "section": "points",
+          "status": null
+        }
+      ],
+      "had": true,
+      "input_marks": [
+        {
+          "key": "[\"project\",\"zh-filter\",\"findings\"]",
+          "before": null,
+          "value": "2a740e078ec402039c8379969d6a8ab4e349e2d5e5799fbbab99d7a6df4617cd"
+        }
+      ]
+    },
+    {
+      "id": "zh-filter",
+      "field": "intro",
+      "value": "给节点加上标签，方便从脑图中找出正在推进的工作（WORKING）、待办事项（TODO）和尚未解决的问题（OPEN）。",
+      "before": "标签可以帮你标明节点内容或研究结果的性质，方便筛选和查找。\n\nWORKING 表示正在推进，TODO 表示有明确的待办，OPEN 表示问题仍开放。这个节点同时带有三个标签。\n\n标签含义仅供参考，可按需标记。",
+      "had": true,
+      "input_marks": [
+        {
+          "key": "[\"project\",\"zh-filter\",\"intro\"]",
+          "before": null,
+          "value": "ea768937f8f297a9824fa89a297acf1ffaea5a3ec5269170494651e6a71854be"
+        }
+      ]
+    },
+    {
+      "id": "zh-filter",
+      "field": "next_actions",
+      "value": [],
+      "before": [
+        {
+          "text": "打开顶部的 TODO 清单，点击「探索二」，查看那条已保存但尚未发送的提问。",
+          "origin": "suggestion",
+          "source_ids": []
+        }
+      ],
+      "had": true,
+      "input_marks": [
+        {
+          "key": "[\"project\",\"zh-filter\",\"next_actions\"]",
+          "before": null,
+          "value": "1b711c794e69600117c71c8c8ec5589c7476f0646867c2fa0c9babc53b61aeed"
+        }
+      ]
+    },
+    {
+      "id": "zh-filter",
+      "field": "status_note",
+      "value": "本节点的三个标签用于演示如何按标签筛选节点。",
+      "before": "三个工作标签用于演示筛选和清单，不表示结论已经验证。",
+      "had": true,
+      "input_marks": [
+        {
+          "key": "[\"project\",\"zh-filter\",\"status_note\"]",
+          "before": null,
+          "value": "a45e95f73fa92a6794a5fac1242104963dc8bbb7b8cd657478f402ef10edac77"
+        }
+      ]
+    },
+    {
+      "id": "zh-filter",
+      "field": "summary",
+      "value": "给节点加上标签，方便从脑图中找出正在推进的工作（WORKING）、待办事项（TODO）和尚未解决的问题（OPEN）。",
+      "before": "标签可以帮你标明节点内容或研究结果的性质，方便筛选和查找。\n\nWORKING 表示正在推进，TODO 表示有明确的待办，OPEN 表示问题仍开放。这个节点同时带有三个标签。\n\n标签含义仅供参考，可按需标记。",
+      "had": true,
+      "input_marks": [
+        {
+          "key": "[\"project\",\"zh-filter\",\"summary\"]",
+          "before": null,
+          "value": "ea768937f8f297a9824fa89a297acf1ffaea5a3ec5269170494651e6a71854be"
+        }
+      ]
+    }
+  ],
+  "review_node": "zh-filter",
+  "review_title": "节点标签",
+  "review_epoch_node": "zh-filter",
+  "reorder_review": true,
+  "sha256": "ad96df94e0b881f0e5ab84fb453684a23515263c40bd460ee75602d2fb8e563f"
+}

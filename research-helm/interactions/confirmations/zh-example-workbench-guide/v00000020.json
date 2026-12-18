@@ -1,0 +1,42 @@
+{
+  "schema_version": 3,
+  "previous": 19,
+  "revision": 20,
+  "parent_sha256": "8deddfbcc0c7d02eb4d3c3d1fa2baa28a7d30d7c16c0170e3f5a10d7f9342893",
+  "date": "2026-12-15T15:24:59.116Z",
+  "changes": [
+    {
+      "id": "zh-result-two",
+      "field": "intro",
+      "value": "图一[[材料:zh-fig-one]]并列展示了结果一和结果二，便于比较研究条件改变前后的差异。",
+      "before": "将新结果与原结果并列展示，说明条件改变后，结论发生了什么变化。",
+      "had": true,
+      "input_marks": [
+        {
+          "key": "[\"project\",\"zh-result-two\",\"intro\"]",
+          "before": null,
+          "value": "f86baf11ad329c5a9f84b07f9e8339c8aa20e202347caa310cf3c5156266d024"
+        }
+      ]
+    },
+    {
+      "id": "zh-result-two",
+      "field": "summary",
+      "value": "图一[[材料:zh-fig-one]]并列展示了结果一和结果二，便于比较研究条件改变前后的差异。",
+      "before": "将新结果与原结果并列展示，说明条件改变后，结论发生了什么变化。",
+      "had": true,
+      "input_marks": [
+        {
+          "key": "[\"project\",\"zh-result-two\",\"summary\"]",
+          "before": null,
+          "value": "f86baf11ad329c5a9f84b07f9e8339c8aa20e202347caa310cf3c5156266d024"
+        }
+      ]
+    }
+  ],
+  "review_node": "zh-result-two",
+  "review_title": "结果二",
+  "review_epoch_node": "zh-result-two",
+  "reorder_review": true,
+  "sha256": "c295e35b6bbe35fd8f1a7a85c34070c0ca7c42b2f0a531d5fd0536d63dbedd25"
+}

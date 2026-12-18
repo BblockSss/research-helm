@@ -1,0 +1,270 @@
+"""Read the saved working copy of one snapshot node immediately before a task uses it."""
+import copy
+import json
+import re
+import time
+from pathlib import Path
+from urllib.parse import urlsplit
+from urllib.request import url2pathname
+
+import base_store
+import project_updates
+import material_files
+import os
+
+
+def optional_bytes(path):
+    try:
+        return path.read_bytes()
+    except FileNotFoundError:
+        return None
+
+
+class Inputs:
+    def __init__(self):
+        self.files = {}
+
+    def read(self, path):
+        if path not in self.files:
+            self.files[path] = optional_bytes(path)
+        raw = self.files[path]
+        return json.loads(raw) if raw is not None else None
+
+    def stable(self):
+        return all(optional_bytes(path) == raw for path, raw in self.files.items())
+
+
+def merge_files(current, previous, edited):
+    before = {f['id']: f for f in previous}
+    after = {f['id']: f for f in edited}
+    live = {f['id'] for f in current}
+    files, conflict = [], False
+    for item in current:
+        ident = item['id']
+        if ident not in before:
+            files.append(item)
+        elif ident in after:
+            result = dict(item)
+            for key in ('title', 'description', 'path'):
+                if before[ident].get(key) != after[ident].get(key):
+                    if item.get(key) not in (before[ident].get(key), after[ident].get(key)):
+                        conflict = True
+                    if key in after[ident]:
+                        result[key] = after[ident][key]
+                    else:
+                        result.pop(key, None)
+            files.append(result)
+    files.extend(f for f in edited if 'path' in f and f['id'] not in before and f['id'] not in live)
+    return files, conflict
+
+
+def material_path(root, source):
+    path = source.get('path', '')
+    if source.get('kind') == 'folder':
+        if source.get('manual'):
+            path = path.strip().strip('"')
+            if path.lower().startswith('file:'):
+                parsed = urlsplit(path)
+                if parsed.netloc or parsed.query or parsed.fragment:
+                    raise ValueError('文件夹必须使用本机路径')
+                path = url2pathname(parsed.path)
+        return str(material_files.folder_path(root if source.get('manual') else root.parent, path))
+    if source.get('manual'):
+        path = path.strip().strip('"')
+        parsed = urlsplit(path)
+        if parsed.scheme in ('http', 'https'):
+            return path
+        if parsed.scheme == 'file':
+            return url2pathname(('//' + parsed.netloc if parsed.netloc else '') + parsed.path)
+        # The browser resolves manually entered paths relative to the overview HTML.
+        return str((root / path).resolve())
+    return str((root.parent / path).resolve())
+
+
+def read_once(root, project, requested, clicked, files, for_edit, *, for_preview=False):
+    directory = base_store.folder(root, project)
+    pointer = files.read(directory / 'current.json')
+    base, head = base_store.current(root, project)
+    if pointer != head:
+        raise ValueError('基础版本正在更新')
+    catalog = files.read(directory / 'catalog.json')
+    records = root / 'interactions'
+    reviewed = base.get('reviewed_inputs', {})
+    inbox = files.read(records/'project-updates'/(project+'.json')) or {}
+    published, materials = project_updates.publication(base['nodes'], base_store.active_sources(catalog, base),
+                                                       reviewed, inbox.get('changes', []))
+
+    def node(ident):
+        if not isinstance(ident, str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9-]{0,119}', ident):
+            return None
+        if ident in published:
+            return published[ident]
+        if not re.fullmatch(r'user-[0-9a-f-]{36}', ident, re.I):
+            return None
+        custom = files.read(records/'custom-nodes'/(ident+'.json'))
+        if custom and custom.get('project_id') == project:
+            return {'id':ident, 'parent':custom.get('parent_id'), 'title':custom['title'],
+                    'intro':custom.get('intro',''), 'summary':custom.get('intro',''), 'origin':'user'}
+
+    def edit_for(ident):
+        path = records/'node-edits'/(ident+'.json')
+        direct = files.read(path)
+        if direct and direct.get('project_id') == project:
+            return path, direct
+        aliases = []
+        for ref in published.values():
+            if ref.get('reference_to') == ident and node(ref['id']):
+                candidate = records/'node-edits'/(ref['id']+'.json')
+                value = files.read(candidate)
+                if value and value.get('project_id') == project:
+                    aliases.append((value.get('updated_at',''), ref['id'], candidate, value))
+        return max(aliases)[2:] if aliases else (None, {})
+
+    def active_fields(edit):
+        out = {}
+        for field, value in edit.get('changes', {}).items():
+            key = json.dumps(['edit', edit['node_id'], field], ensure_ascii=False, separators=(',', ':'))
+            if key not in reviewed or json.loads(reviewed[key]) != [edit['base'].get(field), value]:
+                out[field] = value
+        return out
+
+    selected = node(requested)
+    if selected is None:
+        raise ValueError('节点已移除，请刷新当前网页')
+    source_id = selected.get('reference_to', requested)
+    clicked_node = node(clicked)
+    entry_id = clicked if clicked_node and clicked_node.get('reference_to', clicked) == source_id else requested
+    source = node(source_id)
+    if not source:
+        raise ValueError('节点引用的原节点已移除')
+    path, edit = edit_for(source_id)
+    changes = active_fields(edit)
+    effective = copy.deepcopy(source)
+    effective.setdefault('intro', source.get('summary',''))
+    ids = list(source.get('source_ids', []))
+    for item in [*source.get('findings', []), *source.get('next_actions', [])]:
+        ids.extend(item.get('source_ids', []))
+    sources = [materials[key] for key in dict.fromkeys(ids) if key in materials]
+    related = {s['id']:s for s in sources if s.get('role') != 'background'}
+    current_files = effective.get('related_files', [
+        {'id':s['id'],'title':s['title'],'description':s.get('description',''),
+         **({'kind':'folder'} if s.get('kind') == 'folder' else {})} for s in related.values()])
+    base_files = current_files
+    conflicts = []
+    for field, value in changes.items():
+        old = edit['base'].get(field)
+        if field == 'related_files':
+            current_files, conflict = merge_files(current_files, old or [], value)
+        else:
+            default = [] if isinstance(value,list) else None if field=='process_flow' else ''
+            current = effective.get(field, default)
+            conflict = current != old and current != value
+            effective[field] = value
+        if conflict:
+            conflicts.append(field)
+    effective['related_files'] = current_files
+    if source_id not in published:
+        effective['summary'] = effective['intro']
+    effective_sources = [({**f,'manual':True} if 'path' in f else {**related[f['id']], **f})
+                         for f in current_files if 'path' in f or f['id'] in related]
+    effective_sources.extend(dict(s) for s in sources if s.get('role')=='background')
+    tracker = material_files.read_index(root) if os.name == 'nt' and not for_preview else None
+    # Preview validates the selected binding itself. A missing sibling must not
+    # prevent reading a different file, or trigger an unrelated file lookup.
+    for s in (() if for_preview else effective_sources):
+        address = material_path(root, s)
+        if tracker and Path(address).is_absolute():
+            address = str(tracker.resolve_known(s, Path(address)))
+        s['local_path'] = address
+
+    state = files.read(records/'workbench-state.json') or {}
+    layout = state.get('layouts', {}).get(project) or base.get('layout') or {}
+    overrides = layout.get('parents', {}) if layout.get('version') == 2 else {}
+    disabled = set()
+    def parent(ident):
+        original = node(ident)
+        raw = None if original.get('base_unfiled') else original.get('parent')
+        if raw is not None:
+            original_parent = node(raw)
+            if not original_parent or (ident not in published and original_parent.get('reference_to')):
+                raw = None
+        entry = overrides.get(ident)
+        if ident==project or ident in disabled or not isinstance(entry,dict):
+            return raw
+        wanted = entry.get('parent')
+        target = node(wanted)
+        if raw not in (entry.get('base_parent'), wanted) or (wanted is not None and
+                (not target or target.get('reference_to') or wanted==ident)):
+            return raw
+        return wanted
+    def lineage(ident):
+        while True:
+            chain = []
+            item = ident
+            while item is not None and item not in chain:
+                chain.append(item)
+                item = parent(item)
+            if item is None:
+                return list(reversed(chain))
+            cycle = set(chain[chain.index(item):]) - disabled
+            if not cycle:
+                raise ValueError('节点层级包含循环')
+            disabled.update(cycle)
+    chain = lineage(entry_id)
+    canonical = lineage(source_id)
+    trash = files.read(records/'trash'/(project+'.json')) or {}
+    hidden = {i for item in trash.get('entries',[]) for i in item.get('node_ids',[])}
+    if hidden.intersection(chain + canonical):
+        raise ValueError('该节点已移入回收站，请恢复节点后再操作')
+    if for_preview:
+        return effective_sources
+    effective['parent'] = parent(source_id)
+    def title(ident):
+        item = node(ident)
+        key = item.get('reference_to',ident)
+        return active_fields(edit_for(key)[1]).get('title', node(key).get('title', key))
+    address = [{'id':i,'title':title(i)} for i in chain]
+    if chain[0] != project:
+        address[0:0] = [{'id':project,'title':title(project)}, {'title':'未归类'}]
+    tag = files.read(records/'work-status'/(source_id+'.json')) or {}
+    primary = tag.get('work_status')
+    tags = list(dict.fromkeys(t for t in [primary if primary is not None else source.get('work_status'), *tag.get('extra_tags',[])] if t))
+    work = next((t for t in ('TODO','WORKING','OPEN') if t in tags), None)
+    if work:
+        effective['work_status'] = work
+        tags = [work, *(tag for tag in tags if tag != work)]
+    else: effective.pop('work_status',None)
+    pending = [r for r in inbox.get('changes',[]) if r['id'] in (source_id,entry_id)
+               and reviewed.get(r['key'],r['initial']) != r['token']]
+    result = {'project_id':project, 'node_id':source_id, 'entry_id':entry_id, 'node_address':address,
+              'project_directory':str((root.parent / catalog['project']['directory']).resolve()),
+              'base_revision':head['revision'], 'base_sha256':head['sha256'], 'personal_revision':edit.get('revision'),
+              'node':source, 'effective_node':effective, 'sources':effective_sources, 'work_tags':tags,
+              'personal_change_fields':list(changes), 'personal_changes':changes, 'conflicts':conflicts,
+              'pending_research':[{k:r[k] for k in ('origin','id','field','value','present')} for r in pending]}
+    if any(n['id'] == source_id for n in base['nodes']):
+        result['base_snapshot_path'] = str(base_store.snapshot_path(root, project, head['revision']))
+    elif source_id in published:
+        result['publication_update_path'] = str(project_updates.ledger_path(root, project))
+    else:
+        result['custom_node_path'] = str(records/'custom-nodes'/(source_id+'.json'))
+    if path:
+        result.update(personal_edits_path=str(path), edit_base=edit.get('base',{}))
+    if for_edit:
+        result['base_related_files'] = base_files
+    return result
+
+
+def read_node(root, project, ident, clicked=None, *, for_edit=False, for_preview=False):
+    for attempt in range(4):
+        files = Inputs()
+        try:
+            result = read_once(root, project, ident, clicked, files, for_edit, for_preview=for_preview)
+        except (ValueError, FileNotFoundError):
+            if attempt == 3 or files.stable():
+                raise
+        else:
+            if files.stable():
+                return result
+        time.sleep(0.03)
+    raise ValueError('节点正在被其他窗口修改，请稍后重试')

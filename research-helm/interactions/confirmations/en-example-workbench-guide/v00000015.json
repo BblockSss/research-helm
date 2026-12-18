@@ -1,0 +1,104 @@
+{
+  "schema_version": 3,
+  "previous": 14,
+  "revision": 15,
+  "parent_sha256": "bf7e3e18c7e0fd84c8c9ec8477e3df37b04c9074cc5442601dfc7faf56b85e9d",
+  "date": "2026-12-15T15:16:39.989Z",
+  "changes": [
+    {
+      "id": "en-example-workbench-guide",
+      "field": "findings",
+      "value": [
+        {
+          "title": "Feature Tour",
+          "text": "Try editing a node, citing materials and finding nodes marked TODO. If an idea occurs to you, ask AI about it on the relevant node and get back to your work. A red dot on the node lets you know when the answer arrives.",
+          "source_ids": [],
+          "status": null,
+          "section": "points"
+        },
+        {
+          "title": "Research Example",
+          "text": "See how a research question branches into several directions and how the findings from each approach are summarized at successive levels. Expand Question 1 → Direction 1 → Approach 1 to trace the derivation. Return to Question 1 to compare the conclusions and see how they led to Question 2.",
+          "source_ids": [],
+          "status": null,
+          "section": "points"
+        }
+      ],
+      "before": [
+        {
+          "title": "Feature Tour",
+          "text": "Edit text, cite materials, take notes and submit AI tasks on a node. Use status tags and comparisons to pick up where you left off.",
+          "source_ids": [
+            "en-guide"
+          ],
+          "status": null,
+          "section": "points"
+        },
+        {
+          "title": "Research Example",
+          "text": "Question 1 compares results under two conditions. Question 2 explores the difference. Collapse a branch to see the conclusion or expand it to trace the methods and original materials.",
+          "source_ids": [
+            "en-state"
+          ],
+          "status": null,
+          "section": "points"
+        }
+      ],
+      "had": true,
+      "input_marks": [
+        {
+          "key": "[\"project\",\"en-example-workbench-guide\",\"findings\"]",
+          "before": null,
+          "value": "40a24eee1b28495314dcbb37fe2d2a22e153377ff87075281a1e681303a6a1fa"
+        }
+      ]
+    },
+    {
+      "id": "en-example-workbench-guide",
+      "field": "intro",
+      "value": "Research Helm brings the key ideas from each project together in a mind map. See where each line of inquiry stands, open a node to check the evidence, or ask AI to explore a new question.\n\nThis template has two branches. Click a node to see its details. Double-click to expand or collapse a branch.",
+      "before": "Research Helm summarizes each project in a mind map. Review progress, check the evidence and ask AI to explore new questions.\n\nThe Feature Tour introduces common actions. The Research Example shows how different approaches to a question yield results that inspire further questions.",
+      "had": true,
+      "input_marks": [
+        {
+          "key": "[\"project\",\"en-example-workbench-guide\",\"intro\"]",
+          "before": null,
+          "value": "7312cb1d71e780ddb1cd6a1cfe05701833d0fea4005b345481f8e89271c33066"
+        }
+      ]
+    },
+    {
+      "id": "en-example-workbench-guide",
+      "field": "status_note",
+      "value": "The examples use generic names for questions, directions and approaches so you can relate them to your own research.",
+      "before": "The verification label applies only to the example materials.",
+      "had": true,
+      "input_marks": [
+        {
+          "key": "[\"project\",\"en-example-workbench-guide\",\"status_note\"]",
+          "before": null,
+          "value": "388b41c721980ec7a2006ef620f58e325920a8cc094fa240cad74227cdba998d"
+        }
+      ]
+    },
+    {
+      "id": "en-example-workbench-guide",
+      "field": "summary",
+      "value": "Research Helm brings the key ideas from each project together in a mind map. See where each line of inquiry stands, open a node to check the evidence, or ask AI to explore a new question.\n\nThis template has two branches. Click a node to see its details. Double-click to expand or collapse a branch.",
+      "before": "Research Helm summarizes each project in a mind map. Review progress, check the evidence and ask AI to explore new questions.\n\nThe Feature Tour introduces common actions. The Research Example shows how different approaches to a question yield results that inspire further questions.",
+      "had": true,
+      "input_marks": [
+        {
+          "key": "[\"project\",\"en-example-workbench-guide\",\"summary\"]",
+          "before": null,
+          "value": "7312cb1d71e780ddb1cd6a1cfe05701833d0fea4005b345481f8e89271c33066"
+        }
+      ]
+    }
+  ],
+  "review_node": "en-example-workbench-guide",
+  "review_title": "Research Project Template",
+  "review_epoch_node": "en-example-workbench-guide",
+  "reorder_review": true,
+  "sha256": "0940d30cab4285183d0fb67e13382c322441838d7a767015465675ecd52a9e68"
+}

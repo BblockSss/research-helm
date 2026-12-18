@@ -1,0 +1,28 @@
+{
+  "schema_version": 3,
+  "previous": 20,
+  "revision": 21,
+  "parent_sha256": "3ea122f3e2b4784c8b073cfb3b8a25b1713d330af6e707c70d905f7cbecceb8f",
+  "date": "2026-12-15T15:24:59.117Z",
+  "changes": [
+    {
+      "id": "en-explore-two",
+      "field": "question",
+      "value": "If we swap the sample sizes of groups A and B in Data 2 while keeping the group means fixed, how will the combined mean change?",
+      "before": "How will the result change if we vary only the condition identified in Exploration 1?",
+      "had": true,
+      "input_marks": [
+        {
+          "key": "[\"project\",\"en-explore-two\",\"question\"]",
+          "before": null,
+          "value": "c33e58fba2d44579793001a375d8675a15cde0977446f2270e307451965a18de"
+        }
+      ]
+    }
+  ],
+  "review_node": "en-explore-two",
+  "review_title": "Exploration 2",
+  "review_epoch_node": "en-explore-two",
+  "reorder_review": true,
+  "sha256": "17066044c413f2b0281d3d801cc03886fbfce42690c583a061f35642ab87f922"
+}

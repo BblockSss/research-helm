@@ -1,0 +1,11 @@
+{
+  "schema_version": 1,
+  "request_id": "4160a182-5633-5a56-93a8-23bb9f90de10",
+  "request_revision": 1,
+  "status": "done",
+  "response": "[Sample answer] In Data 1, each value occurs twice, so the mean is 4. In Data 2, 6 occurs three times and 2 only once, so the mean is 5. The counts explain the difference.",
+  "app_answer": "[Sample answer] In Data 1, each value occurs twice, so the mean is 4. In Data 2, 6 occurs three times and 2 only once, so the mean is 5. The counts explain the difference.",
+  "updated_at": "2026-12-15T08:07:03.299Z",
+  "owner": "demo-4160a182-5633-5a56-93a8-23bb9f90de10",
+  "answer_batch_size": 1
+}

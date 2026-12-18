@@ -1,0 +1,168 @@
+(() => {
+  'use strict';
+  const controlSelector = 'button,a[href],summary,input,textarea,select,[role=button],[role=tab],[role=menuitem],[contenteditable=true]';
+  const contextSelector = '.tree-card,.outline-row,.project-card,.project-tab,.comment-record,.agent-job,.source-item,#detail-panel-materials,#detail-content:not(:has(#detail-sources .source-card)) :is(.detail-title,.detail-summary),[data-editor-insert],#map-viewport,#outline-viewport';
+  const identifier = /^[a-zA-Z0-9-]{1,100}$/;
+  const browserControl = '[data-browser-input],input[type=file]';
+  const refreshKey = 'research-atlas-assistant-refresh-v1';
+
+  function pageControls(page) {
+    const ids = new WeakMap();
+    let index = 0;
+    function describe(element) {
+      if (!ids.has(element)) ids.set(element, 'control-' + ++index);
+      const context = element.closest('[data-record-id],[data-node-id],[data-project-id],[data-source-id]');
+      const labelledBy = element.getAttribute('aria-labelledby')?.split(/\s+/).map(id => document.getElementById(id)?.textContent).filter(Boolean).join(' ');
+      const label = element.getAttribute('aria-label') || labelledBy ||
+        element.labels?.[0]?.textContent || element.getAttribute('title') ||
+        element.getAttribute('placeholder') || element.textContent || element.id;
+      const input = element.matches('input,textarea,select,[contenteditable=true]');
+      return {
+        id: ids.get(element), element_id: element.id || undefined,
+        label: label.trim().replace(/\s+/g, ' ').slice(0, 170),
+        context: context ? {...context.dataset} : undefined,
+        kind: input ? element.type || 'text' : element.getAttribute('role') || element.localName,
+        disabled: element.matches(':disabled,[aria-disabled=true]'),
+        selected: element.getAttribute('aria-pressed') ?? element.getAttribute('aria-selected') ?? undefined,
+        expanded: element.getAttribute('aria-expanded') ?? (element.matches('summary') ? element.parentElement.open : undefined),
+        browser_input: element.matches(browserControl) || undefined,
+        options: element.matches('select') ? [...element.options].map(option => ({
+          value: option.value, label: option.label, disabled: option.disabled || option.parentElement.disabled === true
+        })) : undefined
+      };
+    }
+    function available(selector) {
+      const modal = document.activeElement?.closest('dialog:modal') || [...document.querySelectorAll('dialog:modal')].at(-1);
+      return [...document.querySelectorAll(selector)].filter(element => (
+        (!modal || modal.contains(element)) && !element.closest('[inert],[hidden],#storage-dialog,#material-readers,.material-name,#content-image-preview') &&
+        element.getClientRects().length && getComputedStyle(element).visibility === 'visible'
+      ));
+    }
+    function use(args, selector, action) {
+      const element = available(selector).find(candidate => ids.get(candidate) === args.id);
+      if (!element) throw new Error(tr('该控件已离开当前画面。请重新获取 controls。'));
+      const control = describe(element);
+      if (control.disabled) throw new Error(tr('该控件当前不可用。'));
+      if (control.browser_input) {
+        element.dataset.assistantControl = page + '-' + control.id;
+        return {status: 'needs_browser_input', control, page, url: location.href,
+          selector: '[data-assistant-control="' + element.dataset.assistantControl + '"]',
+          instruction: element.dataset.browserInput || tr('请在同一标签页实际点击此控件，并按浏览器提示操作。')};
+      }
+      return {control, ...action(element)};
+    }
+    function describeMatching(selector, query) {
+      const needle = typeof query === 'string' ? query.trim().toLocaleLowerCase() : '';
+      return available(selector).map(describe).filter(control => !needle ||
+        [control.label, control.element_id, ...Object.values(control.context || {})]
+          .some(value => typeof value === 'string' && value.toLocaleLowerCase().includes(needle)));
+    }
+    return {
+      controls: ({query}) => ({controls: describeMatching(controlSelector, query),
+        context_targets: describeMatching(contextSelector, query)}),
+      click: (args, prepareRefresh) => use(args, controlSelector, element => {
+        if (element.hasAttribute('data-assistant-refresh')) return prepareRefresh(element);
+        element.focus({preventScroll: true});
+        element.click();
+        return {status: 'triggered'};
+      }),
+      context: args => use(args, contextSelector, element => {
+        const rect = element.getBoundingClientRect();
+        const opened = !element.dispatchEvent(new MouseEvent('contextmenu', {bubbles: true, cancelable: true, button: 2,
+          clientX: Math.max(8, Math.min(rect.left + 18, innerWidth - 8)),
+          clientY: Math.max(8, Math.min(rect.top + 18, innerHeight - 8))}));
+        if (!opened) throw new Error(tr('该位置当前没有网页右键菜单。'));
+        return {status: 'opened'};
+      }),
+      fill: args => use(args, 'input,textarea,select,[contenteditable=true]', element => {
+        if (element.readOnly) throw new Error(tr('该字段仅供阅读。'));
+        if (element.matches('input[type=checkbox],input[type=radio]')) {
+          if (typeof args.value !== 'boolean') throw new Error(tr('勾选字段需要 true 或 false。'));
+          if (element.type === 'radio' && !args.value && element.checked) throw new Error(tr('请选择同组的另一个选项。'));
+          if (element.checked !== args.value) element.click();
+          return {status: 'filled', value: element.checked};
+        }
+        if (typeof args.value !== 'string' || element.type === 'password') throw new Error(tr('该字段需要普通文本。'));
+        if (element.matches('select') && ![...element.options].some(option => option.value === args.value &&
+          !option.disabled && option.parentElement.disabled !== true)) throw new Error(tr('该下拉选项当前不可用。'));
+        element.focus({preventScroll: true});
+        if (element.isContentEditable) element.textContent = args.value;
+        else element.value = args.value;
+        element.dispatchEvent(new Event('input', {bubbles: true}));
+        element.dispatchEvent(new Event('change', {bubbles: true}));
+        return {status: 'filled', value: element.isContentEditable ? element.textContent : element.value};
+      })
+    };
+  }
+
+  function start(store, handlers, view) {
+    const page = crypto.randomUUID();
+    const actions = {...handlers, ...pageControls(page)};
+    actions.actions = () => Object.keys(actions).sort();
+    const filename = page + '.json';
+    let refreshedFrom = null;
+    try {
+      const ticket = JSON.parse(sessionStorage.getItem(refreshKey));
+      sessionStorage.removeItem(refreshKey);
+      if (ticket && ticket.url === location.href && ticket.expires > Date.now() &&
+          performance.getEntriesByType('navigation')[0]?.type === 'reload') {
+        refreshedFrom = {page: ticket.page, id: ticket.id};
+      }
+    } catch (_) { /* Ordinary actions remain available when storage is unavailable. */ }
+    let lastBeat = 0, lastFocus = Date.now(), lastRequest = null, directory = null, pending = false;
+    async function heartbeat(closed = false) {
+      const now = Date.now();
+      await store.agentWrite('assistant-pages', filename, {
+        schema_version: 1, page, heartbeat: now, last_focus: lastFocus, closed, visible: !document.hidden,
+        focused: document.hasFocus(), url: location.href, ...view(),
+        ...(refreshedFrom ? {refreshed_from: refreshedFrom} : {})
+      });
+      lastBeat = now;
+    }
+    async function poll() {
+      if (!store.ready || pending) return;
+      pending = true;
+      try {
+        await store.loading;
+        if (!store.ready) return;
+        if (store.directory !== directory) { directory = store.directory; lastBeat = 0; }
+        if (Date.now() - lastBeat >= 5000) await heartbeat();
+        const request = await store.agentRead('assistant-requests', filename);
+        if (!request || request.schema_version !== 1 || request.page !== page ||
+            !identifier.test(request.id) || request.id === lastRequest || !Number.isFinite(request.expires) ||
+            request.expires <= Date.now() || store.directory !== directory) return;
+        lastRequest = request.id;
+        let response, refreshControl;
+        try {
+          if (typeof request.action !== 'string' || !Object.hasOwn(actions, request.action)) throw new Error(tr('未知网页动作。请先获取 actions。'));
+          const args = request.args;
+          if (!args || typeof args !== 'object' || Array.isArray(args)) throw new Error(tr('动作参数须为 JSON 对象。'));
+          const prepareRefresh = element => {
+            sessionStorage.setItem(refreshKey, JSON.stringify({page, id: request.id, url: location.href, expires: request.expires}));
+            refreshControl = element;
+            return {status: 'refresh_requested', page, request_id: request.id};
+          };
+          response = {ok: true, result: await actions[request.action](args, prepareRefresh)};
+        } catch (error) {
+          response = {ok: false, error: error.message || String(error)};
+        }
+        if (store.directory === directory) {
+          await store.agentWrite('assistant-responses', filename, {schema_version: 1, page, id: request.id, ...response});
+          if (refreshControl?.isConnected && !refreshControl.closest('[hidden],[inert]') &&
+              !document.querySelector('dialog:modal') && store.directory === directory && request.expires > Date.now()) {
+            refreshControl.click();
+          }
+        }
+      } catch (_) {
+        // A tab whose directory permission changed stops responding until it is reconnected.
+      } finally { pending = false; }
+    }
+    setInterval(poll, 900);
+    window.addEventListener('focus', () => { lastFocus = Date.now(); lastBeat = 0; poll(); });
+    window.addEventListener('pageshow', () => { lastBeat = 0; poll(); });
+    window.addEventListener('pagehide', () => { if (store.ready) heartbeat(true).catch(() => {}); });
+    document.addEventListener('visibilitychange', () => { lastBeat = 0; poll(); });
+    poll();
+  }
+  globalThis.ResearchAssistant = {start};
+})();

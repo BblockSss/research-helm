@@ -1,0 +1,87 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="768" height="512" viewBox="0 0 1536 1024" role="img" aria-labelledby="title desc" xml:lang="zh-CN">
+  <title id="title">科研舰桥与研究项目</title>
+  <desc id="desc">各研究项目分别保存项目规则、研究状态与历史记录、研究材料。蓝色实线箭头向上，表示项目摘要汇总到科研舰桥。绿色虚线箭头向下，表示舰桥引用各项目的材料。</desc>
+  <style>
+    text { font-family: "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", "Source Han Sans SC", sans-serif; fill: #0b204b; }
+    .code { font-family: Consolas, "Liberation Mono", "DejaVu Sans Mono", monospace; font-size: 39px; font-weight: 700; }
+    .project-title { font-weight: 700; font-size: 52px; }
+    .project-row { font-size: 32px; }
+    .project-material { font-size: 38px; font-weight: 700; }
+    .helm text { fill: #064224; }
+    .helm .code { font-size: 46px; }
+    .helm .name { font-size: 68px; font-weight: 700; }
+    .helm .entry { font-size: 46px; font-weight: 400; }
+    .helm .directory { font-size: 70px; }
+    .flow { font-size: 53px; font-weight: 700; }
+  </style>
+  <defs>
+    <path id="folder" d="M3 17V9Q3 3 9 3H29L39 15H64Q70 15 70 21V50Q70 56 64 56H9Q3 56 3 50V21Q3 15 9 15H39" stroke-width="6" stroke-linejoin="round" fill="none"/>
+    <g id="project-card">
+      <rect width="454" height="374" rx="20" fill="#e5f3ff" stroke="#2584ed" stroke-width="5"/>
+      <use xlink:href="#folder" transform="translate(34 27) scale(.9 .94)" stroke="#095fd7"/>
+      <text class="code" x="34" y="133">AGENTS.md</text>
+      <text class="project-row" x="34" y="174">项目规则</text>
+      <path d="M24 192H430M24 293H430" stroke="#68a8eb" stroke-width="2"/>
+      <text class="code" x="34" y="231">project-memory/</text>
+      <text class="project-row" x="34" y="272">研究状态与历史记录</text>
+      <text class="project-material" x="34" y="346">研究材料</text>
+    </g>
+    <g id="directions">
+      <path d="M0 571V430" stroke="#076cf0" stroke-width="8"/>
+      <path d="M0 412L-16 438H16Z" fill="#076cf0"/>
+      <path d="M64 417V554" stroke="#02b248" stroke-width="8" stroke-linecap="round" stroke-dasharray="12 14"/>
+      <path d="M64 573L48 548H80Z" fill="#02b248"/>
+    </g>
+  </defs>
+  <rect width="1536" height="1024" fill="#fff"/>
+  <g class="helm">
+    <rect x="28" y="35" width="1480" height="365" rx="21" stroke="#05b452" stroke-width="5" fill="#e1fbf1"/>
+    <use xlink:href="#folder" transform="translate(72 66)" stroke="#00ae50"/>
+    <text class="code directory" x="178" y="112">research-helm</text>
+    <path d="M72 143H1468M1024 149V379M1073 260H1476" stroke="#38c17b" stroke-width="2"/>
+    <text class="name" x="275" y="257" text-anchor="middle">科研舰桥</text>
+    <text class="code entry" x="275" y="322" text-anchor="middle">helm.html</text>
+    <g id="map">
+      <path d="M639 264H666M696 213H677Q666 213 666 224V305Q666 316 677 316H696M794 213H823M794 316H823M854 186H834Q823 186 823 197V223Q823 234 834 234H854M854 291H834Q823 291 823 302V327Q823 338 834 338H854" stroke="#05b450" stroke-width="6" fill="none"/>
+      <rect x="542" y="240" width="99" height="49" rx="12" fill="#008b3e"/>
+      <g fill="#2ace91">
+        <rect x="696" y="192" width="99" height="43" rx="12"/>
+        <rect x="696" y="294" width="99" height="43" rx="12"/>
+      </g>
+      <g fill="#76e2ae">
+        <rect x="853" y="168" width="128" height="36" rx="12"/>
+        <rect x="853" y="216" width="128" height="36" rx="12"/>
+        <rect x="853" y="273" width="128" height="36" rx="12" fill="#00b581"/>
+        <rect x="853" y="320" width="128" height="36" rx="12"/>
+      </g>
+    </g>
+    <text class="code" x="1074" y="200">data/</text>
+    <text class="project-row" x="1074" y="239">节点数据、笔记</text>
+    <text class="code" x="1074" y="311">interactions/</text>
+    <text class="project-row" x="1074" y="350">修改内容、AI 任务</text>
+  </g>
+  <g id="flow">
+    <use xlink:href="#directions" x="256"/>
+    <use xlink:href="#directions" x="705"/>
+    <use xlink:href="#directions" x="1202"/>
+    <text class="flow" style="fill:#076cf0" x="105" y="518">汇总</text>
+    <text class="flow" style="fill:#009e42" x="1314" y="518">引用</text>
+  </g>
+  <g id="project-1" transform="translate(26 584)">
+    <use xlink:href="#project-card"/>
+    <text class="project-title" x="120" y="76">研究项目 1</text>
+  </g>
+  <g id="project-2" transform="translate(500 584)">
+    <use xlink:href="#project-card"/>
+    <text class="project-title" x="120" y="76">研究项目 2</text>
+  </g>
+  <g id="project-n" transform="translate(1048 584)">
+    <use xlink:href="#project-card"/>
+    <text class="project-title" x="120" y="76">研究项目 N</text>
+  </g>
+  <g fill="#0b204b">
+    <circle cx="979" cy="783" r="7"/>
+    <circle cx="1001" cy="783" r="7"/>
+    <circle cx="1023" cy="783" r="7"/>
+  </g>
+</svg>

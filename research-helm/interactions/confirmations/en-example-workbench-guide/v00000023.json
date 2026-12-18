@@ -1,0 +1,28 @@
+{
+  "schema_version": 3,
+  "previous": 22,
+  "revision": 23,
+  "parent_sha256": "de87d40e5d7132b9201145892aacbea5f86f0fa9c944fc78fa90cc9aa08d31b3",
+  "date": "2026-12-15T16:05:29.719Z",
+  "changes": [
+    {
+      "id": "en-example-workbench-guide",
+      "field": "intro",
+      "value": "Research Helm runs locally. It helps you organize research by bringing the main ideas in each project together in a mind map. See where each line of inquiry stands, open a node to check the evidence, or ask AI to explore a new question.\n\nIf you are new to Research Helm, start with the README[[source:en-guide]].\n\nThis template has two branches. Click a node to see its details. Double-click to expand or collapse a branch.\n\nAuthor: Ze Sun (Ningbo University)",
+      "before": "Research Helm runs locally. It helps you organize research by bringing the main ideas in each project together in a mind map. See where each line of inquiry stands, open a node to check the evidence, or ask AI to explore a new question.\n\nIf you are new to Research Helm, start with Quick Start in the README[[source:en-guide]].\n\nThis template has two branches. Click a node to see its details. Double-click to expand or collapse a branch.\n\nAuthor: Ze Sun (Ningbo University)",
+      "had": true,
+      "input_marks": [
+        {
+          "key": "[\"project\",\"en-example-workbench-guide\",\"intro\"]",
+          "before": "803d7971c884ef5c56fad42e9369add3f41f10e51338d1b04c642ff7c3a7aa33",
+          "value": "aa12b83c901667556595ca7d8122807c6b36c176d8b16800b2c0c80544032030"
+        }
+      ]
+    }
+  ],
+  "review_node": "en-example-workbench-guide",
+  "review_title": "Research Project Template",
+  "review_epoch_node": "en-example-workbench-guide",
+  "reorder_review": true,
+  "sha256": "032e351a02e452ad7e7d2dc426babbe6a1f90a79d7fe48c1d57483b2eb366f69"
+}

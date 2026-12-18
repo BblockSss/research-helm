@@ -1,0 +1,28 @@
+{
+  "schema_version": 3,
+  "previous": 20,
+  "revision": 21,
+  "parent_sha256": "c295e35b6bbe35fd8f1a7a85c34070c0ca7c42b2f0a531d5fd0536d63dbedd25",
+  "date": "2026-12-15T15:24:59.117Z",
+  "changes": [
+    {
+      "id": "zh-explore-two",
+      "field": "question",
+      "value": "如果把数据二中 A、B 两组的样本数互换，保持各组均值不变，合并均值会怎样变化？",
+      "before": "如果只改变探索一发现的那项条件，结果会怎样变化？",
+      "had": true,
+      "input_marks": [
+        {
+          "key": "[\"project\",\"zh-explore-two\",\"question\"]",
+          "before": null,
+          "value": "5f1dbf085f6c3f646878ca2d635c6cec7c09bced203dfc7b50818aa2e8f3f68a"
+        }
+      ]
+    }
+  ],
+  "review_node": "zh-explore-two",
+  "review_title": "探索二",
+  "review_epoch_node": "zh-explore-two",
+  "reorder_review": true,
+  "sha256": "25ef7a361e112e0945f5cc1aad389685a369769b9e9549d55bf088e45e489902"
+}

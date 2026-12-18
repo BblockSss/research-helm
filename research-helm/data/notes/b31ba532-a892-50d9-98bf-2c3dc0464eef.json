@@ -1,0 +1,13 @@
+{
+  "schema_version": 1,
+  "id": "b31ba532-a892-50d9-98bf-2c3dc0464eef",
+  "revision": 1,
+  "kind": "note",
+  "project_id": "en-example-workbench-guide",
+  "node_id": "en-explore-one",
+  "node_title": "Exploration 1",
+  "created_at": "2026-12-15T08:07:03.299Z",
+  "updated_at": "2026-12-15T08:07:03.299Z",
+  "deleted": false,
+  "body": "[Sample note] Check the Count column in Data 1 and Data 2 first. Then consider why the two calculations give different values."
+}

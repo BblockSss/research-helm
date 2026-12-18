@@ -1,0 +1,13 @@
+{
+  "name": "markdown-it",
+  "version": "15.0.3",
+  "source": "https://registry.npmjs.org/markdown-it/-/markdown-it-15.0.3.tgz",
+  "upstream": "https://github.com/markdown-it/markdown-it/tree/15.0.3",
+  "license": "MIT",
+  "package_integrity": "sha512-+Az7Ojz3iRGu8KYMvJ6xVhvrxP3eE+vEtJX75Ow88XBpcQNV/0lGX5ZynIIBftREo4DC2jsveAMDaeltmm8QvQ==",
+  "files": {
+    "markdown-it-15.0.3.js": "391f2aa638e75e6c7859d0a5c5650ef0956722a45998f17e05b83bc655778e1e",
+    "markdown-it-LICENSE.txt": "792c48c5a849a15fdf9e37e8bcf9e6d1dd13b32b46c642a748a0a46a9919d473",
+    "markdown-it-BUNDLED-LICENSES.txt": "f84b893e7fa5ee0e1f6bb8a0df4458ee7dce988d04835c7f7c5f1deed3ab9955"
+  }
+}

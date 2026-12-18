@@ -1,0 +1,23 @@
+{
+  "schema_version": 1,
+  "id": "12f0d054-cfd4-5c80-83dd-a4742143f7c3",
+  "revision": 1,
+  "kind": "request",
+  "project_id": "en-example-workbench-guide",
+  "node_id": "en-ask",
+  "node_title": "Assign AI Tasks",
+  "created_at": "2026-12-15T08:07:03.299Z",
+  "updated_at": "2026-12-15T08:07:03.299Z",
+  "deleted": false,
+  "body": "[Sample question] How do I get an independent check from AI while keeping our previous discussion?",
+  "request_type": "task",
+  "target_changes": [],
+  "context": {
+    "id": "en-ask",
+    "parent": "en-demo",
+    "title": "Assign AI Tasks",
+    "question": "",
+    "summary": "Describe the task on the relevant node. Research Helm automatically attaches the node details and an index of materials. AI can consult the originals as needed, so you do not have to restate the background or find each file. The answer stays on the node for later review and follow-up.",
+    "source_ids": []
+  }
+}

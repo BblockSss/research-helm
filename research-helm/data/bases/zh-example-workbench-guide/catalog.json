@@ -1,0 +1,134 @@
+{
+  "project": {
+    "root_id": "zh-example-workbench-guide",
+    "code": "DEMO-ZH",
+    "state_path": "example-project-zh/project-memory/STATE.md",
+    "history_path": "example-project-zh/project-memory/DISCUSSION_LOG.md",
+    "directory": "example-project-zh",
+    "overview_path": "example-project-zh/project-memory/OVERVIEW.json",
+    "overview_sha256": "1f6616af8cdee12fb9e85c19ba5b58dcae01fc3535df06d42964b7e5aad1ca83",
+    "snapshot_date": "2026-12-15"
+  },
+  "sources": [
+    {
+      "id": "zh-proof-one",
+      "path": "example-project-zh/文件夹一/推导一.md",
+      "title": "推导一",
+      "description": "条件一、解析推导与结果一。",
+      "role": "related",
+      "document_date": "2026-12-15",
+      "reviewed_at": "2026-12-15",
+      "recorded_sha256": "e300433487854c04ba1f0f07d76a7ee3c36286c44c0c3ce2b47dca3fff42383f"
+    },
+    {
+      "id": "zh-proof-two",
+      "path": "example-project-zh/文件夹二/推导二.md",
+      "title": "推导二",
+      "description": "条件二下的加权结果。",
+      "role": "related",
+      "document_date": "2026-12-15",
+      "reviewed_at": "2026-12-15",
+      "recorded_sha256": "20821d55cfa8d1801384c0ac54ce0646eb7dac254c59ec70449b2d0d937b4d7c"
+    },
+    {
+      "id": "zh-note-one",
+      "path": "example-project-zh/文件夹一/笔记一.md",
+      "title": "笔记一",
+      "description": "思路一的假设与复核记录。",
+      "role": "related",
+      "document_date": "2026-12-15",
+      "reviewed_at": "2026-12-15",
+      "recorded_sha256": "6f5af01cd1111117de4b3d5d9ccee86ed421280ac914094c49c093ebfb196665"
+    },
+    {
+      "id": "zh-note-two",
+      "path": "example-project-zh/文件夹二/笔记二.md",
+      "title": "笔记二",
+      "description": "记录差异与下一步要核对的条件。",
+      "role": "related",
+      "document_date": "2026-12-15",
+      "reviewed_at": "2026-12-15",
+      "recorded_sha256": "beaf1fccd4e340fb97f1a380a0aaea8f7531fe8fa1a913d0964fa4f703804bf9"
+    },
+    {
+      "id": "zh-data-one",
+      "path": "example-project-zh/文件夹一/数据一.csv",
+      "title": "数据一",
+      "description": "示例输入，两个数值各出现两次。",
+      "role": "related",
+      "document_date": "2026-12-15",
+      "reviewed_at": "2026-12-15",
+      "recorded_sha256": "0d8301f66abe88826248e8ddead1ed4700fd09c30855d85f0f7d8d75282db217"
+    },
+    {
+      "id": "zh-data-two",
+      "path": "example-project-zh/文件夹二/数据二.csv",
+      "title": "数据二",
+      "description": "示例输入，两个数值出现次数不同。",
+      "role": "related",
+      "document_date": "2026-12-15",
+      "reviewed_at": "2026-12-15",
+      "recorded_sha256": "a91b9d6c495cbfaaebefdbf6cee0c60abf8489a2ab0e11094dd9b76d07bd2f32"
+    },
+    {
+      "id": "zh-fig-one",
+      "path": "example-project-zh/文件夹一/图一.svg",
+      "title": "图一",
+      "description": "结果一和结果二的示意图。",
+      "role": "related",
+      "document_date": "2026-12-15",
+      "reviewed_at": "2026-12-15",
+      "recorded_sha256": "0fe5eb92ddc55196e1c9d04e35821608ed23a9055fbd2d1ca8b65d5057fc2790"
+    },
+    {
+      "id": "zh-dir-one",
+      "path": "example-project-zh/文件夹一",
+      "title": "文件夹一",
+      "description": "推导一、笔记一、数据一和图一。",
+      "role": "related",
+      "kind": "folder"
+    },
+    {
+      "id": "zh-dir-two",
+      "path": "example-project-zh/文件夹二",
+      "title": "文件夹二",
+      "description": "推导二、笔记二和数据二。",
+      "role": "related",
+      "kind": "folder"
+    },
+    {
+      "id": "zh-state",
+      "path": "example-project-zh/project-memory/STATE.md",
+      "title": "阶段摘要",
+      "description": "当前结果和下一步。",
+      "role": "background",
+      "document_date": "2026-12-15",
+      "reviewed_at": "2026-12-15",
+      "recorded_sha256": "12057c35f88febc580e68e2b6abbe2a924321828fc7c1040136d86380f002fa4"
+    },
+    {
+      "id": "zh-history",
+      "path": "example-project-zh/project-memory/DISCUSSION_LOG.md",
+      "title": "研究记录",
+      "description": "研究过程与取舍。",
+      "role": "background",
+      "document_date": "2026-12-15",
+      "reviewed_at": "2026-12-15",
+      "recorded_sha256": "133145ac97290b237bdd38c5832dc915066c26472ab47a99ba4d623af9d2866b"
+    },
+    {
+      "id": "zh-guide",
+      "path": "README.zh-CN.md",
+      "title": "科研舰桥 README",
+      "description": "第一次使用科研舰桥，建议先读一读 README，了解它能怎样帮助你开展研究。",
+      "role": "related",
+      "document_date": "2026-12-15",
+      "reviewed_at": "2026-12-15",
+      "recorded_sha256": "959a7d74ade5d17d127701a7bd038f8c874ded70acd93187e0b055d0909775be"
+    }
+  ],
+  "first": {
+    "revision": 1,
+    "sha256": "59ce4d6b00e54c9c1a9392fd10403942377d25371db9753b211fa45345b39902"
+  }
+}

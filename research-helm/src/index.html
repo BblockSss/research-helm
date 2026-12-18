@@ -1,0 +1,163 @@
+<!doctype html>
+<html lang="zh-CN" __WORKSPACE_ATTRIBUTES__>
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>__WORKSPACE_TITLE__</title>
+  <script>
+    // Apply the saved appearance before the first paint, including offline opens.
+    (() => {
+      let theme = 'light';
+      try { if (localStorage.getItem('research-atlas-2026-theme') === 'dark') theme = 'dark'; } catch (_) { /* Default to daylight when storage is unavailable. */ }
+      document.documentElement.dataset.theme = theme;
+    })();
+  </script>
+  <style>/*__STYLE__*/</style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand-area"><a class="brand" href="#" id="brand-home" aria-label="回到__WORKSPACE_LABEL__"><span class="brand-mark" aria-hidden="true"><img src="__BRAND_ICON__" alt="" draggable="false"></span>__WORKSPACE_BRAND__</a>
+      <button type="button" class="program-version" id="program-version" aria-haspopup="dialog" aria-controls="program-update-dialog"></button>
+      <button id="project-bar-toggle" type="button" hidden aria-controls="project-navigation project-intro" aria-expanded="true"><span></span><svg aria-hidden="true" class="fold-chevron" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="m3.5 6 4.5 4.5L12.5 6"/></svg></button>
+    </div>
+    <div class="topbar-right"><button class="text-button" id="todo-open" type="button" aria-haspopup="dialog" aria-controls="todo-dialog">TODO list</button><button class="text-button" id="storage-open" type="button" aria-haspopup="dialog" aria-controls="storage-dialog">存储管理</button><div id="personalization">
+      <button class="text-button" id="personalization-open" type="button" aria-expanded="false" aria-controls="personalization-panel"><span>个性化</span><svg aria-hidden="true" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="m3 6 5 5 5-5"/></svg></button>
+      <section id="personalization-panel" aria-labelledby="personalization-open" hidden>
+        <button type="button" id="language-open" aria-expanded="false" aria-controls="language-options">
+          <span>语言 / Language</span><span id="current-language"></span><span aria-hidden="true">›</span>
+        </button>
+        <div id="language-options" role="group" aria-labelledby="language-open" hidden></div>
+        <button class="text-button theme-toggle" id="theme-toggle" type="button" aria-pressed="false" title="开启夜间模式"><span>夜间模式</span><i aria-hidden="true"></i></button>
+        <button type="button" id="node-style-open" aria-haspopup="dialog" aria-controls="node-size-dialog"><span>节点样式</span></button>
+      </section>
+    </div>
+    <div id="topbar-more" hidden>
+      <button id="more-open" type="button" class="text-button" aria-expanded="false" aria-controls="more-panel"><span>更多</span><span aria-hidden="true">⌄</span></button>
+      <section id="more-panel" aria-labelledby="more-open" hidden></section>
+    </div></div>
+  </header>
+  <nav id="project-navigation" class="project-nav" aria-label="切换项目脑图">
+    <button id="projects-home" class="projects-home" type="button" aria-current="page"><span aria-hidden="true">▦</span> 全部项目</button>
+    <div id="project-tabs" class="project-tabs"></div>
+  </nav>
+  <main>
+    <section id="project-intro" class="page-intro" aria-labelledby="page-title">
+      <div><h1 id="page-title">全部项目</h1><p id="page-subtitle">选择一个项目，打开它的独立脑图。</p></div>
+      <div class="intro-meta"><strong id="direction-count"></strong><span id="snapshot-date"></span></div>
+    </section>
+    <section id="project-home" class="project-home" aria-label="项目入口">
+      <div class="home-heading"><span>我的研究项目</span><span>一个项目，一张脑图</span></div>
+      <div id="project-cards" class="project-cards"></div>
+    </section>
+    <section class="workspace" id="project-workspace" hidden aria-label="当前项目脑图与节点详情">
+      <div class="map-area">
+        <div class="map-toolbar">
+          <div class="map-search-tools">
+            <div class="view-mode-switch" role="group" aria-label="项目视图">
+              <button type="button" id="show-map" aria-pressed="true" aria-controls="map-viewport">脑图</button>
+              <button type="button" id="show-outline" aria-pressed="false" aria-controls="outline-viewport">大纲</button>
+            </div>
+            <label class="search-box"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4 4"/></svg><input id="search" type="search" placeholder="搜索当前项目正文" aria-label="搜索当前项目节点" autocomplete="off"><kbd>/</kbd></label>
+            <div class="search-nav" hidden></div>
+            <button type="button" id="tag-filter-toggle" aria-expanded="false" aria-controls="tag-filters"><svg class="filter-icon" aria-hidden="true" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round"><path d="M1.5 3.5h13M4 8h8m-5.5 4.5h3"/></svg><span class="filter-label">标签筛选</span><span hidden class="filter-dot"></span><span hidden class="filter-value"></span><svg aria-hidden="true" class="fold-chevron" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="m3.5 6 4.5 4.5L12.5 6"/></svg></button>
+            <span id="collapsed-match-count" aria-live="polite"></span>
+          </div>
+          <div class="map-actions"><button id="undo-node-layout" class="toolbar-button" title="撤销当前项目上一次节点结构调整" aria-keyshortcuts="Control+Z" hidden>撤销调整</button><button id="reset-node-order" class="toolbar-button" title="恢复到打开本页时的节点层级和同级顺序" hidden>恢复打开时结构</button><button id="overview-button" class="toolbar-button" title="收起到当前视图的起点和一级分支">全部收起</button><button id="expand-all" class="toolbar-button" title="展开当前项目全部节点">全部展开</button></div>
+        </div>
+        <div class="branch-focus-bar" id="branch-focus-bar" hidden><span class="branch-focus-label">聚焦分支</span><nav id="branch-focus-path" aria-label="当前聚焦分支路径"></nav><button id="exit-branch-focus" class="toolbar-button" title="恢复聚焦前的展开、筛选和画布位置">返回原图</button></div>
+        <div id="tag-filters" class="filter-row" hidden><div id="status-filters" class="status-filters" aria-label="按状态筛选"><button type="button" id="legend-toggle" aria-expanded="false" aria-controls="legend-panel" aria-label="标签说明" title="标签说明">ⓘ</button></div><span id="match-count" aria-live="polite"></span></div>
+        <section class="legend-panel" id="legend-panel" hidden tabindex="0" aria-label="状态标签说明"></section>
+        <div class="view-stage">
+          <div class="map-viewport" id="map-viewport" aria-label="可展开研究树，拖动空白处或使用滚动条浏览画布" tabindex="0">
+            <div id="graph-sizer"><div id="graph"><svg id="graph-lines" aria-hidden="true"></svg><div id="graph-nodes"></div></div></div>
+            <div class="empty-state" id="empty-state" hidden><span>没有找到匹配内容</span><p>试试更短的关键词，或清除状态筛选。</p><button id="reset-filter" class="toolbar-button">清除筛选</button></div>
+          </div>
+          <section id="outline-viewport" aria-label="项目大纲" hidden>
+            <ul id="outline-list" class="outline-list"></ul>
+            <div id="outline-empty" class="outline-empty" hidden>
+              <p>没有找到匹配内容</p>
+              <button type="button" class="toolbar-button" id="outline-reset-filter">清除筛选</button>
+            </div>
+          </section>
+        </div>
+        <div class="canvas-bottom"><div class="keyboard-help-area"><button id="keyboard-help" class="text-button" type="button" aria-expanded="false" aria-controls="keyboard-help-panel">快捷键 <span aria-hidden="true">ⓘ</span></button><section id="keyboard-help-panel" class="keyboard-help-panel" role="region" aria-labelledby="keyboard-help-title" tabindex="-1" hidden>
+    <div class="keyboard-help-heading"><h3 id="keyboard-help-title">快捷键</h3></div>
+    <div class="keyboard-help-body">
+      <p class="comment-help">先点击节点或地图空白处，让地图获得焦点。输入文字、使用中文输入法或打开弹窗时，不触发地图操作。</p>
+      <dl class="shortcut-list">
+        <div><dt><kbd>↑ ↓ ← →</kbd></dt><dd>按层级导航并居中，保持缩放。纵向：←父节点、→子节点、↑↓同级；横向：↑父节点、↓子节点、←→同级。进入子节点时自动展开。</dd></div>
+        <div><dt><kbd>Ctrl + ↑ / ↓</kbd></dt><dd>放大／缩小地图，每次调整 10 个百分点，保持当前视野中心。</dd></div>
+        <div><dt><kbd>】 / ]</kbd></dt><dd>展开当前节点。</dd></div>
+        <div><dt><kbd>【 / [</kbd></dt><dd>收起当前节点。</dd></div>
+        <div><dt><kbd>R</kbd></dt><dd>跳到当前节点详情的 AI 任务记录。</dd></div>
+        <div><dt><kbd>Delete</kbd></dt><dd>确认后将节点及子节点移入回收站；项目根节点不可删除。</dd></div>
+        <div><dt><kbd>Alt + ↑ / ↓</kbd></dt><dd>节点获得焦点时，调整同级顺序。</dd></div>
+        <div><dt><kbd>Alt + ← / →</kbd></dt><dd>节点获得焦点时，提升一级／归入前一同级节点；项目标签获得焦点时，调整标签顺序。</dd></div>
+      </dl>
+      <p class="comment-help">其他常用操作</p>
+      <dl class="shortcut-list">
+        <div><dt><kbd>/</kbd></dt><dd>非输入状态下，进入当前项目搜索。</dd></div>
+        <div><dt><kbd>↑ ↓</kbd></dt><dd>搜索框内跳到上一个或下一个匹配项，也可以按 Shift + Enter 或 Enter。</dd></div>
+        <div><dt><kbd>Shift + Enter</kbd></dt><dd>切换地图网页全屏。</dd></div>
+        <div><dt><kbd>Esc</kbd></dt><dd>关闭当前弹窗或取消拖动；全屏时优先关闭浮动详情，再退出全屏。</dd></div>
+        <div><dt><kbd>Ctrl + S</kbd></dt><dd>编辑详情、填写笔记／AI任务或新建节点时保存。</dd></div>
+        <div><dt><kbd>Ctrl + Z</kbd></dt><dd>在脑图或大纲中撤销最近一次节点结构调整。</dd></div>
+        <div><dt><kbd>Ctrl + Shift + Z</kbd></dt><dd>重做刚撤销的节点结构调整。</dd></div>
+      </dl>
+    </div>
+  </section></div><span id="canvas-hint" role="status" hidden></span><div class="zoom-controls"><button id="zoom-out" aria-label="缩小地图">−</button><button id="zoom-label" aria-label="恢复到百分之百显示" title="点击恢复 100%">100%</button><button id="zoom-in" aria-label="放大地图">＋</button><button id="fit-map" aria-label="适应画布，查看全图" title="让当前展开的节点全部进入画面">全图</button><button id="locate-selected" title="以 100% 显示并定位当前节点">定位</button><button id="map-direction" aria-pressed="false" title="切换为同级分支左右排列">横向展开</button><button id="web-fullscreen" aria-pressed="false" aria-keyshortcuts="Shift+Enter" title="地图铺满网页（Shift+Enter）">网页全屏</button></div></div>
+      </div>
+      <aside class="detail-panel" id="detail-panel" aria-label="节点详情"><div id="detail-resize-handle" role="separator" aria-orientation="vertical" aria-label="调整节点详情宽度" aria-controls="detail-panel" tabindex="0" title="拖动调整详情宽度；左右方向键微调"></div><div class="detail-top"><span>节点详情</span></div><div id="detail-content"></div></aside>
+    </section>
+  </main>
+  <dialog id="node-size-dialog" class="comment-dialog" aria-labelledby="node-size-heading">
+    <div class="comment-dialog-header"><h2 id="node-size-heading">节点样式</h2></div>
+    <form id="node-size-form" class="node-size-form">
+      <div class="dialog-body">
+        <p class="comment-help" id="node-size-help">拖动模板的边缘或角点调整大小，满意后点击“应用到所有节点”。</p>
+        <div class="node-style-presets" role="group" aria-label="预设节点样式">
+          <button type="button" class="node-style-preset" data-node-style="1" aria-pressed="false"><strong>样式1</strong><span>256 × 120 · 显示说明</span></button>
+          <button type="button" class="node-style-preset" data-node-style="2" aria-pressed="false"><strong>样式2</strong><span>130 × 80 · 隐藏说明</span></button>
+          <button type="button" class="node-style-preset" data-node-style="3" aria-pressed="false"><strong>样式3</strong><span>200 × 80 · 隐藏说明</span></button>
+          <button type="button" class="node-style-preset" data-node-style="4" aria-pressed="false"><strong>样式4</strong><span>164 × 60 · 仅标题</span></button>
+          <button type="button" id="node-style-custom" class="node-style-preset" aria-pressed="false" disabled><strong>自定义样式</strong><span>尚未添加</span></button>
+        </div>
+        <div id="node-size-stage" class="node-size-stage">
+          <div id="node-size-preview" class="node-size-preview" aria-label="模板节点预览" aria-describedby="node-size-help">
+            <div class="node-size-preview-card custom-node-size has-comment-actions">
+              <div class="node-comment-actions"><span class="node-comment-count comment-count-note" title="示例：1条笔记" aria-label="示例：1条笔记">笔记 1</span><span class="node-comment-count comment-count-request" title="示例：1条AI任务" aria-label="示例：1条AI任务">AI 1</span></div>
+              <div class="node-content">
+                <div class="node-heading"><span class="node-title">模板节点</span></div>
+                <div class="node-summary">这里展示节点的说明文字，调整大小时，可以查看文字与留白的效果。</div>
+                <div class="node-bottom"><span class="node-badges"><span class="badge status-OPEN">OPEN</span></span><span class="node-count">3 个子问题</span></div>
+              </div>
+            </div>
+            <span class="node-size-handle" data-edge="n" title="拖动上边缘调整高度"></span>
+            <span class="node-size-handle" data-edge="s" title="拖动下边缘调整高度"></span>
+            <span class="node-size-handle" data-edge="e" title="拖动右边缘调整宽度"></span>
+            <span class="node-size-handle" data-edge="w" title="拖动左边缘调整宽度"></span>
+            <span class="node-size-handle" data-edge="nw" title="拖动角点调整大小"></span>
+            <span class="node-size-handle" data-edge="ne" title="拖动角点调整大小"></span>
+            <span class="node-size-handle" data-edge="sw" title="拖动角点调整大小"></span>
+            <span class="node-size-handle" data-edge="se" title="拖动角点调整大小"></span>
+          </div>
+        </div>
+        <output id="node-size-readout" class="node-size-readout" for="node-size-width node-size-height"></output>
+        <div class="node-size-sliders">
+          <label for="node-size-width">宽度<span class="node-size-track"><input id="node-size-width" type="range" min="120" max="640" step="1" list="node-size-marks" aria-description="圆点对应宽度200，是笔记和AI图标切换为文字的分界，拖动可自由调整"><span id="node-size-width-dot" class="node-size-width-dot" aria-hidden="true"></span></span></label>
+          <label for="node-size-height">高度<span class="node-size-track"><input id="node-size-height" type="range" min="40" max="480" step="1"></span></label>
+        </div>
+        <datalist id="node-size-marks"><option value="200" label="200"></option></datalist>
+        <label class="node-size-option"><input id="node-size-description" type="checkbox" checked>显示节点说明</label>
+      </div>
+      <div class="dialog-footer"><button type="submit" class="comment-primary">应用到所有节点</button><button type="button" id="node-style-add" class="toolbar-button" aria-describedby="node-size-state">添加到自定义样式</button><p id="node-size-state" class="comment-save-state" role="status"></p></div>
+    </form>
+  </dialog>
+  <div id="toast" class="toast" role="status" hidden></div>
+  <script id="research-data" type="application/json">__DATA__</script>
+  <script id="research-node-edits" type="application/json">__NODE_EDITS__</script>
+  <script id="research-workbench-state" type="application/json">__WORKBENCH_STATE__</script>
+  <script>/*__APP__*/</script>
+</body>
+</html>

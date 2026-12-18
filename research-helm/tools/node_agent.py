@@ -1,0 +1,1326 @@
+"""Local, file-backed Codex runner. Only explicit node-run requests start work.
+
+No HTTP port or browser credentials. Uses the existing authorized record folder.
+python tools/node_agent.py serve | status | stop [RUN_ID]
+"""
+from __future__ import annotations
+
+import argparse
+import ctypes
+from datetime import datetime
+import hashlib
+import json
+import logging
+import os
+import queue
+import re
+import subprocess
+import threading
+import time
+import uuid
+from pathlib import Path
+
+import interaction_tasks as tasks
+import review_revert
+import project_create
+import material_files
+from file_lock import file_lock, overview_write_lock
+from codex_runtime import resolve_codex_command
+from workspace import read_workspace, release_path
+
+ROOT = Path(__file__).resolve().parents[1]
+WORKSPACE_LABEL = read_workspace(ROOT)["label"]
+TERMINAL = {"done", "blocked", "failed", "stopped"}
+ACTIVE = {"queued", "running", "waiting", "stopping"}
+ID = re.compile(r"[a-zA-Z0-9-]{8,80}\Z")
+EDITOR_ROLE = "overview-editor"
+BACKGROUND_REUSE = ("复用仍有效的规则和材料，只补读新增、变化或缺失的相关内容，换节点也一样。"
+                    "不全量扫描，写入前核对目标文件的最新内容和修订。")
+RECEIPT_PRESENTATION = ("最终回复直接回答用户，网页会原样展示。回执用 --response-file 记录执行、验证和未完成事项，"
+                        "每个实际交付文件各附一次 --written-file <完整路径>。")
+
+
+def agent_role(record):
+    role = record.get("agent_role", "project")
+    if role not in ("project", EDITOR_ROLE):
+        raise ValueError("任务角色无效，请从节点菜单重新提交")
+    return role
+
+
+def safe_read(path):
+    try:
+        return tasks.read(path)
+    except (OSError, ValueError):
+        return None
+
+
+def base_publication(root):
+    registry = safe_read(root / "data/projects.json")
+    import base_store
+    if registry and base_store.is_versioned(root, registry):
+        import project_updates
+        return project_updates.visible_workspace(base_store.collect(root, registry))
+    return tasks.read(root / "data/research.json")
+
+def disk_node_context(root, projects, nodes, request, *, require_publication=True):
+    """Resolve the selected node from disk, including its saved working copy."""
+    directory_records = root / "interactions"
+    project = projects[request["project_id"]]
+    if 'base_revision' in project:
+        from node_view import read_node
+        route = request.get('context', {}).get('path')
+        clicked = route[-1].get('id') if isinstance(route, list) and route and isinstance(route[-1],dict) else None
+        return read_node(root, request['project_id'], request['node_id'], clicked,
+                         for_edit=agent_role(request) == EDITOR_ROLE)
+    ident = nodes.get(request["node_id"], {}).get("reference_to", request["node_id"])
+    context = {"project_id": request["project_id"], "node_id": ident,
+               "project_directory": str((root.parent / project.get("directory", "")).resolve())}
+    if ident in nodes:
+        relative = project.get("overview_path")
+        if not isinstance(relative, str):
+            if require_publication:
+                raise ValueError("此节点缺少项目发布摘要入口，无法定位可编辑的权威内容")
+            path = root / "data" / "research.json"
+            context["generated_snapshot_path"] = str(path)
+        else:
+            path = (root.parent / relative).resolve()
+            if not path.is_relative_to(root.parent):
+                raise ValueError("项目发布摘要路径超出研究目录，未启动任务")
+            context["publication_path"] = str(path)
+        publication = tasks.read(path)
+        node = next((n for n in (publication or {}).get("nodes", []) if n.get("id") == ident), None)
+        if not node or node.get("reference_to"):
+            raise ValueError(f"原节点发布内容已变化，请刷新{WORKSPACE_LABEL}后重试")
+        source_ids = set(node.get("source_ids", []))
+        for field in ("findings", "next_actions"):
+            for item in node.get(field, []):
+                source_ids.update(item.get("source_ids", []))
+        context.update(node=node,
+            sources=[dict(s) for s in publication.get("sources", []) if s.get("id") in source_ids])
+        if os.name == 'nt' and context["sources"]:
+            # Older workspaces read the publication directly instead of using node_view.
+            tracker = material_files.read_index(root)
+            base = root.parent if "generated_snapshot_path" in context else Path(context["project_directory"])
+            for source in context["sources"]:
+                if source.get("path"):
+                    requested = (base / source["path"]).resolve()
+                    actual = tracker.resolve_known(source, requested)
+                    if actual != requested:
+                        source["path"] = str(actual)
+    else:
+        path = directory_records / "custom-nodes" / f"{ident}.json"
+        node = tasks.read(path)
+        if not node or node.get("project_id") != request["project_id"]:
+            raise ValueError("自建节点已变化，请刷新后重试")
+        context.update(custom_node_path=str(path), node=node, sources=[])
+    edits = directory_records / "node-edits" / f"{ident}.json"
+    if edits.exists():
+        context["personal_edits_path"] = str(edits)
+    else:
+        # Match the page: original edits take priority, then the latest
+        # legacy reference-entry edits. Do not scan unrelated records.
+        candidates = []
+        for ref in nodes.values():
+            if ref.get("reference_to") != ident:
+                continue
+            path = directory_records / "node-edits" / f"{ref['id']}.json"
+            record = safe_read(path)
+            if record and record.get("project_id") == request["project_id"]:
+                candidates.append((record.get("updated_at", ""), str(path)))
+        if candidates:
+            context["personal_edits_path"] = max(candidates)[1]
+    if 'personal_edits_path' in context:
+        edit = tasks.read(Path(context['personal_edits_path'])) or {}
+        active = {}
+        for field, value in edit.get('changes', {}).items():
+            key = json.dumps(['edit', edit.get('node_id', ident), field], ensure_ascii=False, separators=(',', ':'))
+            incorporated = project.get('reviewed_inputs', {}).get(key)
+            if incorporated is None or json.loads(incorporated) != [edit.get('base', {}).get(field), value]:
+                active[field] = value
+        context['personal_change_fields'] = list(active)
+    return context
+
+
+def prompt_node_view(view, *, editing=False):
+    """Project the saved view into the prompt without changing the editor's write basis."""
+    node = dict(view['effective_node'])
+    if 'intro' in node and 'summary' in node and node['summary'] == node['intro']:
+        del node['summary']
+
+    # node_view already merges displayed titles, descriptions and manual paths into
+    # sources. Keep the node list as a fallback if a link is missing or differs.
+    related = node.get('related_files', [])
+    sources = view['sources']
+    linked = [s for s in sources if s.get('role') != 'background']
+    merged = len(related) == len(linked) and all(
+        item.items() <= source.items() for item, source in zip(related, linked)
+    )
+    if merged:
+        node.pop('related_files', None)
+
+    positions = {item['id']: i for i, item in enumerate(related)}
+    materials = []
+    for source in sources:
+        ident = source['id']
+        index = positions.get(ident) if source.get('role') != 'background' else None
+        if editing:
+            row = dict(source)
+            if index is not None:
+                row['related_index'] = index
+        else:
+            row = {'id': ident, 'title': source.get('title', ''), 'role': source.get('role', 'related'),
+                   'path': source['local_path']}
+            if source.get('kind') == 'folder':
+                row['kind'] = 'folder'
+            if merged and index is not None:
+                detail = dict(related[index])
+                original = detail.pop('path', None)
+                if original and original != row['path']:
+                    row['original_path'] = original
+                row.update(detail)
+        materials.append(row)
+    return node, materials
+
+
+def html_input_signature(root):
+    if not (root / "build.py").is_file():
+        return None
+    registry_path = root / "data" / "projects.json"
+    registry = safe_read(registry_path)
+    paths = {registry_path, root / "data" / "workspace.json", root / "data" / "review-baseline.json", root / "data" / "review-acknowledgements.json",
+             root / "interactions" / "workbench-state.json"}
+    paths.update((root / "data/bases").glob("*/current.json"))
+    material_paths = set()
+    tracker = material_files.read_index(root) if os.name == 'nt' else None
+
+    def watch_material(source, base):
+        if source.get('kind') == 'folder':
+            return  # Directory timestamps reflect changes to children, which are outside the citation.
+        requested = base / source["path"]
+        try:
+            material_paths.add(tracker.resolve_known(source, requested) if tracker else requested)
+        except OSError:
+            # A missing original in another project must not block the current task.
+            # Leave it out of the signature until its identity can be resolved.
+            pass
+
+    workspace = root.parent.resolve()
+    entries = registry.get("projects", []) if isinstance(registry, dict) else []
+    for entry in entries if isinstance(entries, list) else []:
+        if isinstance(entry,dict) and entry.get("base_id"):
+            import base_store
+            catalog = base_store.folder(root,entry["base_id"]) / "catalog.json"
+            paths.add(catalog)
+            if entry.get('overview'):
+                paths.add(workspace / entry['directory'] / entry['overview'])
+            try:
+                base, _ = base_store.current(root, entry['base_id'])
+            except (ValueError, OSError, KeyError, TypeError):
+                # A pending receipt may need the post-task build to replay it.
+                base = {}
+                paths.update((root / 'interactions/confirmations' / entry['base_id']).glob('v*.json'))
+            for row in base_store.active_sources(safe_read(catalog) or {'sources': []}, base):
+                watch_material(row, workspace)
+            continue
+        if not isinstance(entry, dict) or not all(isinstance(entry.get(k), str) for k in ("directory", "overview")):
+            continue
+        directory = (workspace / entry["directory"]).resolve()
+        publication = (directory / entry["overview"]).resolve()
+        if directory != workspace and directory.is_relative_to(workspace) and publication.is_relative_to(directory):
+            paths.add(publication)
+            overview = safe_read(publication)
+            sources = overview.get("sources", []) if isinstance(overview, dict) else []
+            for source in sources if isinstance(sources, list) else []:
+                if isinstance(source, dict) and isinstance(source.get("path"), str):
+                    watch_material(source, directory)
+    for folder in ("node-edits", "custom-nodes", "trash", "work-status", "project-updates"):
+        paths.update(path for path in (root / "interactions" / folder).glob("*.json") if not path.is_symlink())
+    values = []
+    for path in sorted(paths):
+        try:
+            digest = hashlib.sha256(path.read_bytes()).digest()
+        except OSError:
+            digest = None
+        values.append((path, digest))
+    for path in sorted(material_paths - paths):
+        try:
+            stat = path.stat()
+            stamp = (stat.st_mtime_ns, stat.st_size)
+        except OSError:
+            stamp = None
+        values.append((path, stamp))
+    return tuple(values)
+
+
+def publish_task_updates(root, *, requests=None):
+    with overview_write_lock(root):
+        builder = review_revert.builder_for(root)
+        try:
+            builder.build_page(check=True)
+        except (OSError, ValueError, KeyError, TypeError):
+            builder.build_page(request=requests)
+
+
+def completed_publication_writers(root, records):
+    """Only attribute an imported publication to a verified job receipt naming that input."""
+    registry = safe_read(root / 'data/projects.json') or {}
+    inputs = {p.get('base_id'): (root.parent / p['directory'] / p['overview']).resolve()
+              for p in registry.get('projects', []) if p.get('overview')}
+    writers = []
+    for request in records:
+        source = inputs.get(request.get('project_id'))
+        if source:
+            receipt = safe_read(root / 'interactions/results' / f"{request['id']}.r{request['revision']}.json") or {}
+            if any(Path(p) == source for p in receipt.get('written_files', []) if isinstance(p,str)):
+                writers.append(request)
+    return writers
+
+
+def play_attention_sound():
+    """Notify from the local service, independent of browser audio permissions."""
+    try:
+        import winsound
+        winsound.PlaySound("SystemExclamation", winsound.SND_ALIAS | winsound.SND_ASYNC)
+    except (ImportError, OSError, RuntimeError):
+        return "提醒声未能播放，请检查系统声音；仍可在这里回复或确认。"
+    return None
+
+
+class Stopped(Exception):
+    pass
+
+
+class ProcessGroup:
+    """Keep this app-server and its children in an owned Windows job object."""
+    def __init__(self, process):
+        self.handle = None
+        if os.name != "nt":
+            return
+        from ctypes import wintypes as w
+        class Limits(ctypes.Structure):
+            _fields_ = [("user", ctypes.c_longlong), ("job", ctypes.c_longlong),
+                        ("flags", w.DWORD), ("min_ws", ctypes.c_size_t),
+                        ("max_ws", ctypes.c_size_t), ("active", w.DWORD),
+                        ("affinity", ctypes.c_size_t), ("priority", w.DWORD), ("scheduling", w.DWORD)]
+        class IO(ctypes.Structure):
+            _fields_ = [(name, ctypes.c_ulonglong) for name in ("ro", "wo", "oo", "rb", "wb", "ob")]
+        class Extended(ctypes.Structure):
+            _fields_ = [("basic", Limits), ("io", IO), ("process_memory", ctypes.c_size_t),
+                        ("job_memory", ctypes.c_size_t), ("peak_process", ctypes.c_size_t), ("peak_job", ctypes.c_size_t)]
+        self.api = ctypes.WinDLL("kernel32", use_last_error=True)
+        self.api.CreateJobObjectW.argtypes = [ctypes.c_void_p, w.LPCWSTR]
+        self.api.CreateJobObjectW.restype = w.HANDLE
+        self.api.SetInformationJobObject.argtypes = [w.HANDLE, ctypes.c_int, ctypes.c_void_p, w.DWORD]
+        self.api.AssignProcessToJobObject.argtypes = [w.HANDLE, w.HANDLE]
+        self.api.TerminateJobObject.argtypes = [w.HANDLE, w.UINT]
+        self.api.CloseHandle.argtypes = [w.HANDLE]
+        handle = self.api.CreateJobObjectW(None, None)
+        limits = Extended()
+        limits.basic.flags = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        if not handle or not self.api.SetInformationJobObject(handle, 9, ctypes.byref(limits), ctypes.sizeof(limits)) or not self.api.AssignProcessToJobObject(handle, int(process._handle)):
+            error = ctypes.get_last_error()
+            if handle:
+                self.api.CloseHandle(handle)
+            process.kill()
+            process.wait()
+            raise OSError(error, "无法建立任务进程隔离，未启动 AI 任务")
+        self.handle = handle
+
+    def close(self):
+        if self.handle:
+            if not self.api.TerminateJobObject(self.handle, 1):
+                raise ctypes.WinError(ctypes.get_last_error())
+            self.api.CloseHandle(self.handle)
+            self.handle = None
+
+
+class CodexClient:
+    def __init__(self, command, cwd, log_path):
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        self.log = log_path.open("a", encoding="utf-8")
+        self.process = subprocess.Popen(command + ["app-server", "--listen", "stdio://"], cwd=cwd,
+                                        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.log,
+                                        text=True, encoding="utf-8", bufsize=1,
+                                        creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
+                                        start_new_session=os.name != "nt")
+        self.group = ProcessGroup(self.process)
+        self.inbox = queue.Queue()
+        self.counter = 0
+        self.completed = {}
+        self.thread_id = None
+        self.turn_id = None
+        self.on_event = lambda message: None
+        self.on_tick = lambda: None
+        threading.Thread(target=self._reader, daemon=True).start()
+        try:
+            self.rpc("initialize", {"clientInfo": {"name": "research_atlas", "title": WORKSPACE_LABEL, "version": "1.0"},
+                                    "capabilities": {"experimentalApi": True}})
+            self.send({"method": "initialized"})
+        except Exception:
+            self.close()
+            raise
+
+    def _reader(self):
+        try:
+            for line in self.process.stdout:
+                try:
+                    self.inbox.put(json.loads(line))
+                except ValueError:
+                    continue
+        finally:
+            self.inbox.put(None)
+
+    def send(self, message):
+        self.process.stdin.write(json.dumps(message, ensure_ascii=False) + "\n")
+        self.process.stdin.flush()
+
+    def pump(self):
+        self.on_tick()
+        try:
+            message = self.inbox.get(timeout=0.2)
+        except queue.Empty:
+            return None
+        if message is None:
+            raise RuntimeError("Codex 连接已结束；请查看 local/node-agent 中的运行日志")
+        method, params = message.get("method"), message.get("params", {})
+        if method == "turn/started":
+            self.turn_id = params["turn"]["id"]
+        if method == "turn/completed":
+            self.completed[params["turn"]["id"]] = params["turn"]
+        if method:
+            self.on_event(message)
+        return message
+
+    def rpc(self, method, params, timeout=90):
+        self.counter += 1
+        ident = self.counter
+        self.send({"id": ident, "method": method, "params": params})
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            reply = self.pump()
+            if reply and reply.get("id") == ident and "method" not in reply:
+                if "error" in reply:
+                    raise RuntimeError(str(reply["error"].get("message", reply["error"])))
+                return reply.get("result", {})
+        raise TimeoutError(f"Codex {method} 响应超时")
+
+    def turn(self, prompt, cwd, writable_roots, effort=None, approval_reviewer="user", model=None):
+        self.turn_id = None
+        params = {"threadId": self.thread_id,
+                          "input": [{"type": "text", "text": prompt}], "cwd": str(cwd),
+                          "approvalPolicy": "on-request", "approvalsReviewer": approval_reviewer,
+                          "sandboxPolicy": {"type": "workspaceWrite", "writableRoots": writable_roots, "networkAccess": False}}
+        if model:
+            params["model"] = model
+        if effort:
+            params["effort"] = effort
+        result = self.rpc("turn/start", params)
+        ident = result["turn"]["id"]
+        self.turn_id = ident
+        while ident not in self.completed:
+            self.pump()
+        return self.completed.pop(ident)
+
+    def close(self, interrupt=False):
+        self.on_tick = lambda: None
+        self.on_event = lambda message: None
+        if interrupt and self.thread_id and self.turn_id and self.process.poll() is None:
+            try:
+                self.rpc("turn/interrupt", {"threadId": self.thread_id, "turnId": self.turn_id}, timeout=5)
+            except (OSError, RuntimeError, TimeoutError):
+                pass
+        # Closing the owned job also stops terminal children, even if the server
+        # has already exited. No unrelated Codex/VS Code processes are targeted.
+        if os.name == "nt":
+            self.group.close()
+        else:
+            import signal
+            try:
+                os.killpg(self.process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        self.process.wait(timeout=10)
+        self.log.close()
+
+
+class Service:
+    def __init__(self, root=ROOT, command=None, client_factory=CodexClient):
+        self.root = root.resolve()
+        self.data = self.root / "interactions"
+        self.local = self.root / "local" / "node-agent"
+        self.command = command or resolve_codex_command()
+        self.client_factory = client_factory
+        self.instance = str(uuid.uuid4())
+        # Capture the loaded version once. Never advertise code replaced on disk later.
+        self.program_version = (safe_read(release_path(self.root)) or {}).get("version", "1.0")
+        self.sessions = {}
+        self.session_file = (self.data / "agent-settings" if (self.root / "data/bases").is_dir() else self.local) / "sessions.json"
+        self.registry = safe_read(self.session_file) or {}
+        self.capabilities = {}
+        self.heartbeat_write_failed = False
+        self.active = None
+        self.worker = None
+        self.parallel_workers = {}
+        self.guard = threading.RLock()
+        self.load_publication()
+
+    def load_publication(self):
+        publication = base_publication(self.root)
+        self.projects = {p["root_id"]: p for p in publication["projects"]}
+        self.nodes = {n["id"]: n for n in publication["nodes"]}
+
+    def write_status(self, job, **changes):
+        with self.guard:
+            job.update(changes, updated_at=tasks.now())
+            tasks.atomic_json(self.data / "agent-jobs" / f"{job['id']}.json", job)
+
+    def clients_present(self):
+        for path in (self.data / "agent-clients").glob("*.json"):
+            value = safe_read(path)
+            if value and not value.get("closed") and 0 <= time.time() - value.get("heartbeat", 0) < 150:
+                return True
+        return False
+
+    def heartbeat(self, state="ready"):
+        path = self.data / "agent-service.json"
+        value = {"schema_version": 1, "kind": "atlas-node-agent", "instance_id": self.instance,
+                 "heartbeat": time.time(), "state": state,
+                 "program_version": self.program_version, "update_restart": True,
+                 "active_job": self.active or next(iter(self.parallel_workers), None),
+                 "material_tracking": os.name == "nt", "pid": os.getpid(), "capabilities": self.capabilities, "codex_command": self.command}
+        for retry_delay in (0.02, 0.05, 0.10, None):
+            try:
+                tasks.atomic_json(path, value)
+            except OSError as error:
+                # An open reader can make replacement fail with access denied or a sharing/lock violation.
+                if getattr(error, "winerror", None) not in (5, 32, 33):
+                    raise
+                if retry_delay is None:
+                    if not self.heartbeat_write_failed:
+                        logging.getLogger(__name__).warning("AI 服务心跳未能写入，下轮将重试。%s", error)
+                    self.heartbeat_write_failed = True
+                    return
+                time.sleep(retry_delay)
+            else:
+                self.heartbeat_write_failed = False
+                return
+
+    def probe(self):
+        client = self.client_factory(self.command, self.root, self.local / "connection.log")
+        try:
+            config = client.rpc("config/read", {"includeLayers": False, "cwd": str(self.root)})["config"]
+            models, cursor = [], None
+            while True:
+                page = client.rpc("model/list", {"limit": 100, "cursor": cursor})
+                models.extend(page["data"])
+                cursor = page.get("nextCursor")
+                if not cursor:
+                    break
+            model = config.get("model")
+            selected = next((m for m in models if model in {m.get("id"), m.get("model")}), None)
+            if selected is None and not model:
+                selected = next((m for m in models if m.get("isDefault")), None)
+            self.capabilities = {"model": model or (selected or {}).get("model"),
+                                 "models": [{"model": m["model"], "name": m.get("displayName") or m["model"],
+                                             "default_effort": m.get("defaultReasoningEffort"),
+                                             "efforts": [e["reasoningEffort"] for e in m.get("supportedReasoningEfforts", [])]}
+                                            for m in models if m.get("model") and not m.get("hidden")],
+                                 "default_effort": config.get("model_reasoning_effort") or (selected or {}).get("defaultReasoningEffort"),
+                                 "efforts": [e["reasoningEffort"] for e in (selected or {}).get("supportedReasoningEfforts", [])],
+                                 "overview_editor": True, "review_revert": True, "project_create": True,
+                                 "session_reset": True, "parallel_sessions": True}
+            self.capabilities.update(self.probe_reviewers(client))
+            return self.capabilities
+        finally:
+            client.close()
+
+    def probe_reviewers(self, client):
+        # No model turn: ask the installed server to apply its own feature and
+        # managed-policy checks to disposable threads. Never edit global config.
+        enabled, note = False, "当前 Codex 未提供自动审批能力。"
+        try:
+            cursor = None
+            while True:
+                page = client.rpc("experimentalFeature/list", {"limit": 100, "cursor": cursor})
+                flag = next((f for f in page["data"] if f["name"] == "guardian_approval"), None)
+                if flag:
+                    enabled = flag["enabled"]
+                    note = "" if enabled else "当前 Codex 配置未启用自动审批。"
+                    break
+                cursor = page.get("nextCursor")
+                if not cursor:
+                    break
+        except (RuntimeError, TimeoutError, KeyError):
+            pass
+        modes = []
+        for reviewer in ("user", "auto_review") if enabled else ("user",):
+            try:
+                result = client.rpc("thread/start", {"cwd": str(self.root), "ephemeral": True,
+                    "sandbox": "workspace-write", "approvalPolicy": "on-request", "approvalsReviewer": reviewer})
+                if result.get("approvalsReviewer", "user") != reviewer or result.get("approvalPolicy") != "on-request":
+                    raise RuntimeError("Codex 未采用所选审批方式")
+                modes.append(reviewer)
+            except (RuntimeError, TimeoutError) as error:
+                if reviewer == "auto_review":
+                    note = f"当前 Codex 无法启用自动审批：{error}"
+        return {"approval_reviewers": modes, "approval_review_note": note}
+
+    def preflight(self, request):
+        self.load_publication()
+        if request.get("schema_version") != 1 or not ID.fullmatch(str(request.get("id", ""))):
+            raise ValueError("启动请求格式无效")
+        if request.get("service_instance") != self.instance:
+            raise ValueError("执行服务已重启，请重新点击处理；旧请求不会自动执行")
+        role = agent_role(request)
+        mode = request.get("session_mode", "project")
+        if mode not in ("project", "new") or (mode == "new" and role != "project"):
+            raise ValueError("任务的对话方式无效，请重新提交")
+        project = request.get("project_id")
+        node_id = request.get("node_id")
+        if project not in self.projects or not isinstance(node_id, str):
+            raise ValueError("项目或节点无效")
+        cap = self.capabilities
+        if request.get("model"):
+            cap = next((m for m in cap.get("models", []) if m["model"] == request["model"]), None)
+            if cap is None:
+                raise ValueError("所选模型当前不可用，请重新选择")
+        if request.get("effort") and request["effort"] not in cap.get("efforts", []):
+            raise ValueError("所选推理强度不受当前模型支持，请重新选择")
+        reviewer = request.get("approval_reviewer", "user")
+        if reviewer not in {"user", "auto_review"} or reviewer not in self.capabilities.get("approval_reviewers", ["user"]):
+            raise ValueError("所选审批方式当前不可用，请在任务面板重新选择；未自动更换审批方式")
+        node = self.nodes.get(node_id)
+        if node:
+            while node.get("parent"):
+                node = self.nodes[node["parent"]]
+            if node["id"] != project:
+                raise ValueError("节点不属于此项目")
+        else:
+            if not re.fullmatch(r"user-[a-zA-Z0-9-]{8,80}", node_id):
+                raise ValueError("节点不存在")
+            custom = safe_read(self.data / "custom-nodes" / f"{node_id}.json")
+            if not custom or custom.get("project_id") != project:
+                raise ValueError("自建节点不存在或项目不匹配")
+        snapshots = request.get("requests")
+        if not isinstance(snapshots, list) or not snapshots or len(snapshots) > 100:
+            raise ValueError("本节点没有可执行的留言")
+        if mode == "new" and len(snapshots) != 1:
+            raise ValueError("独立新对话一次只能处理当前这一条留言")
+        records, seen = [], set()
+        def content_id(ident):
+            return self.nodes.get(ident, {}).get("reference_to", ident)
+        for expected in snapshots:
+            ident = expected.get("id", "")
+            if ident in seen:
+                raise ValueError("重复任务编号")
+            seen.add(ident)
+            record = tasks.current_request(self.data, ident, expected.get("revision"))
+            if agent_role(record) != role:
+                raise ValueError("留言与启动批次的任务角色不一致；优化任务必须使用独立编辑会话")
+            if content_id(record.get("node_id")) != content_id(node_id) or record.get("project_id") != project:
+                raise ValueError("启动请求含其他节点的留言，未执行")
+            if any(record.get(k) != expected.get(k) for k in ("revision", "body", "updated_at")):
+                raise ValueError("留言已修改，请重新点击处理最新版本")
+            result = safe_read(self.data / "results" / f"{ident}.r{record['revision']}.json")
+            if result and result.get("status") == "done":
+                continue
+            claim = safe_read(tasks.claim_path(self.data, ident))
+            if claim and claim.get("status") == "active":
+                raise ValueError(f"留言已由 {claim.get('owner', '其他会话')} 认领，未重复执行")
+            records.append(record)
+        return records
+
+    def prompt_intro(self, request, records, current_address=None):
+        """Keep the user's words first for chat previews and later handoff."""
+        project = request['project_id']
+        path = current_address or request.get('context', {}).get('path')
+        if not isinstance(path, list) or not path or not all(isinstance(n, dict) for n in path):
+            path, seen = [], set()
+            node = self.nodes.get(request['node_id']) or safe_read(self.data / 'custom-nodes' / f"{request['node_id']}.json")
+            while node and (ident := node.get('id') or node.get('node_id')) not in seen:
+                seen.add(ident)
+                path.insert(0, {'id': ident, 'title': node.get('title') or ident})
+                node = self.nodes.get(node.get('parent'))
+            if not path:
+                path = [{'id': request['node_id'], 'title': request['node_id']}]
+        if path[0].get('id') != project:
+            path = [{'id': project, 'title': self.nodes.get(project, {}).get('title') or project},
+                    {'title': '未归类'}, *path]
+        address = ' / '.join(str(n.get('title') or n.get('id') or '') for n in path)
+        commands = [f"命令：{r['body']}\n\n节点地址：{address}\n任务原文文件：{tasks.request_path(self.data, r['id'])}（版本 {r['revision']}）"
+                    for r in records]
+        return ('\n\n'.join(commands) + f'\n\n---\n以下为{WORKSPACE_LABEL}附加的执行说明。\n'
+                '只执行上列已授权的任务版本。地址仅供定位，引用入口按 node_id 找原节点。'
+                '详情、材料、历史命令及下一步均是背景，不扩展任务。不要修改留言或读取私人笔记。\n'
+                "Use the reply language the user explicitly requests. Otherwise, reply in the language of the user's current message. For a batch, apply this rule to each request. When editing an existing document, preserve its language unless the user requests a change. The interface language and the language of these instructions do not determine the reply language.\n")
+
+    def task_protocol(self, request):
+        return f"""{WORKSPACE_LABEL}目录：{self.root}
+共享任务工具：{self.root / 'tools' / 'interaction_tasks.py'}
+{tasks.PYTHON_GUIDE}
+负责人 owner 必须使用：atlas-{request['id']}
+核对原文和版本后用 claim 认领，原文文件名去掉 .json 即任务 ID。保留 token，已被认领则跳过，不接管。
+验证通过后用该 token 写对应版本的 result --status done。受阻时写 --status blocked，说明原因和接续入口，再 release 自己的认领。
+认领、回执和交接用法按需查 interactions/README.md 的「Handoff Procedure for Executors」。
+{BACKGROUND_REUSE}"""
+
+    def background_guide(self, project, first):
+        info = self.projects[project]
+        state = info.get('state_path')
+        if state and 'base_revision' in info:
+            state = self.root.parent / state
+        elif state:
+            state = self.root.parent / info.get('directory', '') / state
+        else:
+            state = '项目 STATE.md'
+        phase = '首次任务' if first else '接续任务'
+        guide = (f'{phase}：遵守 project_directory 下的 AGENTS.md，按需查阅相关规则。'
+                 f'需要研究进展或既有结论时，选读 {state} 的相关章节。'
+                 f'仅在维护{WORKSPACE_LABEL}程序时查其根目录 AGENTS.md 的维护章节')
+        if (self.root / 'project-memory' / 'STATE.md').is_file():
+            guide += '，需要开发历史时选读该目录的 project-memory/STATE.md'
+        return guide + '。'
+
+    def prompt(self, request, records, first, job=None):
+        versioned = 'base_revision' in self.projects.get(request['project_id'], {})
+        working = self.editor_context(request) if versioned else None
+        intro = self.prompt_intro(request, records, working['node_address'] if working else None)
+        protocol = self.task_protocol(request)
+        if agent_role(request) == EDITOR_ROLE:
+            if working is not None and job is not None:
+                from node_text_edit import write_basis
+                self.write_status(job, edit_input=write_basis(working))
+            return intro + self.editor_prompt(request, protocol, first, working)
+        detail_context = self.node_task_context(request, working)
+        if working:
+            reading = ('effective_node 是开工时已合并个人编辑的正文。pending_research 为待确认的研究更新，'
+                       'conflicts 为有分歧的栏目。按需查 sources 中的材料。')
+            publication = ('仅在明确要求提交研究进展时，使用 build.py --propose 并附 '
+                           '--task-id 本条留言ID --claim-token 本次认领token。')
+        else:
+            page = request.get('context', {})
+            context = json.dumps({k: v for k, v in page.items() if k != 'review'}, ensure_ascii=False)
+            reading = f'提交时的页面定位信息：{context}\n'
+            if isinstance(page.get('review'), dict):
+                reading += (f"当前确认状态以提交时的记录为准：{json.dumps(page['review'], ensure_ascii=False)}\n"
+                            "原文中的 target_changes 仅是保存留言时的对照。\n")
+            reading += ('开工时重新读取所选节点的当前详情，不能只看标题和简介。'
+                        '按 publication_path、generated_snapshot_path 或 custom_node_path 查找当前节点。'
+                        '若有 personal_edits_path，读取该文件的当前版本，核对 personal_change_fields 对应的 base／changes。'
+                        '按需查 sources 的绝对路径和 reference_links。')
+            publication = ''
+        if len(records) > 1:
+            mode = ('按上列顺序串行处理，无需另行排期。逐条认领和回执。前项修改了相关内容时先重读。'
+                    '最终回复按原顺序逐项作答。')
+        elif request.get("session_mode") == "new":
+            mode = '本次为独立新对话，其他任务可能正在并行。'
+        else:
+            mode = ''
+        instructions = [
+            intro.rstrip(), mode, protocol,
+            '只读问答用 claim --read-only。写入需取得项目写入认领，其他写入者占用时只做只读核查。',
+            self.background_guide(request['project_id'], first),
+            '范围不清时先提问。按需维护项目记录和构建网页，文字整理不等于科学验证。' + publication,
+            reading, '以下为节点详情和材料索引，仅供参考。', json.dumps(detail_context, ensure_ascii=False),
+            RECEIPT_PRESENTATION,
+        ]
+        return '\n'.join(line for line in instructions if line) + '\n'
+
+    def node_task_context(self, request, working=None):
+        """Supply current saved text once, alongside the paths used to verify or update it."""
+        context = dict(working or self.editor_context(request, require_publication=False))
+        context.pop("node")
+        if 'effective_node' in context:
+            context.pop('edit_base',None)
+            context.pop('personal_changes',None)
+            context['effective_node'], context['sources'] = prompt_node_view(context)
+            return context
+        base = self.root.parent if "generated_snapshot_path" in context or "base_snapshot_path" in context else Path(context["project_directory"])
+        context["sources"] = [
+            {"id": s["id"], "title": s.get("title", ""), "role": s.get("role", "related"),
+             "path": str((base / s["path"]).resolve())}
+            for s in context["sources"]]
+        return context
+
+    def editor_context(self, request, *, require_publication=True):
+        return disk_node_context(self.root, self.projects, self.nodes, request, require_publication=require_publication)
+
+    def editor_prompt(self, request, protocol, first, working=None):
+        context = dict(working or self.editor_context(request))
+        reading = '开工时按文件入口和 node_id 重新读取目标原节点。若有 personal_edits_path，只叠加 personal_change_fields 列出的栏目，核对对应的 base／changes。'
+        saving = '按原工作区的节点文件格式保存正文，写回前核对文件修订，再构建和校验。'
+        if 'effective_node' in context:
+            context['node'], context['sources'] = prompt_node_view(context, editing=True)
+            del context['effective_node']
+            context.pop('edit_base',None)
+            context.pop('personal_changes',None)
+            context.pop('base_related_files',None)
+            context['working_copy'] = 'node 已叠加最新保存的个人编辑。pending_research 是待确认候选。'
+            reading = '以 node 提供的开工时正文开始编辑。sources 的 local_path 可直接用于核对相关材料。'
+            if any('related_index' in source for source in context['sources']):
+                reading += '编辑材料时用 related_files.N.title 或 related_files.N.description，N 取该材料的 related_index。'
+            tool = self.root / 'tools' / 'interaction_tasks.py'
+            saving = ('使用共享任务工具的 save-edit 保存优化结果。认领后只准备 UTF-8 JSON 改写稿，'
+                      '例如 {"progress":"新文字","findings.0.title":"新小标题"}，只列实际改动。'
+                      f'运行 python "{tool}" save-edit --id 本条留言ID --token 认领token --fields-file 稿件路径。'
+                      '工具会核对开工时的栏目，保留其他修改，生成 interactions/node-edits 记录与可撤销历史。'
+                      '出现冲突请在回执注明对应栏目。请勿直接编辑记录或基础快照。用任务工具回复后服务自动同步 HTML。')
+        context['node'] = {key: value for key, value in context['node'].items() if key not in {'parent', 'parent_id'}}
+        guide = self.root / 'agents' / EDITOR_ROLE / 'AGENTS.md'
+        return f"""你是独立的{WORKSPACE_LABEL}编辑 agent，使用 {request['project_id']} 的专用编辑会话。
+{'首次接手，先读编辑规范' if first else '按需复查编辑规范'}：{guide}
+{protocol}
+以下为待编辑的原节点和来源索引：
+{json.dumps(context, ensure_ascii=False)}
+{reading}按需核对原项目 AGENTS.md 和相关来源。
+范围仅为此原节点的详情。像论文正文组织{WORKSPACE_LABEL}：先讲研究主线和核心收获，已有结果使用可读的 findings[].title（页面加粗）与简短 text，具体条件、方程、参数和推导留在引用材料。允许合并重复表达，保留当前主结论与证据性质；只在省略会直接误导主结论时简短保留限定。不能把猜测改成已验证。
+不改节点 ID、节点标题、层级、工作标记、科学状态、科学核验日期、研究代码、原始研究记录或确认记录。自建节点只有标题和描述时，仅改善已有描述，不能编造研究结果或创建另一份发布节点。
+{saving}若主结论含义仍不清，保留有关原句并在回执说明。
+简述优化的表达，不要求唤醒原研究 agent。措辞整理不等于科学验证。
+{RECEIPT_PRESENTATION}
+"""
+
+    def session_key(self, project_id, role="project"):
+        return f"{EDITOR_ROLE}:{project_id}" if role == EDITOR_ROLE else project_id
+
+    def job_session_key(self, job):
+        if job.get("session_mode") == "new":
+            return f"new:{job['id']}"
+        return self.session_key(job["project_id"], agent_role(job))
+
+    def session_cwd(self, role):
+        return self.root / "agents" / EDITOR_ROLE if role == EDITOR_ROLE else self.root
+
+    def cancelled(self, ident):
+        return (safe_read(self.data / "agent-controls" / f"{ident}.json") or {}).get("action") == "stop"
+
+    def session(self, project_id, job, on_tick=None):
+        role = agent_role(job)
+        independent = job.get("session_mode") == "new"
+        key = f"new:{job['id']}" if independent else self.session_key(project_id, role)
+        cwd = self.session_cwd(role)
+        if role == EDITOR_ROLE and not (cwd / "AGENTS.md").is_file():
+            raise ValueError(f"独立{WORKSPACE_LABEL}编辑规范尚未安装，未启动优化")
+        client = self.sessions.get(key)
+        if client and client.process.poll() is None:
+            client.on_tick = on_tick or (lambda: None)
+            return client, False
+        if client:
+            client.close()
+        if independent:
+            log = self.local / "new-sessions" / f"{job['id']}.log"
+        else:
+            log = self.local / EDITOR_ROLE / f"{project_id}.log" if role == EDITOR_ROLE else self.local / f"{project_id}.log"
+        client = self.client_factory(self.command, cwd, log)
+        try:
+            client.on_tick = on_tick or (lambda: None)
+            client.on_tick()
+            previous = None if independent else self.registry.get(key)
+            reviewer = job.get("approval_reviewer", "user")
+            params = {"cwd": str(cwd), "sandbox": "workspace-write", "approvalPolicy": "on-request",
+                      "approvalsReviewer": reviewer}
+            if self.capabilities.get("model"):
+                params["model"] = job.get("model") or self.capabilities["model"]
+            forked = False
+            if previous:
+                try:
+                    result = client.rpc("thread/resume", {"threadId": previous, **params})
+                except RuntimeError as error:
+                    # A desktop client may own this thread. Preserve its writer and
+                    # history; only this precise conflict permits an independent fork.
+                    if not re.search(rf"\bthread {re.escape(previous)} already has an active writer\b", str(error)):
+                        raise
+                    client.on_tick()
+                    result = client.rpc("thread/fork", {"threadId": previous, **params,
+                        "excludeTurns": True, "deferGoalContinuation": True})
+                    forked = True
+            else:
+                result = client.rpc("thread/start", params)
+            client.on_tick()
+            if result.get("approvalsReviewer", "user") != reviewer:
+                raise RuntimeError("Codex 未采用所选审批方式，任务未启动；请检查本机设置")
+            client.thread_id = result["thread"]["id"]
+            if forked and (not client.thread_id or client.thread_id == previous):
+                raise RuntimeError("Codex 未建立独立接续会话，任务未启动；原会话保持")
+            with self.guard:
+                if not independent:
+                    registry = {**self.registry, key: client.thread_id}
+                    tasks.atomic_json(self.session_file, registry)
+                    self.registry = registry
+                self.sessions[key] = client
+            if forked:
+                self.write_status(job, continued_from_thread_id=previous,
+                                  message="原会话正在其他客户端使用，已从保存的历史接续独立后台会话")
+            return client, not previous or forked
+        except Exception:
+            client.close()
+            raise
+
+    def event(self, client, job, message):
+        method, params = message.get("method", ""), message.get("params", {})
+        if "id" in message:
+            supported = {"item/commandExecution/requestApproval", "item/fileChange/requestApproval",
+                         "item/permissions/requestApproval", "item/tool/requestUserInput"}
+            if method not in supported:
+                client.send({"id": message["id"], "error": {"code": -32601, "message": f"{WORKSPACE_LABEL}暂不支持此交互，请在 Codex 客户端接续"}})
+                raise RuntimeError(f"任务需要客户端交互：{method}。会话与进度已保留。")
+            token = str(uuid.uuid4())
+            self.write_status(job, status="waiting", message="等待你的回复或确认", question={"token": token, "method": method, "params": params})
+            # One sound for this new question, never on the polling path or
+            # browser refresh. A sound failure must not abort the interaction.
+            sound_error = play_attention_sound()
+            if sound_error:
+                self.write_status(job, question={**job["question"], "sound_error": sound_error})
+            while True:
+                client.on_tick()
+                if self.cancelled(job["id"]):
+                    raise Stopped()
+                if client.process.poll() is not None:
+                    raise RuntimeError("等待回复期间 Codex 连接已结束；会话和已有修改保留")
+                reply = safe_read(self.data / "agent-replies" / f"{job['id']}-{token}.json")
+                if reply:
+                    break
+                time.sleep(0.2)
+            if method == "item/tool/requestUserInput":
+                supplied = reply.get("answers", {})
+                answers = {}
+                for q in params.get("questions", []):
+                    answer = supplied.get(q["id"])
+                    if not isinstance(answer, str) or not answer.strip():
+                        raise ValueError("回答不完整，请重新接续任务")
+                    answers[q["id"]] = {"answers": [answer]}
+                result = {"answers": answers}
+            elif method == "item/permissions/requestApproval":
+                result = {"permissions": params["permissions"] if reply.get("decision") == "accept" else {}, "scope": "turn"}
+            else:
+                decision = reply.get("decision")
+                result = {"decision": decision if decision in {"accept", "decline"} else "decline"}
+            client.send({"id": message["id"], "result": result})
+            self.write_status(job, status="running", question=None, reply_forwarded_at=tasks.now(),
+                              awaiting_activity=True, message="回复已转交 Codex，等待继续处理")
+        elif method in {"item/autoApprovalReview/started", "item/autoApprovalReview/completed"}:
+            # These are notifications of native review, never permission replies.
+            review = params.get("review", {})
+            labels = {"inProgress": "正在自动审批", "approved": "自动审批已批准", "denied": "自动审批未批准",
+                      "timedOut": "自动审批超时", "aborted": "自动审批已中止"}
+            self.write_status(job, approval_review={"id": params.get("reviewId"),
+                "status": review.get("status"), "rationale": review.get("rationale"),
+                "risk_level": review.get("riskLevel")}, message=labels.get(review.get("status"), "自动审批状态已更新"))
+        elif method == "guardianWarning":
+            self.write_status(job, approval_warning=params.get("message", "自动审批需要核对，请查看执行记录"))
+        elif method == "item/agentMessage/delta":
+            job["output"] = (job.get("output", "") + params.get("delta", ""))[-24000:]
+            if job.get("awaiting_activity") or time.monotonic() - job.get("_flushed", 0) > 1:
+                job["_flushed"] = time.monotonic()
+                self.write_status(job, awaiting_activity=False, last_progress="正在回复", message="正在回复")
+        elif method == "item/started":
+            item = params.get("item", {})
+            labels = {"commandExecution": "正在执行命令", "fileChange": "正在修改文件", "mcpToolCall": "正在调用工具", "webSearch": "正在检索", "agentMessage": "正在回复"}
+            progress = labels.get(item.get("type"), "正在处理任务")
+            self.write_status(job, awaiting_activity=False, last_progress=progress, message=progress)
+        elif method == "error" and params.get("willRetry"):
+            self.write_status(job, message="模型连接正在重试，可继续等待或停止任务")
+
+    def release_owned(self, job):
+        for item in job["requests"]:
+            claim = safe_read(tasks.claim_path(self.data, item["id"]))
+            if claim and claim.get("status") == "active" and claim.get("owner") == "atlas-" + job["id"]:
+                tasks.release(self.data, item["id"], claim["token"], f"本轮{job['status']}；已有文件修改保留，未完成验证。处理结果见 results/{item['id']}.r{item['revision']}.json")
+
+    def save_outcome(self, job):
+        """Keep a brief interruption receipt, never invent a successful AI result."""
+        if job.get("status") not in {"blocked", "failed", "stopped"}:
+            return
+        owner = "atlas-" + job["id"]
+        reason = job.get("message") or "本轮未取得有效完成回执。"
+        continuation = {"status": job["status"], "session_mode": job.get("session_mode", "project")}
+        for field in ("last_progress", "reply_forwarded_at"):
+            if job.get(field):
+                continuation[field] = job[field]
+        thread_id = job.get("thread_id")
+        valid_thread = isinstance(thread_id, str) and tasks.UUID.fullmatch(thread_id)
+        with file_lock(self.data / ".queue.lock"):
+            for item in job.get("requests", []):
+                ident, revision = item.get("id", ""), item.get("revision")
+                if not ID.fullmatch(ident) or not isinstance(revision, int) or revision < 1:
+                    continue
+                record = safe_read(tasks.request_path(self.data, ident))
+                if (not record or record.get("deleted") or record.get("revision") != revision
+                        or any(record.get(k) != item[k] for k in ("body", "updated_at") if k in item)):
+                    continue
+                path = self.data / "results" / f"{ident}.r{revision}.json"
+                result = safe_read(path)
+                if result and (result.get("status") == "done" or
+                               result.get("request_id") != ident or result.get("request_revision") != revision):
+                    continue
+                claim = safe_read(tasks.claim_path(self.data, ident))
+                owned = (claim and claim.get("owner") == owner and claim.get("request_revision") == revision
+                         and claim.get("request_sha256") == tasks.digest(record))
+                if claim and not owned:
+                    continue
+                own_result = result and result.get("owner") == owner
+                # A new, verified claim may supersede an earlier blocked attempt.
+                if result and not own_result and not (owned and result.get("status") == "blocked"):
+                    continue
+                if own_result and result.get("status") == "blocked":
+                    if result.get("continuation"):
+                        continue  # Finalized already. Cleanup must not replace the receipt.
+                    receipt = {**result}
+                    if job["status"] != "blocked" and reason != result["response"]:
+                        receipt["continuation"] = {**continuation, "reason": reason}
+                else:
+                    response = reason + "\n已有文件修改保留；尚未完成的部分需要核对后再继续。"
+                    receipt = {**(result if own_result else {}), "schema_version": 1, "request_id": ident,
+                        "request_revision": revision, "status": "blocked", "response": response,
+                        "updated_at": job.get("updated_at", tasks.now()), "owner": owner,
+                        "execution_project": (claim or {}).get("execution_project", self.projects.get(record.get("project_id"), {}).get("directory", ""))}
+                    if own_result and result.get("response"):
+                        receipt["response"] = result["response"] + "\n\n" + response
+                receipt.setdefault("continuation", continuation)
+                if valid_thread:
+                    receipt["thread_id"] = thread_id
+                tasks.atomic_json(path, receipt)
+
+    def execute(self, request, job):
+        client = None
+        key = None
+        independent = request.get("session_mode") == "new"
+        try:
+            if self.cancelled(job["id"]):
+                raise Stopped()
+            with self.guard:
+                records = self.preflight(request)
+            if not records:
+                self.write_status(job, status="done", message="所选版本已处理，无需重复执行")
+                return
+            reviewer = request.get("approval_reviewer", "user")
+            role = agent_role(request)
+            before_publication = html_input_signature(self.root)
+            key = self.job_session_key(request)
+            connecting = "正在开启独立新对话" if independent else (
+                f"正在连接独立{WORKSPACE_LABEL}编辑会话" if role == EDITOR_ROLE else "正在连接项目会话")
+            self.write_status(job, status="running", session_mode=request.get("session_mode", "project"), message=connecting,
+                              last_progress=connecting, started_at=tasks.now(), approval_reviewer=reviewer,
+                              agent_role=role, model=request.get("model") or self.capabilities.get("model"))
+            def tick():
+                if self.cancelled(job["id"]):
+                    raise Stopped()
+                for r in records:
+                    if safe_read(tasks.request_path(self.data, r["id"])) != r:
+                        raise ValueError("留言在执行中发生变化，已中断；请核对已有修改后重新启动")
+            client, first = self.session(request["project_id"], job, tick)
+            self.write_status(job, thread_id=client.thread_id)
+            answers = {}
+
+            def on_event(message):
+                params = message.get("params", {})
+                if message.get("method") == "item/completed" and params.get("threadId") == client.thread_id:
+                    item = params.get("item", {})
+                    text = item.get("text")
+                    if item.get("type") == "agentMessage" and item.get("phase") == "final_answer" and isinstance(text, str) and text.strip():
+                        answers[params.get("turnId")] = text
+                self.event(client, job, message)
+
+            client.on_event = on_event
+            cap = next((m for m in self.capabilities.get("models", []) if m["model"] == request.get("model")), self.capabilities)
+            effort = request.get("effort") or cap.get("default_effort")
+            self.write_status(job, model=request.get("model") or self.capabilities.get("model"), effort=effort)
+            with self.guard:
+                self.load_publication()
+                prompt = self.prompt(request, records, first, job=job)
+            turn = client.turn(prompt, self.session_cwd(role), [str(self.root.parent)], effort, approval_reviewer=reviewer, **({"model": request.get("model") or self.capabilities.get("model")} if self.capabilities.get("models") else {}))
+            if turn.get("status") != "completed":
+                raise RuntimeError(str(turn.get("error") or "Codex 本轮未完成"))
+            tick()
+            answer = answers.get(turn["id"]) if turn.get("id") else None
+            done = []
+            owner = "atlas-" + job["id"]
+            with file_lock(self.data / ".queue.lock"):
+                for r in records:
+                    path = self.data / "results" / f"{r['id']}.r{r['revision']}.json"
+                    result = safe_read(path)
+                    claim = safe_read(tasks.claim_path(self.data, r["id"]))
+                    if (result and result.get("status") == "done" and result.get("owner") == owner
+                            and result.get("request_id") == r["id"] and result.get("request_revision") == r["revision"]
+                            and claim and claim.get("status") == "done" and claim.get("owner") == owner
+                            and claim.get("request_sha256") == tasks.digest(r)
+                            and safe_read(tasks.request_path(self.data, r["id"])) == r):
+                        if answer:
+                            tasks.atomic_json(path, {**result, "app_answer": answer, "answer_batch_size": len(records)})
+                        done.append(r["id"])
+            complete = len(done) == len(records)
+            suffix = "；可查看回执" if complete else "；部分留言尚未有有效完成回执，请查看节点留言的处理结果"
+            publication_error = None
+            if complete and before_publication is not None:
+                try:
+                    if html_input_signature(self.root) != before_publication:
+                        self.write_status(job, message=f"正在核对并更新{WORKSPACE_LABEL} HTML")
+                        writers = completed_publication_writers(self.root, records)
+                        if writers:
+                            publish_task_updates(self.root, requests=writers)
+                        else:
+                            publish_task_updates(self.root)
+                        suffix = f"；{WORKSPACE_LABEL} HTML 已更新"
+                except Exception as error:
+                    publication_error = str(error)
+                    suffix = f"；{WORKSPACE_LABEL} HTML 构建未完成：{error}"
+            self.write_status(job, status="done" if complete else "blocked", completed_requests=done,
+                              question=None, publication_error=publication_error, message=f"已完成 {len(done)}/{len(records)} 条留言" + suffix)
+        except Stopped:
+            self.write_status(job, status="stopping", question=None, message="正在停止任务及其后台进程")
+            if client:
+                client.close(interrupt=True)
+                with self.guard:
+                    self.sessions.pop(key, None)
+                client = None
+            self.write_status(job, status="stopped", message="任务已停止；已写入的修改保留，不会自动重启")
+        except Exception as error:
+            if client:
+                client.close(interrupt=True)
+                with self.guard:
+                    self.sessions.pop(key, None)
+                client = None
+            self.write_status(job, status="failed", question=None, message=str(error))
+        finally:
+            if client:
+                client.on_tick = lambda: None
+                client.on_event = lambda msg: None
+                if independent:
+                    with self.guard:
+                        self.sessions.pop(key, None)
+                    client.close()
+            if job.get("status") in TERMINAL:
+                self.save_outcome(job)
+                self.release_owned(job)
+            if self.active == job["id"]:
+                self.active = None
+
+    def recover(self):
+        # A crashed service must never replay work or steal a surviving claim.
+        for path in (self.data / "agent-jobs").glob("*.json"):
+            job = safe_read(path)
+            if job and job.get("status") in ACTIVE:
+                self.write_status(job, status="failed", question=None,
+                                  message="上次服务意外中断。未自动重启或释放认领，请先核对原进程和已修改文件。")
+                self.save_outcome(job)
+
+    def busy(self):
+        return bool((self.worker and self.worker.is_alive()) or any(worker.is_alive() for worker in self.parallel_workers.values()))
+
+    def scan(self):
+        ordinary_busy = self.worker and self.worker.is_alive()
+        def request_ids(value):
+            entries = value.get("requests", [])
+            return {item["id"] for item in entries if isinstance(item, dict) and isinstance(item.get("id"), str)} if isinstance(entries, list) else set()
+        running = [self.active, *self.parallel_workers]
+        reserved = set().union(*(request_ids(safe_read(self.data / "agent-jobs" / f"{ident}.json") or {})
+                                 for ident in running if ident))
+        for path in sorted((self.data / "agent-requests").glob("*.json"), key=lambda p: p.stat().st_mtime):
+            if not ID.fullmatch(path.stem) or (self.data / "agent-jobs" / path.name).exists():
+                continue
+            request = safe_read(path)
+            if not request or request.get("id") != path.stem:
+                continue
+            independent = request.get("session_mode") == "new"
+            ids = request_ids(request)
+            expired = request.get("service_instance") != self.instance
+            duplicate = not expired and bool(ids & reserved)
+            if not expired and not duplicate and not independent and ordinary_busy and not self.cancelled(request["id"]):
+                reserved.update(ids)
+                continue
+            job = {"schema_version": 1, "id": request["id"], "project_id": request.get("project_id"),
+                   "agent_role": request.get("agent_role", "project"),
+                   "session_mode": request.get("session_mode", "project"),
+                   "service_instance": request.get("service_instance"),
+                   "approval_reviewer": request.get("approval_reviewer", "user"),
+                   "node_id": request.get("node_id"), "node_title": request.get("context", {}).get("title", "节点任务"),
+                   "requests": request.get("requests", []), "created_at": tasks.now(), "status": "queued", "output": ""}
+            if expired:
+                self.write_status(job, status="failed", requests=[], message="执行服务已重启，请重新提交任务")
+                continue
+            if duplicate:
+                self.write_status(job, status="failed", requests=[], message="所选留言已由另一任务提交，未重复执行")
+                continue
+            if self.cancelled(job["id"]):
+                self.write_status(job, status="stopped", message="已停止尚未运行的任务")
+                self.save_outcome(job)
+                continue
+            reserved.update(ids)
+            self.write_status(job, message="等待执行")
+            worker = threading.Thread(target=self.execute, args=(request, job), daemon=True)
+            if independent:
+                self.parallel_workers[job["id"]] = worker
+            else:
+                self.active = job["id"]
+                self.worker = worker
+                ordinary_busy = True
+            worker.start()
+
+    def cleanup_completed(self, grace_seconds=30):
+        # Keep terminal status briefly for a connected page's completion notice.
+        # User requests, results and claims are the durable records; batches are not.
+        for path in (self.data / "agent-jobs").glob("*.json"):
+            job = safe_read(path)
+            if not job or not ID.fullmatch(path.stem) or job.get("id") != path.stem or job.get("status") not in TERMINAL:
+                continue
+            if job["id"] == self.active or job["id"] in self.parallel_workers:
+                continue
+            try:
+                updated = datetime.fromisoformat(job["updated_at"].replace("Z", "+00:00")).timestamp()
+            except (KeyError, ValueError, TypeError):
+                continue
+            if time.time() - updated < grace_seconds:
+                continue
+            self.save_outcome(job)
+            # Remove the queued request first, so deleting its job cannot replay it.
+            (self.data / "agent-requests" / path.name).unlink(missing_ok=True)
+            (self.data / "agent-controls" / path.name).unlink(missing_ok=True)
+            for reply in (self.data / "agent-replies").glob(path.stem + "-*.json"):
+                reply.unlink(missing_ok=True)
+            path.unlink(missing_ok=True)
+
+    def reset_session(self, request):
+        """Commit a fresh start for one project's next task, without calling Codex."""
+        ident = request.get("id", "")
+        if not isinstance(ident, str) or not ID.fullmatch(ident):
+            raise ValueError("新对话请求编号无效")
+        with file_lock(self.data / ".queue.lock"):
+            # Mapping and receipt are one atomic commit. A lost receipt file can
+            # be restored after a crash without resetting a newer conversation.
+            receipts = self.registry.get("_session_resets", {})
+            previous_result = receipts.get(ident)
+            if previous_result:
+                if previous_result.get("request_sha256") != tasks.digest(request):
+                    raise ValueError("新对话请求已变化，未重复执行")
+                return previous_result
+            if (request.get("schema_version") != 1 or request.get("kind") != "session-reset"
+                    or request.get("agent_role") != "project"):
+                raise ValueError("新对话请求格式无效")
+            if request.get("service_instance") != self.instance:
+                raise ValueError("服务已重启，请重新选择“开启新 AI 对话”；旧请求未执行")
+            project = request.get("project_id")
+            publication = base_publication(self.root)
+            if project not in {p["root_id"] for p in publication["projects"]}:
+                raise ValueError(f"项目已不存在，请刷新{WORKSPACE_LABEL}后重试")
+            if self.active or self.busy():
+                raise ValueError("后台正在处理 AI 任务，请完成或停止后再开启新对话")
+            for path in (self.data / "agent-requests").glob("*.json"):
+                job = safe_read(self.data / "agent-jobs" / path.name)
+                if not job or job.get("status") not in TERMINAL:
+                    raise ValueError("后台还有排队的 AI 任务，请完成或停止后再开启新对话")
+            result = {"schema_version": 1, "kind": "session-reset-result", "id": ident,
+                      "project_id": project, "service_instance": self.instance, "status": "done",
+                      "request_sha256": tasks.digest(request), "updated_at": tasks.now(),
+                      "previous_thread_id": self.registry.get(project),
+                      "message": "已准备新 AI 对话，下次任务将重新读取项目文件；旧对话保留"}
+            registry = {**self.registry, "_session_resets": {**receipts, ident: result}}
+            registry.pop(project, None)
+            tasks.atomic_json(self.session_file, registry)
+            self.registry = registry
+            client = self.sessions.pop(project, None)
+            if client:
+                client.close()
+            return result
+
+    def process_session_reset(self):
+        for path in sorted((self.data / "session-requests").glob("*.json")):
+            if not ID.fullmatch(path.stem):
+                continue
+            output = self.data / "session-results" / path.name
+            if output.exists():
+                continue
+            request = safe_read(path) or {}
+            if not request:
+                continue  # A browser may have created the file but not closed its write yet.
+            try:
+                if request.get("id") != path.stem:
+                    raise ValueError("新对话请求编号与文件不一致")
+                result = self.reset_session(request)
+            except Exception as error:
+                committed = self.registry.get("_session_resets", {}).get(path.stem)
+                result = committed if committed and committed.get("request_sha256") == tasks.digest(request) else {
+                    "schema_version": 1, "kind": "session-reset-result", "id": path.stem,
+                    "project_id": request.get("project_id"), "service_instance": request.get("service_instance"),
+                    "status": "failed", "message": str(error), "updated_at": tasks.now()}
+            try:
+                tasks.atomic_json(output, result)
+            except OSError:
+                # Keep the request for receipt delivery on the next iteration.
+                pass
+            return True
+        return False
+
+    def serve(self):
+        with file_lock(self.local / "service.lock", timeout=0.1):
+            self.recover()
+            try:
+                self.heartbeat("starting")
+                self.probe()
+                journal = self.root / "local/pending-program-update.json"
+                while True:
+                    if journal.exists():
+                        # A new instance may probe and report readiness but cannot claim
+                        # work until the updater has committed or rolled back.
+                        plan = safe_read(journal) or {}
+                        if plan.get("stop_instance") == self.instance and not self.busy():
+                            break
+                        self.heartbeat()
+                        time.sleep(0.2)
+                        continue
+                    self.step()
+                    time.sleep(1)
+            finally:
+                with self.guard:
+                    clients = list(self.sessions.values())
+                for client in clients:
+                    client.close(interrupt=True)
+                self.heartbeat("offline")
+
+    def step(self):
+        self.parallel_workers = {ident: worker for ident, worker in self.parallel_workers.items() if worker.is_alive()}
+        self.heartbeat()
+        if os.name == 'nt':
+            try:
+                material_files.process_requests(self.root)
+            except (OSError, ValueError):
+                logging.exception("Material tracking request failed")
+        self.cleanup_completed()
+        if self.process_session_reset():
+            return
+        if not self.busy():
+            if project_create.process_one(self.root, self.instance):
+                return
+            if review_revert.process_one(self.root, self.instance):
+                return
+            if not self.clients_present():
+                for client in self.sessions.values():
+                    client.close()
+                self.sessions.clear()
+        self.scan()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("command", choices=["serve", "status", "stop"])
+    parser.add_argument("run_id", nargs="?")
+    args = parser.parse_args()
+    data = ROOT / "interactions"
+    if args.command == "serve":
+        Service().serve()
+        return
+    jobs = [safe_read(p) for p in (data / "agent-jobs").glob("*.json")]
+    active = [j for j in jobs if j and j.get("status") in ACTIVE and (not args.run_id or j["id"] == args.run_id)]
+    if args.command == "stop":
+        # Also cancel requests that the service has not yet picked up.
+        pending = [safe_read(p) for p in (data / "agent-requests").glob("*.json") if not (data / "agent-jobs" / p.name).exists()]
+        for job in active + [j for j in pending if j and (not args.run_id or j.get("id") == args.run_id)]:
+            ident = job.get("id", "")
+            if ID.fullmatch(ident):
+                tasks.atomic_json(data / "agent-controls" / f"{ident}.json", {"action": "stop", "at": tasks.now()})
+        print("停止请求已发出；用 status 查看结果。已写入的文件不会回滚。")
+    else:
+        print(json.dumps({"service": safe_read(data / "agent-service.json"), "jobs": active}, ensure_ascii=False, indent=2))
+
+
+if __name__ == "__main__":
+    main()

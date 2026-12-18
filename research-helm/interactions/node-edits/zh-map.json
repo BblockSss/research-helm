@@ -1,0 +1,113 @@
+{
+  "schema_version": 2,
+  "kind": "node-edit",
+  "node_id": "zh-map",
+  "project_id": "zh-example-workbench-guide",
+  "base": {
+    "title": "通过脑图汇总研究工作",
+    "intro": "点击下方的「研究示例」。先看父节点汇总的结论，再展开「问题一 → 方向一」，对照两条思路怎样得到同一个结果。",
+    "summary": "点击下方的「研究示例」。先看父节点汇总的结论，再展开「问题一 → 方向一」，对照两条思路怎样得到同一个结果。",
+    "question": "",
+    "progress": "",
+    "findings": [],
+    "personal_findings": [],
+    "next_actions": [],
+    "personal_next_step": "",
+    "boundaries": [],
+    "process_flow": null,
+    "reference_links": [],
+    "related_ids": [
+      "zh-example-study"
+    ],
+    "related_files": [
+      {
+        "id": "zh-guide",
+        "title": "模板导读",
+        "description": "从脑图找到结论、材料和未完成的探索。"
+      }
+    ],
+    "status_note": "收起分支后，仍可从父节点查看汇总。",
+    "evidence_type": "示例"
+  },
+  "changes": {},
+  "previous": {
+    "schema_version": 2,
+    "base": {
+      "title": "通过脑图汇总研究工作",
+      "intro": "点击下方的「研究示例」。先看父节点汇总的结论，再展开「问题一 → 方向一」，对照两条思路怎样得到同一个结果。",
+      "summary": "点击下方的「研究示例」。先看父节点汇总的结论，再展开「问题一 → 方向一」，对照两条思路怎样得到同一个结果。",
+      "question": "",
+      "progress": "",
+      "findings": [],
+      "personal_findings": [],
+      "next_actions": [],
+      "personal_next_step": "",
+      "boundaries": [],
+      "process_flow": null,
+      "reference_links": [],
+      "related_ids": [
+        "zh-example-study"
+      ],
+      "related_files": [
+        {
+          "id": "zh-guide",
+          "title": "模板导读",
+          "description": "从脑图找到结论、材料和未完成的探索。"
+        }
+      ],
+      "status_note": "收起分支后，仍可从父节点查看汇总。",
+      "evidence_type": "示例"
+    },
+    "changes": {
+      "related_ids": []
+    }
+  },
+  "revision": 2,
+  "updated_at": "2026-12-15T09:11:48.061Z",
+  "edit_history": [
+    {
+      "kind": "edit",
+      "project": "zh-example-workbench-guide",
+      "nodeId": "zh-map",
+      "title": "通过脑图汇总研究工作",
+      "description": "关联节点",
+      "data": {
+        "base": [],
+        "changes": [
+          [
+            "related_ids",
+            [],
+            [
+              []
+            ]
+          ]
+        ],
+        "revision": 1
+      },
+      "id": "56a44ab5-351f-5191-be22-2c2f54327188",
+      "date": "2026-12-15T09:05:43.591Z"
+    },
+    {
+      "kind": "edit",
+      "project": "zh-example-workbench-guide",
+      "nodeId": "zh-map",
+      "title": "通过脑图汇总研究工作",
+      "description": "关联节点",
+      "data": {
+        "base": [],
+        "changes": [
+          [
+            "related_ids",
+            [
+              []
+            ],
+            []
+          ]
+        ],
+        "revision": 2
+      },
+      "id": "9aaca933-0fa6-55ec-a5cc-122a4bb56c6a",
+      "date": "2026-12-15T09:11:48.061Z"
+    }
+  ]
+}

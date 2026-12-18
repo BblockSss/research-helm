@@ -1,0 +1,29 @@
+{
+  "schema_version": 3,
+  "previous": 2,
+  "revision": 3,
+  "parent_sha256": "6071dd9ae51983fa59151e1fb924442b800fba9a039338d7af4ed9189a7bbf1b",
+  "date": "2026-12-15T14:40:11.048Z",
+  "changes": [
+    {
+      "id": "zh-example-study",
+      "field": "intro",
+      "value": "这里展示利用思维导图组织研究工作的例子。把研究问题拆成不同方向，沿各条思路展开探索，再把结论逐级汇总。",
+      "before": "这里展示利用思维导图组织研究工作的例子，即把研究问题拆成不同方向，沿各条思路展开探索，再把结论逐级汇总。收起分支可以看全貌，展开分支可以追溯方法和依据。",
+      "had": true,
+      "input_marks": [
+        {
+          "key": "[\"edit\",\"zh-example-study\",\"intro\"]",
+          "value": "[\"这里展示利用思维导图组织研究工作的例子，即把研究问题拆成不同方向，沿各条思路展开探索，再把结论逐级汇总。收起分支可以看全貌，展开分支可以追溯方法和依据。\",\"这里展示利用思维导图组织研究工作的例子。把研究问题拆成不同方向，沿各条思路展开探索，再把结论逐级汇总。\"]",
+          "personal": true,
+          "before": null
+        }
+      ]
+    }
+  ],
+  "review_node": "zh-example-study",
+  "review_title": "研究示例",
+  "review_epoch_node": "zh-example-study",
+  "reorder_review": true,
+  "sha256": "a6070b3de9ed324cc4e3786cb1a905f1bde6a56eb77e1ff828c0a8e0d004846d"
+}

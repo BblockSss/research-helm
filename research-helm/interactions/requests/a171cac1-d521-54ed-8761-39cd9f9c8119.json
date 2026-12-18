@@ -1,0 +1,27 @@
+{
+  "schema_version": 1,
+  "id": "a171cac1-d521-54ed-8761-39cd9f9c8119",
+  "revision": 1,
+  "kind": "request",
+  "project_id": "zh-example-workbench-guide",
+  "node_id": "zh-explore-one",
+  "node_title": "探索一",
+  "created_at": "2026-12-15T08:07:03.299Z",
+  "updated_at": "2026-12-15T08:07:03.299Z",
+  "deleted": false,
+  "body": "【示例提问】数据一和数据二都有 2 和 6，为什么结果不同？",
+  "request_type": "task",
+  "target_changes": [],
+  "context": {
+    "id": "zh-explore-one",
+    "parent": "zh-q-two",
+    "title": "探索一",
+    "question": "",
+    "summary": "两份记录中的数值相同，为什么合并均值不同？在「AI 任务」里查看提问和示例回答。",
+    "source_ids": [
+      "zh-data-one",
+      "zh-data-two",
+      "zh-note-two"
+    ]
+  }
+}

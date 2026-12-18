@@ -1,0 +1,66 @@
+{
+  "schema_version": 3,
+  "previous": 18,
+  "revision": 19,
+  "parent_sha256": "ea7b75bb16f60d48901d52c31b3be653c83fc4446aa95abd2972502dfd45ed86",
+  "date": "2026-12-15T15:24:59.115Z",
+  "changes": [
+    {
+      "id": "en-example-study",
+      "field": "findings",
+      "value": [
+        {
+          "title": "Result 1",
+          "text": "Direction 1 takes two approaches. An analytical derivation and a numerical calculation give the same answer.",
+          "status": "VERIFIED",
+          "source_ids": [
+            "en-proof-one",
+            "en-data-one"
+          ]
+        },
+        {
+          "title": "Result 2",
+          "text": "Direction 2 changes the conditions and finds that the original conclusion no longer holds.",
+          "status": "VERIFIED",
+          "source_ids": [
+            "en-data-one",
+            "en-data-two"
+          ]
+        }
+      ],
+      "before": [
+        {
+          "title": "Result 1",
+          "text": "Direction 1 takes two approaches. An analytical derivation and a numerical calculation give the same answer.",
+          "status": "VERIFIED",
+          "source_ids": [
+            "en-proof-one",
+            "en-proof-two"
+          ]
+        },
+        {
+          "title": "Result 2",
+          "text": "Direction 2 changes the conditions and finds that the original conclusion no longer holds.",
+          "status": "VERIFIED",
+          "source_ids": [
+            "en-data-one",
+            "en-data-two"
+          ]
+        }
+      ],
+      "had": true,
+      "input_marks": [
+        {
+          "key": "[\"project\",\"en-example-study\",\"findings\"]",
+          "before": null,
+          "value": "b94c170893230bb11d39647a1b8ed4f64e67d3f4c35b9017ab4fd8b40a958942"
+        }
+      ]
+    }
+  ],
+  "review_node": "en-example-study",
+  "review_title": "Research Example",
+  "review_epoch_node": "en-example-study",
+  "reorder_review": true,
+  "sha256": "0a6ab5e4f6e83d4a55efcb903d222fdb11922d28f1f777571fe1644a71ce5bb3"
+}

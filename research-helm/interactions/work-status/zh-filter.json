@@ -1,0 +1,14 @@
+{
+  "schema_version": 1,
+  "kind": "work-status",
+  "revision": 1,
+  "node_id": "zh-filter",
+  "project_id": "zh-example-workbench-guide",
+  "base_work_status": "TODO",
+  "work_status": "TODO",
+  "extra_tags": [
+    "WORKING",
+    "OPEN"
+  ],
+  "updated_at": "2026-12-15T08:57:44.959Z"
+}

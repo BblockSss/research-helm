@@ -1,0 +1,29 @@
+{
+  "schema_version": 3,
+  "previous": 1,
+  "revision": 2,
+  "parent_sha256": "d637c51c4eb4a23f4eb1f0bb78cadea253b3e3f4d3d6c87fb23bf1296e0f52bd",
+  "date": "2026-12-15T14:38:34.235Z",
+  "changes": [
+    {
+      "id": "en-storage-demo",
+      "field": "intro",
+      "value": "Notes, AI tasks and change history usually take up little space. You can still clear records manually in Storage.\n\nSelect Storage at the top to see how much space each category uses. Select Preview Cleanup to see which records will be removed. You cannot undo cleanup in the browser, so back up important records first.\n\nIn addition to manual cleanup, you can ask the web assistant to clear records as needed. The system deletes them only after you confirm in the browser.",
+      "before": "Notes, AI tasks and change history usually occupy very little disk space. You can clear these records manually in Storage.\n\nSelect Storage at the top to see how much space each category uses. Select Preview Cleanup to see which records will be removed. You cannot undo cleanup in the browser, so back up important records first.\n\nYou can also ask the web assistant to filter records and submit a cleanup request. Records are deleted only after you confirm in the browser.",
+      "had": true,
+      "input_marks": [
+        {
+          "key": "[\"edit\",\"en-storage-demo\",\"intro\"]",
+          "value": "[\"Notes, AI tasks and change history usually occupy very little disk space. You can clear these records manually in Storage.\\n\\nSelect Storage at the top to see how much space each category uses. Select Preview Cleanup to see which records will be removed. You cannot undo cleanup in the browser, so back up important records first.\\n\\nYou can also ask the web assistant to filter records and submit a cleanup request. Records are deleted only after you confirm in the browser.\",\"Notes, AI tasks and change history usually take up little space. You can still clear records manually in Storage.\\n\\nSelect Storage at the top to see how much space each category uses. Select Preview Cleanup to see which records will be removed. You cannot undo cleanup in the browser, so back up important records first.\\n\\nIn addition to manual cleanup, you can ask the web assistant to clear records as needed. The system deletes them only after you confirm in the browser.\"]",
+          "personal": true,
+          "before": null
+        }
+      ]
+    }
+  ],
+  "review_node": "en-storage-demo",
+  "review_title": "Storage",
+  "review_epoch_node": "en-storage-demo",
+  "reorder_review": true,
+  "sha256": "16795560d5797ab2746695077c937393d9fda37e1a7c145e9c5233ab9c96d820"
+}

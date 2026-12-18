@@ -1,0 +1,42 @@
+{
+  "schema_version": 3,
+  "previous": 4,
+  "revision": 5,
+  "parent_sha256": "ad96df94e0b881f0e5ab84fb453684a23515263c40bd460ee75602d2fb8e563f",
+  "date": "2026-12-15T14:46:40.270Z",
+  "changes": [
+    {
+      "id": "zh-filter",
+      "field": "intro",
+      "value": "标签可以帮你标明节点内容或研究结果的性质，方便筛选和查找。\n\nWORKING 表示正在推进，TODO 表示有明确的待办，OPEN 表示问题仍开放。这个节点同时带有三个标签。\n\n标签含义仅供参考，可按需标记。",
+      "before": "给节点加上标签，方便从脑图中找出正在推进的工作（WORKING）、待办事项（TODO）和尚未解决的问题（OPEN）。",
+      "had": true,
+      "input_marks": [
+        {
+          "key": "[\"project\",\"zh-filter\",\"intro\"]",
+          "before": "ea768937f8f297a9824fa89a297acf1ffaea5a3ec5269170494651e6a71854be",
+          "value": "614315097fa7dee7eb5e87e477c5ed51f74a623c040eca2bc147bbbb3e0b784c"
+        }
+      ]
+    },
+    {
+      "id": "zh-filter",
+      "field": "summary",
+      "value": "标签可以帮你标明节点内容或研究结果的性质，方便筛选和查找。\n\nWORKING 表示正在推进，TODO 表示有明确的待办，OPEN 表示问题仍开放。这个节点同时带有三个标签。\n\n标签含义仅供参考，可按需标记。",
+      "before": "给节点加上标签，方便从脑图中找出正在推进的工作（WORKING）、待办事项（TODO）和尚未解决的问题（OPEN）。",
+      "had": true,
+      "input_marks": [
+        {
+          "key": "[\"project\",\"zh-filter\",\"summary\"]",
+          "before": "ea768937f8f297a9824fa89a297acf1ffaea5a3ec5269170494651e6a71854be",
+          "value": "614315097fa7dee7eb5e87e477c5ed51f74a623c040eca2bc147bbbb3e0b784c"
+        }
+      ]
+    }
+  ],
+  "review_node": "zh-filter",
+  "review_title": "节点标签",
+  "review_epoch_node": "zh-filter",
+  "reorder_review": true,
+  "sha256": "21df78b1fe5d2be9fc35cc0c916970dc0b23175ee91e6825cf5265b4ef16e635"
+}

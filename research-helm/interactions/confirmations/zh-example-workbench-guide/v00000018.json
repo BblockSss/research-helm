@@ -1,0 +1,72 @@
+{
+  "schema_version": 3,
+  "previous": 17,
+  "revision": 18,
+  "parent_sha256": "f347f429893f769bdad0df25c0de3b493d893a958accfd0210a9e03915716092",
+  "date": "2026-12-15T15:21:54.325Z",
+  "changes": [
+    {
+      "id": "zh-example-study",
+      "field": "intro",
+      "value": "这里用「问题一」「方向一」「思路一」等通用名称，展示一个研究项目在脑图中的样子。\n\n在同一张脑图里，既能看到已有的结论和依据，也能看到这些结论引出了哪些新问题，研究又进展到了哪一步。",
+      "before": "这里展示利用思维导图组织研究工作的例子。把研究问题拆成不同方向，沿各条思路展开探索，再把结论逐级汇总。",
+      "had": true,
+      "input_marks": [
+        {
+          "key": "[\"project\",\"zh-example-study\",\"intro\"]",
+          "before": null,
+          "value": "a58df9c56dc40c1bdba02ed3b044a3d88d41bbdba54c6b44f8fb76195b9a6b79"
+        }
+      ]
+    },
+    {
+      "id": "zh-example-study",
+      "field": "next_actions",
+      "value": [
+        {
+          "text": "「探索二」中记录的预测还有待验证。",
+          "origin": "source",
+          "source_ids": [
+            "zh-note-two"
+          ]
+        }
+      ],
+      "before": [
+        {
+          "text": "沿着「探索二」检验这项解释，再把结论补到「问题二」。",
+          "origin": "source",
+          "source_ids": [
+            "zh-note-two"
+          ]
+        }
+      ],
+      "had": true,
+      "input_marks": [
+        {
+          "key": "[\"project\",\"zh-example-study\",\"next_actions\"]",
+          "before": null,
+          "value": "4ea1af8cab0b57979781ee644fc31f10670793407e0d82cbe249772b8a19ff02"
+        }
+      ]
+    },
+    {
+      "id": "zh-example-study",
+      "field": "summary",
+      "value": "这里用「问题一」「方向一」「思路一」等通用名称，展示一个研究项目在脑图中的样子。\n\n在同一张脑图里，既能看到已有的结论和依据，也能看到这些结论引出了哪些新问题，研究又进展到了哪一步。",
+      "before": "这里展示利用思维导图组织研究工作的例子，即把研究问题拆成不同方向，沿各条思路展开探索，再把结论逐级汇总。收起分支可以看全貌，展开分支可以追溯方法和依据。",
+      "had": true,
+      "input_marks": [
+        {
+          "key": "[\"project\",\"zh-example-study\",\"summary\"]",
+          "before": null,
+          "value": "a58df9c56dc40c1bdba02ed3b044a3d88d41bbdba54c6b44f8fb76195b9a6b79"
+        }
+      ]
+    }
+  ],
+  "review_node": "zh-example-study",
+  "review_title": "研究示例",
+  "review_epoch_node": "zh-example-study",
+  "reorder_review": true,
+  "sha256": "30d58c6199f039a679749b47b46ad3a08ecfb5c88f3f6a134f41f6bd3ac5caf2"
+}

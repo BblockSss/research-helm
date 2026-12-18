@@ -1,0 +1,11 @@
+{
+  "schema_version": 1,
+  "request_id": "a171cac1-d521-54ed-8761-39cd9f9c8119",
+  "request_revision": 1,
+  "status": "done",
+  "response": "【示例回答】数据一里两个数各出现两次，平均为 4。数据二里 6 出现三次，2 只出现一次，所以平均为 5。变化来自数量。",
+  "app_answer": "【示例回答】数据一里两个数各出现两次，平均为 4。数据二里 6 出现三次，2 只出现一次，所以平均为 5。变化来自数量。",
+  "updated_at": "2026-12-15T08:07:03.299Z",
+  "owner": "demo-a171cac1-d521-54ed-8761-39cd9f9c8119",
+  "answer_batch_size": 1
+}

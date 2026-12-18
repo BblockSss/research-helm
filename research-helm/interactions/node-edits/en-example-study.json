@@ -1,0 +1,187 @@
+{
+  "schema_version": 2,
+  "kind": "node-edit",
+  "node_id": "en-example-study",
+  "project_id": "en-example-workbench-guide",
+  "base": {
+    "title": "Research Example",
+    "intro": "This example shows how to organize research in a mind map. Divide the question into directions, explore each approach and summarize the findings at each level. Collapse branches for an overview or expand them to trace the methods and evidence.",
+    "summary": "This example shows how to organize research in a mind map. Divide the question into directions, explore each approach and summarize the findings at each level. Collapse branches for an overview or expand them to trace the methods and evidence.",
+    "question": "Question 1 asks what happens under different conditions. Question 2 asks why the results differ.",
+    "progress": "Question 1 has two results. Question 2 offers an explanation that remains to be tested.",
+    "findings": [
+      {
+        "title": "Result 1",
+        "text": "Direction 1 takes two approaches. An analytical derivation and a numerical calculation give the same answer.",
+        "status": "VERIFIED",
+        "source_ids": [
+          "en-proof-one",
+          "en-proof-two"
+        ]
+      },
+      {
+        "title": "Result 2",
+        "text": "Direction 2 changes the conditions and finds that the original conclusion no longer holds.",
+        "status": "VERIFIED",
+        "source_ids": [
+          "en-data-one",
+          "en-data-two"
+        ]
+      }
+    ],
+    "personal_findings": [],
+    "next_actions": [
+      {
+        "text": "Test this explanation in Exploration 2 and add the conclusion to Question 2.",
+        "origin": "source",
+        "source_ids": [
+          "en-note-two"
+        ]
+      }
+    ],
+    "personal_next_step": "",
+    "boundaries": [],
+    "process_flow": null,
+    "reference_links": [],
+    "related_ids": [
+      "en-q-one",
+      "en-q-two"
+    ],
+    "related_files": [
+      {
+        "id": "en-proof-one",
+        "title": "Derivation 1",
+        "description": "Condition 1, the analytical derivation and Result 1."
+      },
+      {
+        "id": "en-proof-two",
+        "title": "Derivation 2",
+        "description": "The weighted result under Condition 2."
+      },
+      {
+        "id": "en-note-two",
+        "title": "Notes 2",
+        "description": "Differences and conditions to check next."
+      },
+      {
+        "id": "en-data-one",
+        "title": "Data 1",
+        "description": "Sample inputs with two occurrences of each value."
+      },
+      {
+        "id": "en-data-two",
+        "title": "Data 2",
+        "description": "Sample inputs with different counts for the two values."
+      }
+    ],
+    "status_note": "The verification label applies only to the example materials.",
+    "evidence_type": "Example"
+  },
+  "changes": {
+    "intro": "Here is an example of organizing research in a mind map. Break the question down into directions, explore the approaches and summarize the findings at each level."
+  },
+  "previous": {
+    "schema_version": 2,
+    "base": {
+      "title": "Research Example",
+      "intro": "This example shows how to organize research in a mind map. Divide the question into directions, explore each approach and summarize the findings at each level. Collapse branches for an overview or expand them to trace the methods and evidence.",
+      "summary": "This example shows how to organize research in a mind map. Divide the question into directions, explore each approach and summarize the findings at each level. Collapse branches for an overview or expand them to trace the methods and evidence.",
+      "question": "Question 1 asks what happens under different conditions. Question 2 asks why the results differ.",
+      "progress": "Question 1 has two results. Question 2 offers an explanation that remains to be tested.",
+      "findings": [
+        {
+          "title": "Result 1",
+          "text": "Direction 1 takes two approaches. An analytical derivation and a numerical calculation give the same answer.",
+          "status": "VERIFIED",
+          "source_ids": [
+            "en-proof-one",
+            "en-proof-two"
+          ]
+        },
+        {
+          "title": "Result 2",
+          "text": "Direction 2 changes the conditions and finds that the original conclusion no longer holds.",
+          "status": "VERIFIED",
+          "source_ids": [
+            "en-data-one",
+            "en-data-two"
+          ]
+        }
+      ],
+      "personal_findings": [],
+      "next_actions": [
+        {
+          "text": "Test this explanation in Exploration 2 and add the conclusion to Question 2.",
+          "origin": "source",
+          "source_ids": [
+            "en-note-two"
+          ]
+        }
+      ],
+      "personal_next_step": "",
+      "boundaries": [],
+      "process_flow": null,
+      "reference_links": [],
+      "related_ids": [
+        "en-q-one",
+        "en-q-two"
+      ],
+      "related_files": [
+        {
+          "id": "en-proof-one",
+          "title": "Derivation 1",
+          "description": "Condition 1, the analytical derivation and Result 1."
+        },
+        {
+          "id": "en-proof-two",
+          "title": "Derivation 2",
+          "description": "The weighted result under Condition 2."
+        },
+        {
+          "id": "en-note-two",
+          "title": "Notes 2",
+          "description": "Differences and conditions to check next."
+        },
+        {
+          "id": "en-data-one",
+          "title": "Data 1",
+          "description": "Sample inputs with two occurrences of each value."
+        },
+        {
+          "id": "en-data-two",
+          "title": "Data 2",
+          "description": "Sample inputs with different counts for the two values."
+        }
+      ],
+      "status_note": "The verification label applies only to the example materials.",
+      "evidence_type": "Example"
+    },
+    "changes": {}
+  },
+  "revision": 1,
+  "updated_at": "2026-12-15T12:35:37.034Z",
+  "edit_history": [
+    {
+      "kind": "edit",
+      "project": "en-example-workbench-guide",
+      "nodeId": "en-example-study",
+      "title": "Research Example",
+      "description": "Description",
+      "data": {
+        "base": [],
+        "changes": [
+          [
+            "intro",
+            [],
+            [
+              "Here is an example of organizing research in a mind map. Break the question down into directions, explore the approaches and summarize the findings at each level."
+            ]
+          ]
+        ],
+        "revision": 1
+      },
+      "id": "0d89ad10-ee1f-5a57-bba5-d2eea1e3c62a",
+      "date": "2026-12-15T12:35:37.034Z"
+    }
+  ]
+}

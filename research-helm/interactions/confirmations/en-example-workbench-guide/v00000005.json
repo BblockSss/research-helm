@@ -1,0 +1,42 @@
+{
+  "schema_version": 3,
+  "previous": 4,
+  "revision": 5,
+  "parent_sha256": "b3e74dd31a1c00e39c19af7123ea5bbaee2c60c5e05db51f42e090f633628446",
+  "date": "2026-12-15T14:46:40.270Z",
+  "changes": [
+    {
+      "id": "en-filter",
+      "field": "intro",
+      "value": "Use tags to describe a node or a research result and make it easier to find.\n\nWORKING indicates work in progress, TODO marks an action and OPEN indicates an unresolved question. This node has all three tags.\n\nUse these suggested meanings or choose your own.",
+      "before": "Tag nodes to find work in progress (WORKING), tasks (TODO) and unresolved questions (OPEN) on the map.",
+      "had": true,
+      "input_marks": [
+        {
+          "key": "[\"project\",\"en-filter\",\"intro\"]",
+          "before": "74cd9fad4e30c725e911d5ffc95f4c2cde14c5ab34bb98582e4304831e7b7c5a",
+          "value": "e85dd4787ac71f1101de56db762f7b350f1ade4b92ed04588b0097d9a6587474"
+        }
+      ]
+    },
+    {
+      "id": "en-filter",
+      "field": "summary",
+      "value": "Use tags to describe a node or a research result and make it easier to find.\n\nWORKING indicates work in progress, TODO marks an action and OPEN indicates an unresolved question. This node has all three tags.\n\nUse these suggested meanings or choose your own.",
+      "before": "Tag nodes to find work in progress (WORKING), tasks (TODO) and unresolved questions (OPEN) on the map.",
+      "had": true,
+      "input_marks": [
+        {
+          "key": "[\"project\",\"en-filter\",\"summary\"]",
+          "before": "74cd9fad4e30c725e911d5ffc95f4c2cde14c5ab34bb98582e4304831e7b7c5a",
+          "value": "e85dd4787ac71f1101de56db762f7b350f1ade4b92ed04588b0097d9a6587474"
+        }
+      ]
+    }
+  ],
+  "review_node": "en-filter",
+  "review_title": "Node Tags",
+  "review_epoch_node": "en-filter",
+  "reorder_review": true,
+  "sha256": "7c8d24515b4fdcf6e5ab9c14fa2d2e9d6dc03bdfa7d605c18abe8e0ed34ea505"
+}

@@ -1,0 +1,230 @@
+/* The basic service supplies metadata. Only explicit actions can download or install. */
+(() => {
+  'use strict';
+  function create({build, store, refreshPage, ready, notify}) {
+    const trigger = document.getElementById('program-version');
+    const version = build.program_version;
+    store.updateVersion = build.update_configured ? version : undefined;
+    trigger.textContent = 'v' + version;
+    trigger.title = '查看版本和检查更新';
+    trigger.setAttribute('aria-label', '当前版本 v' + version + '，检查更新');
+    const dialog = document.createElement('dialog');
+    dialog.className = 'connection-panel';
+    dialog.id = 'program-update-dialog';
+    dialog.setAttribute('aria-label', '版本与更新');
+    dialog.innerHTML = '<div class="connection-row"><span class="update-current"></span>' +
+      '<div class="connection-actions"><button class="toolbar-button" id="program-check">检查更新</button>' +
+      '<button class="comment-primary" id="program-install" hidden>更新</button></div></div>' +
+      '<p class="connection-detail update-status" role="status" hidden></p>' +
+      '<div class="update-notes" hidden></div>';
+    document.body.append(dialog);
+    const check = dialog.querySelector('#program-check'), install = dialog.querySelector('#program-install');
+    const status = dialog.querySelector('.update-status'), notes = dialog.querySelector('.update-notes');
+    dialog.querySelector('.update-current').textContent = '当前版本 v' + version;
+    const details = document.createElement('details');
+    details.className = 'update-notes';
+    details.hidden = true;
+    const summary = document.createElement('summary'), reasonText = document.createElement('div');
+    details.append(summary, reasonText);
+    dialog.append(details);
+    const later = document.createElement('button');
+    later.className = 'toolbar-button';
+    later.id = 'program-later';
+    later.textContent = tr('稍后');
+    later.hidden = true;
+    install.before(later);
+    const successKey = 'program-updated:' + location.pathname;
+    try {
+      if (sessionStorage.getItem(successKey) === version) {
+        sessionStorage.removeItem(successKey);
+        setTimeout(() => notify(tr('已更新至 v') + version), 300);
+      }
+    } catch (_) { /* The version label is still available. */ }
+
+    let target = null, staged = null, pending = '', complete = false;
+    let available = null, lastCheck = 0;
+    function badge() {
+      trigger.classList.toggle('has-update', Boolean(available));
+      trigger.title = available ? tr('可更新至 v{}', available.version) : tr('查看版本和检查更新');
+      trigger.setAttribute('aria-label', available ?
+        tr('当前版本 v{}，可更新至 v{}，查看更新说明', version, available.version) :
+        tr('当前版本 v{}，检查更新', version));
+    }
+    tr.onLanguage(badge);
+    function updateNotice(row) {
+      if (!build.update_configured || !row || row.current !== version || complete ||
+          !Number.isSafeInteger(row.checked_at) || row.checked_at <= lastCheck ||
+          typeof row.version !== 'string' || !/^\d{1,6}(\.\d{1,6}){1,2}$/.test(row.version) ||
+          row.available !== newer(row.version, version)) return;
+      if (row.available && (typeof row.notes !== 'string' || !/^[0-9a-f]{64}$/.test(row.digest))) return;
+      lastCheck = row.checked_at;
+      available = row.available ? row : null;
+      badge();
+    }
+    function position() {
+      if (!dialog.open) return;
+      const anchor = trigger.getBoundingClientRect();
+      const left = Math.max(8, Math.min(anchor.left, innerWidth - dialog.offsetWidth - 8));
+      dialog.style.left = left + 'px';
+      dialog.style.top = anchor.bottom + 'px';
+      dialog.style.maxHeight = Math.max(0, innerHeight - anchor.bottom - 8) + 'px';
+    }
+    function message(text, error = false) {
+      status.textContent = text;
+      status.hidden = !text;
+      status.dataset.error = String(error);
+      position();
+    }
+    function lock(action) {
+      pending = action;
+      check.disabled = later.disabled = install.disabled = Boolean(action);
+    }
+    function newer(a, b) {
+      const left = a.split('.').map(Number), right = b.split('.').map(Number);
+      for (let i=0; i<3; i++) {
+        const diff = (left[i] || 0) - (right[i] || 0);
+        if (diff) return diff > 0;
+      }
+      return false;
+    }
+    function offer(update, downloaded, warning = '') {
+      target = update;
+      install.hidden = false;
+      check.hidden = false;
+      later.hidden = !downloaded;
+      install.textContent = downloaded ? tr('重启程序并更新') : tr('下载更新');
+      notes.textContent = (update.notes || '').trim();
+      notes.hidden = !notes.textContent;
+      const text = downloaded ?
+        'v' + update.version + tr(' 已下载。请先保存编辑并关闭其他舰桥页面。重启后当前页面会自动刷新，计算机不会重启。') :
+        tr('发现新版本 v') + update.version + '。' + (staged ? tr('已下载的 v') + staged.version + tr(' 将保留到新版下载并校验成功。') : '');
+      message(warning + text, Boolean(warning));
+    }
+    function reset() {
+      details.hidden = true;
+      target = null;
+      check.hidden = false;
+      later.hidden = install.hidden = notes.hidden = true;
+      message('');
+    }
+    function close() {
+      if (pending) return;
+      if (complete && ready()) { refreshPage(); return; }
+      dialog.close();
+      complete = false;
+      reset();
+    }
+    trigger.setAttribute('aria-expanded', 'false');
+    trigger.addEventListener('click', async () => {
+      dialog.showModal();
+      trigger.setAttribute('aria-expanded', 'true');
+      position();
+      if (!build.update_configured) return;
+      lock('opening');
+      try {
+        const cached = await store.pendingProgramUpdate();
+        if (cached !== undefined) staged = cached;
+      } catch (_) { /* Checking again remains possible if local metadata is unavailable. */ }
+      finally { lock(''); }
+      if (staged?.current !== version || !newer(staged.version, version)) staged = null;
+      if (available) {
+        const useLocal = staged && (newer(staged.version, available.version) ||
+          (available.version === staged.version && available.digest === staged.digest));
+        offer(useLocal ? staged : available, Boolean(useLocal));
+      } else if (staged) offer(staged, true);
+    });
+    dialog.addEventListener('close', () => trigger.setAttribute('aria-expanded', 'false'));
+    window.addEventListener('resize', position);
+    window.addEventListener('scroll', position, {passive:true});
+    new ResizeObserver(position).observe(dialog);
+    ResearchDismiss.bind(dialog, close);
+    window.addEventListener('beforeunload', event => {
+      if (pending === 'install' || pending === 'download') { event.preventDefault(); event.returnValue = ''; }
+    });
+    async function run(action) {
+      if (pending) return;
+      if (complete) {
+        if (ready()) refreshPage();
+        else message(tr('请先保存编辑并等待任务结束，再重新载入网页。'), true);
+        return;
+      }
+      if (!build.update_configured) {
+        message(tr('当前版本尚未配置发布仓库。配置后即可检查更新。'));
+        return;
+      }
+      if (action === 'install' && !ready()) {
+        message(tr('请先保存编辑并等待任务结束，再点击“重启程序并更新”。更新包已保留。'), true);
+        return;
+      }
+      if (action === 'check') reset();
+      details.hidden = true;
+      lock(action);
+      message({check:tr('正在检查更新…'),download:tr('正在下载 v') + target?.version + tr('，请保持页面打开…'),
+        install:tr('正在检查工作区和可用空间…')}[action]);
+      try {
+        if (!store.ready) {
+          await store.connect();
+          if (action === 'check') {
+            const cached = await store.pendingProgramUpdate().catch(() => null);
+            staged = cached?.current === version && newer(cached.version, version) ? cached : null;
+          }
+        }
+        const result = await store.launchRequest('program-update', {
+          action, current:version, version:target?.version, digest:target?.digest
+        }, message);
+        if (action === 'check') updateNotice({...result, current:version});
+        if (action === 'download') {
+          staged = result;
+          offer(result, true);
+        } else if (action === 'install') {
+          complete = true;
+          available = null;
+          badge();
+          check.hidden = later.hidden = notes.hidden = true;
+          install.textContent = tr('重新载入');
+          message(tr('已更新至 v') + result.version + tr('，正在刷新页面…'));
+          try { sessionStorage.setItem(successKey, result.version); } catch (_) {}
+          lock('');
+          refreshPage();
+        } else if (result.available && (!staged || newer(result.version, staged.version) ||
+                   (result.version === staged.version && result.digest !== staged.digest))) {
+          offer(result, false);
+        } else if (staged) offer(staged, true);
+        else message(tr('当前已是最新版本。'));
+      } catch (error) {
+        const reason = error.name === 'AbortError' ? tr('已取消连接。') : error.message;
+        if (error.reload) {
+          reset();
+          complete = true;
+          check.hidden = true;
+          install.hidden = false;
+          install.textContent = tr('重新载入');
+          message(reason, true);
+        } else if (error.detail) {
+          if (error.recovery) reset();
+          notes.hidden = true;
+          summary.textContent = error.recovery ? tr('查看恢复说明') : tr('查看详情');
+          reasonText.textContent = error.detail;
+          details.open = details.hidden = false;
+          message(reason, true);
+        } else if (action === 'install' && error.redownload) {
+          staged = null;
+          check.hidden = later.hidden = false;
+          install.textContent = tr('重新下载');
+          message(reason, true);
+        } else if (staged && action !== 'install') offer(staged, true, reason + ' ');
+        else {
+          if (action === 'download') install.textContent = tr('重新下载');
+          message(reason, true);
+        }
+      } finally {
+        lock('');
+      }
+    }
+    later.addEventListener('click', close);
+    check.addEventListener('click', () => run('check'));
+    install.addEventListener('click', () => run(target === staged ? 'install' : 'download'));
+    return updateNotice;
+  }
+  globalThis.ResearchProgramUpdate = {create};
+})();

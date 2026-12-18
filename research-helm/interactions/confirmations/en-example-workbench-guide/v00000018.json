@@ -1,0 +1,72 @@
+{
+  "schema_version": 3,
+  "previous": 17,
+  "revision": 18,
+  "parent_sha256": "c7f81e54f3e3b308072095840a314d3d6a83f68e8fe6e29ba769f437f015cafe",
+  "date": "2026-12-15T15:21:54.325Z",
+  "changes": [
+    {
+      "id": "en-example-study",
+      "field": "intro",
+      "value": "This example uses generic labels such as Question 1, Direction 1 and Approach 1 to show how a research project might look on the map.\n\nThe same map shows what you have learned, the evidence behind it, the new questions it raises and how far you have come in answering them.",
+      "before": "Here is an example of organizing research in a mind map. Break the question down into directions, explore the approaches and summarize the findings at each level.",
+      "had": true,
+      "input_marks": [
+        {
+          "key": "[\"project\",\"en-example-study\",\"intro\"]",
+          "before": null,
+          "value": "31e6aa6bb624ab8a08bff2bb08c9ce8580765b850d3c1b044583be9d4600fef0"
+        }
+      ]
+    },
+    {
+      "id": "en-example-study",
+      "field": "next_actions",
+      "value": [
+        {
+          "text": "The prediction in Exploration 2 still needs to be tested.",
+          "origin": "source",
+          "source_ids": [
+            "en-note-two"
+          ]
+        }
+      ],
+      "before": [
+        {
+          "text": "Test this explanation in Exploration 2 and add the conclusion to Question 2.",
+          "origin": "source",
+          "source_ids": [
+            "en-note-two"
+          ]
+        }
+      ],
+      "had": true,
+      "input_marks": [
+        {
+          "key": "[\"project\",\"en-example-study\",\"next_actions\"]",
+          "before": null,
+          "value": "e84b41e09cf18b1851161c283fcdc6d95aaedf38636b104573e8f3bc663520bb"
+        }
+      ]
+    },
+    {
+      "id": "en-example-study",
+      "field": "summary",
+      "value": "This example uses generic labels such as Question 1, Direction 1 and Approach 1 to show how a research project might look on the map.\n\nThe same map shows what you have learned, the evidence behind it, the new questions it raises and how far you have come in answering them.",
+      "before": "This example shows how to organize research in a mind map. Divide the question into directions, explore each approach and summarize the findings at each level. Collapse branches for an overview or expand them to trace the methods and evidence.",
+      "had": true,
+      "input_marks": [
+        {
+          "key": "[\"project\",\"en-example-study\",\"summary\"]",
+          "before": null,
+          "value": "31e6aa6bb624ab8a08bff2bb08c9ce8580765b850d3c1b044583be9d4600fef0"
+        }
+      ]
+    }
+  ],
+  "review_node": "en-example-study",
+  "review_title": "Research Example",
+  "review_epoch_node": "en-example-study",
+  "reorder_review": true,
+  "sha256": "ea7b75bb16f60d48901d52c31b3be653c83fc4446aa95abd2972502dfd45ed86"
+}
