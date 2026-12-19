@@ -272,7 +272,7 @@ def process_one(root, service_instance, *, local=False):
                 raise ValueError('撤销请求格式无效')
             result['request_sha256'] = tasks.digest(request)
             if request.get('service_instance') != service_instance:
-                raise ValueError('服务已重启，此撤销未自动执行；请刷新后重新操作')
+                raise ValueError('服务已重启，此撤销未执行，请核对后重试')
             result.update(apply(root, request), status='done')
         except Exception as error:
             result['message'] = f'撤销未完成：{error}'

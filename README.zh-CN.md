@@ -42,8 +42,8 @@
 
 **环境要求：** 浏览器 + 本地目录读写权限（查看节点无需授权，授权后可创建、编辑节点，保存笔记和 AI 任务），Codex 桌面版或 Codex CLI（执行 AI 任务时需安装并登录其中一个）。当前版本需要支持 x64 应用的 Windows 系统，AI 任务仅支持 Codex。如需适配其他系统或 AI 平台，详见[「借助 AI 使用科研舰桥」第 4 条](#ai-adaptation)。科研舰桥本身免费开源。使用 AI 产生的费用取决于你使用的模型及其计费方式。
 
-1. **下载和文件组成**。下载科研舰桥完整发布包。解压后，你会看到三个文件夹和中英文两份 README。`research-helm/` 是科研舰桥的程序目录，`example-project-zh/` 和 `example-project-en/` 分别是中文和英文示例项目。打开 `research-helm/` 文件夹，其中的 `helm.html` 是科研舰桥的界面入口。
-2. **启动**。首次使用时，双击 `research-helm/Initialize.cmd`，初始化程序会自动在浏览器中打开 `helm.html`，连接当前舰桥目录，并尝试连接本机的 Codex。此后，可通过 `helm.html` 进入科研舰桥界面。在「个性化 → 语言 / Language」中可以切换中英文界面。点击界面右上角的「连接状态」可查看目录和 AI 服务的连接情况，如下图所示。连接舰桥目录后，可查看各节点保存在本地的笔记、AI 任务及回复，如需编辑页面内容，需要授权浏览器读写当前目录。使用 AI 功能，需要连接 AI 服务。如遇连接问题，可参考 [借助 AI 使用科研舰桥](#借助-ai-使用科研舰桥)，让 AI 帮你排查并修复。
+1. **下载和文件组成**。从 [Releases 页面](https://github.com/BblockSss/research-helm/releases/latest)下载科研舰桥完整发布包。解压后，你会看到三个文件夹和中英文两份 README。`research-helm/` 是科研舰桥的程序目录，`example-project-zh/` 和 `example-project-en/` 分别是中文和英文示例项目。打开 `research-helm/` 文件夹，其中的 `helm.html` 是科研舰桥的界面入口。
+2. **启动**。首次使用时，双击 `research-helm/SetupOrRepair.cmd`，程序会自动在浏览器中打开 `helm.html`，连接当前舰桥目录，并尝试连接本机的 Codex。此后，可通过 `helm.html` 进入科研舰桥界面。在「个性化 → 语言 / Language」中可以切换中英文界面。点击界面右上角的「连接状态」可查看目录和 AI 服务的连接情况，如下图所示。连接舰桥目录后，可查看各节点保存在本地的笔记、AI 任务及回复，如需编辑页面内容，需要授权浏览器读写当前目录。使用 AI 功能，需要连接 AI 服务。如遇连接问题，可参考 [借助 AI 使用科研舰桥](#借助-ai-使用科研舰桥)，让 AI 帮你排查并修复。
    <br><img src="research-helm/assets/guide/zh/connection-status.png" alt="连接状态面板中，本地文件和本机 AI 服务均显示已连接" width="386">
 
 3. **打开或新建项目**。点击首页的项目卡片即可打开示例项目。「研究项目模板」为中文示例，「Research Project Template」为英文示例。两者各自包含功能演示和研究示例，编辑互不影响。要新建项目，点击顶部项目栏最右侧的「＋」，输入项目名称，点击「创建项目」。

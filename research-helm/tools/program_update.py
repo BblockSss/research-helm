@@ -29,15 +29,17 @@ MAX_FILES = 2048
 REQUIRED = {'build.py', 'tools/program_update.py', 'tools/node_agent_launcher.py',
             'tools/node_agent.py', 'tools/workspace.py', 'tools/file_lock.py',
             'src/index.html', 'src/program-update.js', 'src/app.js', 'src/style.css'}
+SETUP = 'SetupOrRepair.cmd'
+LEGACY_SETUP = 'Initialize.cmd'
 UNIFIED_REQUIRED = REQUIRED | {
-    'Initialize.cmd', 'User-Guide.md', 'OVERVIEW_ASSISTANT.md', 'tools/start_node_agent.ps1',
+    SETUP, 'User-Guide.md', 'OVERVIEW_ASSISTANT.md', 'tools/start_node_agent.ps1',
     'tools/workspace_bridge.py', 'tools/basic_service.py', 'src/locale.js', 'src/locale-en.js',
     'src/workspace-bridge.js', 'src/interaction-store.js', 'src/interactions.js',
     'agents/project-template/Research-Project-Guide.md',
 }
 # Only the historical formats used a fixed scope. Never reinterpret an old
 # local manifest as permission to delete files elsewhere.
-OLD_TOP = {'build.py', 'Initialize.cmd', 'User-Guide.md', 'OVERVIEW_ASSISTANT.md', 'LICENSE'}
+OLD_TOP = {'build.py', LEGACY_SETUP, 'User-Guide.md', 'OVERVIEW_ASSISTANT.md', 'LICENSE'}
 OLD_DIRS = {'src', 'tools', 'agents', 'assets'}
 PROTECTED = {'data', 'interactions', 'local', 'folder for ai', 'tests', 'runtime', 'update',
              'project-memory', 'projects', 'research', 'examples', 'private', 'personal',
@@ -158,6 +160,11 @@ def validate(meta):
     require(type(meta.get('private', False)) is bool, '发布仓库授权配置无效。')
     files = meta.get('files')
     required = REQUIRED if schema == 1 else UNIFIED_REQUIRED
+    # Existing manifests and recovery journals describe the actual old name.
+    # Never alias a path when comparing, backing up or restoring its fingerprint.
+    if schema >= 2 and isinstance(files, dict) and LEGACY_SETUP in files:
+        require(SETUP not in files, '程序清单中包含两个设置入口。')
+        required = (required - {SETUP}) | {LEGACY_SETUP}
     require(isinstance(files, dict) and required.issubset(files) and len(files) <= MAX_FILES,
             '程序清单不完整或路径重复。')
     check_names(files)
@@ -240,6 +247,7 @@ def prepare(root, repository, number, *, program_tree, private=False):
     if destination.exists():
         validate(read(destination))
     files = inventory(program_tree)
+    require(SETUP in files and LEGACY_SETUP not in files, '请仅保留 SetupOrRepair.cmd 设置入口。')
     compare_files(files, inventory(root, distribution=True))
     config_path = safe_path(root, 'data/workspace.json')
     config = read(config_path) if config_path.is_file() else {}
@@ -608,7 +616,8 @@ def rollback(root, journal):
     try:
         restore(root, journal)
     except Exception as error:
-        raise RecoveryError('自动恢复未完成。已保留 local/program-backups 下的备份，请重新运行 Initialize.cmd 恢复。'
+        setup = LEGACY_SETUP if not (root/SETUP).exists() and (root/LEGACY_SETUP).is_file() else SETUP
+        raise RecoveryError(f'自动恢复未完成。已保留 local/program-backups 下的备份，请重新运行 {setup} 恢复。'
                          + str(error)) from error
 
 
@@ -826,7 +835,7 @@ def install(root, old, meta, payload, journal, progress):
         require(digest(page_path(root).read_bytes()) == page_sha, '备份期间网页已变化，请重试。')
         plan['phase'] = 'installing'
         write(journal,encode(plan))
-        progress('正在安装 v' + meta['version'] + '…')
+        progress('正在安装 v' + '.'.join(map(str, version(meta['version']))) + '…')
         for name in changes:
             path = check_location(root,name)
             require((digest(path.read_bytes()) if path.exists() else None)==old['files'].get(name),

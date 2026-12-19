@@ -3,11 +3,12 @@
   'use strict';
   function create({build, store, refreshPage, ready, notify}) {
     const trigger = document.getElementById('program-version');
+    // Preserve the manifest spelling for requests, receipts and staged downloads.
     const version = build.program_version;
+    const full = value => /^\d+\.\d+$/.test(value) ? value + '.0' : value;
+    const current = full(version);
     store.updateVersion = build.update_configured ? version : undefined;
-    trigger.textContent = 'v' + version;
-    trigger.title = '查看版本和检查更新';
-    trigger.setAttribute('aria-label', '当前版本 v' + version + '，检查更新');
+    trigger.textContent = 'v' + version.split('.').slice(0,2).join('.');
     const dialog = document.createElement('dialog');
     dialog.className = 'connection-panel';
     dialog.id = 'program-update-dialog';
@@ -20,7 +21,7 @@
     document.body.append(dialog);
     const check = dialog.querySelector('#program-check'), install = dialog.querySelector('#program-install');
     const status = dialog.querySelector('.update-status'), notes = dialog.querySelector('.update-notes');
-    dialog.querySelector('.update-current').textContent = '当前版本 v' + version;
+    const currentLabel = dialog.querySelector('.update-current');
     const details = document.createElement('details');
     details.className = 'update-notes';
     details.hidden = true;
@@ -37,7 +38,7 @@
     try {
       if (sessionStorage.getItem(successKey) === version) {
         sessionStorage.removeItem(successKey);
-        setTimeout(() => notify(tr('已更新至 v') + version), 300);
+        setTimeout(() => notify(tr('已更新至 v') + current), 300);
       }
     } catch (_) { /* The version label is still available. */ }
 
@@ -45,11 +46,13 @@
     let available = null, lastCheck = 0;
     function badge() {
       trigger.classList.toggle('has-update', Boolean(available));
-      trigger.title = available ? tr('可更新至 v{}', available.version) : tr('查看版本和检查更新');
+      currentLabel.textContent = tr('当前版本 v{}', current);
+      trigger.title = currentLabel.textContent + (available ? ' · ' + tr('可更新至 v{}', full(available.version)) : '');
       trigger.setAttribute('aria-label', available ?
-        tr('当前版本 v{}，可更新至 v{}，查看更新说明', version, available.version) :
-        tr('当前版本 v{}，检查更新', version));
+        tr('当前版本 v{}，可更新至 v{}，查看更新说明', current, full(available.version)) :
+        tr('当前版本 v{}，检查更新', current));
     }
+    badge();
     tr.onLanguage(badge);
     function updateNotice(row) {
       if (!build.update_configured || !row || row.current !== version || complete ||
@@ -96,8 +99,9 @@
       notes.textContent = (update.notes || '').trim();
       notes.hidden = !notes.textContent;
       const text = downloaded ?
-        'v' + update.version + tr(' 已下载。请先保存编辑并关闭其他舰桥页面。重启后当前页面会自动刷新，计算机不会重启。') :
-        tr('发现新版本 v') + update.version + '。' + (staged ? tr('已下载的 v') + staged.version + tr(' 将保留到新版下载并校验成功。') : '');
+        'v' + full(update.version) + tr(' 已下载。请先保存编辑并关闭其他舰桥页面。重启后当前页面会自动刷新，计算机不会重启。') :
+        tr('发现新版本 v') + full(update.version) + (document.documentElement.lang==='en' ? '.' : '。') +
+        (staged ? tr('已下载的 v') + full(staged.version) + tr(' 将保留到新版下载并校验成功。') : '');
       message(warning + text, Boolean(warning));
     }
     function reset() {
@@ -159,7 +163,7 @@
       if (action === 'check') reset();
       details.hidden = true;
       lock(action);
-      message({check:tr('正在检查更新…'),download:tr('正在下载 v') + target?.version + tr('，请保持页面打开…'),
+      message({check:tr('正在检查更新…'),download:tr('正在下载 v') + full(target?.version) + tr('，请保持页面打开…'),
         install:tr('正在检查工作区和可用空间…')}[action]);
       try {
         if (!store.ready) {
@@ -182,7 +186,7 @@
           badge();
           check.hidden = later.hidden = notes.hidden = true;
           install.textContent = tr('重新载入');
-          message(tr('已更新至 v') + result.version + tr('，正在刷新页面…'));
+          message(tr('已更新至 v') + full(result.version) + tr('，正在刷新页面…'));
           try { sessionStorage.setItem(successKey, result.version); } catch (_) {}
           lock('');
           refreshPage();

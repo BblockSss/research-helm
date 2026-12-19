@@ -46,7 +46,7 @@
         }
       }
       if (kind==='materials') throw 'launch';
-      throw Error(tr('未连接到存储服务。请允许浏览器打开本机程序，或运行本目录的「Initialize.cmd」后重试。'));
+      throw Error(tr('未连接到存储服务。请重试，并允许浏览器打开本机程序。'));
     } finally {
       window.removeEventListener(event, receive);
       script?.remove();
@@ -132,7 +132,7 @@
         credentials:'omit', cache:'no-store', redirect:'error', referrerPolicy:'no-referrer',
         signal:signal || AbortSignal.timeout(op === 'storage' ? 90000 : 30000)
       }).catch(transportFailure);
-      if (!response.ok) throw Error(tr('本机目录服务不可用，请重新运行 Initialize.cmd。'));
+      if (!response.ok) throw Error(tr('本机目录服务不可用，请在「连接状态」中重新连接当前目录。'));
       const error = response.headers.get('X-Workspace-Error');
       if (error) throw new DOMException(tr('工作区文件操作失败：') + parts.join('/'), error);
       if (pageWrite) reportSize(body.size);
@@ -166,7 +166,7 @@
       async storage(action, args = {}) {
         const response = await call('storage', [action], JSON.stringify(args));
         if (response?.error) throw Error(tr.service(response.error));
-        if (!response || typeof response !== 'object') throw Error(tr('请重新运行 Initialize.cmd，连接新版目录服务。'));
+        if (!response || typeof response !== 'object') throw Error(tr('请重新运行 SetupOrRepair.cmd，连接新版目录服务。'));
         return response;
       }
       compareWrite(name, expected, text) {

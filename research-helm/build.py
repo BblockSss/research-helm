@@ -572,7 +572,7 @@ def render(data: dict, generated_at: str, *, embedded_edits: list | None = None,
     release_file = release_path(ROOT)
     release = base_store.read(release_file) if release_file.is_file() else {}
     data["build"] = {
-        "program_version": release.get("version", "1.0"),
+        "program_version": release.get("version", "1.0.0"),
         "update_configured": bool(release.get("repository")),
         "overview_directory": ROOT.name,
         "interaction_entry": "interactions/README.md",

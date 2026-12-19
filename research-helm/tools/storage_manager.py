@@ -149,7 +149,7 @@ class Inventory:
     def check_pending(self):
         for name in (PENDING, 'local/pending-program-update.json', 'local/pending-project-trash.json',
                      'interactions/pending-branch-transfer.json'):
-            require(not safe_path(self.root, name).exists(), '有操作尚未完成，请重新运行初始化并完成恢复。')
+            require(not safe_path(self.root, name).exists(), '有操作尚未完成，请重新运行 SetupOrRepair.cmd 并完成恢复。')
 
     def read(self, name, optional=False):
         path = safe_path(self.root, name)
@@ -540,12 +540,12 @@ def transact(plan, deadline):
         try:
             recover(root)
         except Exception as error:
-            raise ValueError('回退未完成，请暂停写入，保留现场并重新运行初始化。') from error
+            raise ValueError('回退未完成，请暂停写入，保留现场并重新运行 SetupOrRepair.cmd。') from error
         raise
     try:
         recover(root)
     except (OSError, ValueError):
-        return '记录已清理，临时备份尚待释放，请重新运行初始化。'
+        return '记录已清理，临时备份尚待释放，请重新运行 SetupOrRepair.cmd。'
     return ''
 
 

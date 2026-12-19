@@ -13,7 +13,7 @@
   };
   const kinds = {get layout() { return tr('层级'); }, get edit() { return tr('详情'); }, get transfer() { return tr('跨项目移动'); }, get trash() { return tr('移入回收站'); }, get 'project-trash'() { return tr('移除项目'); },
     get 'base-confirm'() { return tr('确认变更'); }, get research() { return tr('研究提交'); }, get 'task-delete'() { return tr('任务删除'); }, get review() { return tr('确认'); }};
-  const guidance = () => tr('请先在网页点击「存储管理」连接本机服务，或双击本目录的「Initialize.cmd」。');
+  const guidance = () => tr('请先在网页点击「存储管理」连接本机服务，或双击本目录的「SetupOrRepair.cmd」。');
   function size(n) {
     const unit = Math.min(4, Math.floor(Math.log(Math.max(n,1)) / Math.log(1024)));
     return (n / 1024**unit).toFixed(unit ? 1 : 0) + ' ' + ['B','KiB','MiB','GiB','TiB'][unit];

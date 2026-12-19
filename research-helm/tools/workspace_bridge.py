@@ -219,7 +219,7 @@ class Handler(BaseHTTPRequestHandler):
                     result = server.storage.request(parts[0], json.loads(data))
                 except (OSError, KeyError, TypeError, IndexError, AttributeError, RecursionError, ValueError) as error:
                     result = {'error': str(error) if type(error) is ValueError else
-                              '未能核实存储状态，请检查记录、写入权限及连接，重新初始化后再试。'}
+                              '未能核实存储状态，请检查记录、写入权限及连接后重试。'}
             elif op in ('write', 'compare-write', 'create', 'remove') and (
                     parts[:2] == ['data','notes'] or len(parts) >= 2 and parts[:1] == ['interactions'] and
                     parts[1] in {'requests','workbench-state.json','agent-requests','node-edits'}):

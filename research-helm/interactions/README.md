@@ -95,7 +95,7 @@ Right-clicking on a webpage to "Refine Node Details" saves a clear `agent_role: 
 
 `agent-settings/global.json` Save global default model, reasoning effort, and operation approval. When not specified, the model and strength inherit from Codex, and approval defaults to "Ask Every Time". Adding a window allows single-selection of model and strength; modifying default values does not affect previously submitted batches. `agent-requests/` Locks the settings for this batch. Automatic approval is handled by Codex's native review. `agent-replies/` Saves only the actual responses.
 
-Running `Initialize.cmd` will automatically connect to this Research Helm; no manual selection is needed upon first save. When double-clicking HTML, select the directory where the HTML resides in the "Connection Status" and authorize. Directory connections and AI service status are displayed separately. Retain the directory marker `atlas-interactions.json`, and child directories are automatically created upon first write.
+Running `SetupOrRepair.cmd` will automatically connect to this Research Helm; no manual selection is needed upon first save. When double-clicking HTML, select the directory where the HTML resides in the "Connection Status" and authorize. Directory connections and AI service status are displayed separately. Retain the directory marker `atlas-interactions.json`, and child directories are automatically created upon first write.
 
 Local preferences are separate from research records. The latest explicit language choice survives setup and project changes. See [Personalization](../User-Guide.md#personalization).
 

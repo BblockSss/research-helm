@@ -3409,28 +3409,42 @@
       editorLink.title = tr`请从本机打开${tr.brand()} HTML，再用 VS Code 打开本地文件。`;
     }
     if (codeUrl && location.protocol === 'file:') {
+      let opening = false;
       const openTracked = async (event, editor) => {
         if (event.defaultPrevented || !interactions?.store.ready || !interactions.store.overviewRoot) return;
         event.preventDefault();
-        // Preserve ordinary offline links. With an authorized directory, resolve the
-        // identity before opening a possibly different file at the old path.
-        if (!interactions.canTrackMaterial()) {
-          await interactions.store.checkBasic(true);
-          if (!interactions.canTrackMaterial()) {
-            showToast(tr('暂时无法核对材料位置。') + interactions.store.recoveryHint, {error:true});
-            return;
+        if (opening) return;
+        opening = true;
+        const store = interactions.store, root = store.overviewRoot;
+        let tab;
+        // Reserve the tab while the gesture is live, just after dispatching
+        // any required protocol. A cold start may outlast popup permission.
+        const reserve = () => {
+          if (editor || tab !== undefined) return;
+          tab = window.open('about:blank', '_blank');
+          if (tab) {
+            tab.opener = null;
+            tab.document.body.textContent = tr('正在核对材料位置…');
           }
-        }
-        const tab = editor ? null : window.open('about:blank', '_blank');
-        if (tab) tab.opener = null;
+        };
         try {
+          // Resolve the original identity even if the last heartbeat is stale.
+          if (root.launcher) reserve();
+          if (!root.launcher || interactions.canTrackMaterial()) await store.checkBasic();
+          if (!interactions.canTrackMaterial()) await store.requireBasic(root, reserve);
+          if (root !== store.overviewRoot || !store.ready) throw Error(store.recoveryHint);
+          reserve();
           if (!editor && !tab) throw new Error(tr('请允许此页在新标签中打开材料。'));
-          const resolved = await interactions.store.materialRequest(ref, origin.href);
+          if (tab?.closed) return;
+          const resolved = await store.materialRequest(ref, origin.href);
+          if (tab?.closed) return;
+          if (root !== store.overviewRoot || !store.ready) throw Error(store.recoveryHint);
           link.href = resolved.href;
           editorLink.href = 'vscode://file/' + resolved.pathname.replace(/^\/(?=[a-z]:\/)/i, '');
           if (editor) location.href = editorLink.href;
           else tab.location.replace(resolved.href);
         } catch (error) { tab?.close(); showToast(error.message, {error:true}); }
+        finally { opening = false; }
       };
       link.addEventListener('click', event => openTracked(event, false));
       editorLink.addEventListener('click', event => openTracked(event, true));

@@ -28,9 +28,11 @@
       const id = nodeKey(project, change.id), unavailable = reason(change);
       const pending = Object.values(readPending()).find(r => r.project_id === project && r.node_id === change.id);
       const busy = submitting.has(id) || Boolean(pending);
-      button.disabled = Boolean(unavailable) || busy;
-      button.textContent = busy ? tr('正在撤销…') : button.dataset.publicationOnly ? tr('撤销研究发布变更') : tr('撤销变更');
-      button.title = unavailable || tr`恢复此项左侧的上次确认版本，并重新生成${tr.brand()}`;
+      const reconnect = pending?.service_instance?.startsWith('basic-') && !store.basicOnline();
+      button.disabled = Boolean(unavailable) || submitting.has(id) || (busy && !reconnect);
+      binding.reconnect = reconnect ? pending.id : null;
+      button.textContent = reconnect ? tr('重新连接基础服务') : busy ? tr('正在撤销…') : button.dataset.publicationOnly ? tr('撤销研究发布变更') : tr('撤销变更');
+      button.title = reconnect ? button.textContent : unavailable || tr`恢复此项左侧的上次确认版本，并重新生成${tr.brand()}`;
       if (confirm) confirm.disabled = busy;
       feedback.textContent = unavailable || messages.get(id) || (pending ? tr('撤销请求已保存，等待本机服务；正在执行的任务会先完成。') : '');
       feedback.hidden = !feedback.textContent;
@@ -39,10 +41,20 @@
     async function submit(binding) {
       const {change, project} = binding, id = nodeKey(project, change.id);
       if (submitting.has(id) || reason(change)) return;
-      submitting.add(id); messages.set(id, tr('正在保存撤销请求…')); renderAll();
+      const reconnect = binding.reconnect;
+      submitting.add(id); messages.set(id, reconnect ? tr('正在核对原请求…') : tr('正在保存撤销请求…')); renderAll();
       try {
         await locked(async () => {
           const pending = readPending();
+          if (reconnect) {
+            // Never issue a new revert if the receipt arrived while acquiring the lock.
+            if (pending[reconnect]) {
+              if (!store.ready) await store.connect();
+              await store.requireBasic();
+              messages.delete(id);
+            }
+            return;
+          }
           if (Object.values(pending).some(r => r.project_id === project && r.node_id === change.id)) return;
           if (!store.ready) await store.connect();
           const service = await store.operationService('review_revert');
@@ -52,16 +64,20 @@
           pending[request.id] = request; localStorage.setItem(key, JSON.stringify(pending));
           try { await store.saveReviewRevert(request); }
           catch (error) {
-            const committed = await store.agentRead(store.requestFolder(request), `${request.id}.json`).catch(() => null);
-            if (!equal(committed, request)) {
+            const committed = await store.readOperation(store.requestFolder(request), `${request.id}.json`).catch(() => undefined);
+            if (committed === null) {
               delete pending[request.id]; localStorage.setItem(key, JSON.stringify(pending));
               throw error;
+            }
+            if (!equal(committed, request)) {
+              messages.set(id, tr('请求结果尚未确认，请核对原请求。'));
+              return;
             }
           }
           messages.set(id, tr('撤销请求已保存，等待本机服务；正在执行的任务会先完成。'));
         });
       } catch (error) {
-        messages.set(id, error.name === 'AbortError' ? tr('已取消，没有撤销变更。') : tr`未撤销：${error.message}`);
+        messages.set(id, reconnect ? error.message : error.name === 'AbortError' ? tr('已取消，没有撤销变更。') : tr`未撤销：${error.message}`);
       } finally { submitting.delete(id); renderAll(); }
       await poll();
     }
@@ -79,11 +95,13 @@
             await locked(async () => {
               const pending = readPending();
               if (!equal(pending[request.id], request)) return;
-              if (request.service_instance?.startsWith('basic-') && store.basicFailures && !store.basicOnline()) {
-                messages.set(nodeKey(request.project_id, request.node_id), tr('撤销请求等待基础服务恢复。') + store.recoveryHint);
+              const id = nodeKey(request.project_id, request.node_id);
+              if (request.service_instance?.startsWith('basic-') && !store.basicOnline()) {
+                messages.set(id, tr('请求结果尚未确认，请重新连接基础服务以核对原请求。'));
                 return;
               }
-              if (!await store.agentRead(store.requestFolder(request), `${request.id}.json`)) {
+              if (messages.get(id) === tr('请求结果尚未确认，请重新连接基础服务以核对原请求。')) messages.delete(id);
+              if (!await store.readOperation(store.requestFolder(request), `${request.id}.json`)) {
                 delete pending[request.id]; localStorage.setItem(key, JSON.stringify(pending));
                 messages.set(nodeKey(request.project_id, request.node_id), tr('上次撤销请求未保存，原内容保留，可以重试。'));
               }

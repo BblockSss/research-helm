@@ -85,7 +85,7 @@
       case 'unregistered': return tr('尚未获准预览。已保存的本地材料可点重试，在本机确认。');
       case 'cancelled': return tr('已取消本机确认，未新增预览权限。');
       case 'expired': return tr('文件选择已过期，请重新选择或再次保存并确认路径。');
-      case 'launch': return tr('未收到本机材料服务的响应。请点重试并允许打开本机程序。尚未安装或已移动程序目录时，请在该目录运行一次 Initialize.cmd。');
+      case 'launch': return tr('未收到本机材料服务的响应。请点重试并允许打开本机程序。尚未安装或已移动程序目录时，请在该目录运行一次 SetupOrRepair.cmd。');
       case 'empty': return tr('文件为空。');
       default: return tr('材料服务暂未连接。请点重试，按浏览器提示允许打开本机程序。');
     }

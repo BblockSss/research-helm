@@ -452,7 +452,7 @@ class Service:
         self.client_factory = client_factory
         self.instance = str(uuid.uuid4())
         # Capture the loaded version once. Never advertise code replaced on disk later.
-        self.program_version = (safe_read(release_path(self.root)) or {}).get("version", "1.0")
+        self.program_version = (safe_read(release_path(self.root)) or {}).get("version", "1.0.0")
         self.sessions = {}
         self.session_file = (self.data / "agent-settings" if (self.root / "data/bases").is_dir() else self.local) / "sessions.json"
         self.registry = safe_read(self.session_file) or {}

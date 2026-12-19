@@ -339,7 +339,7 @@
       "value": "如果把数据二中 A、B 两组的样本数互换，保持各组均值不变，合并均值会怎样变化？"
     }
   ],
-  "source_sha256": "1f6616af8cdee12fb9e85c19ba5b58dcae01fc3535df06d42964b7e5aad1ca83",
+  "source_sha256": "6e5016e3a4ff160258cdfdfe5b96111bd3b69436f5496837b3727eb20c072942",
   "publication_order": [
     "zh-example-workbench-guide",
     "zh-demo",

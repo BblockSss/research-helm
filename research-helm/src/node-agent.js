@@ -103,7 +103,7 @@
       if (launch.launching) return {...launch, state:'starting', text:tr('正在启动')};
       if (statusReadFailed && serviceDirectory === store.directory) return {...launch, state:'error', text:tr('状态读取失败')};
       if (online()) return {...launch, state:'connected', text:connectedText()};
-      return {...launch, state:'offline', text:tr('未连接'), detail:launchMessage || tr('首次使用网页启动按钮，请先双击当前目录中的「Initialize.cmd」。')};
+      return {...launch, state:'offline', text:tr('未连接'), detail:launchMessage || tr('需要 AI 时可在此启动本机 AI 服务。')};
     }
     function currentJob(job) { return online() && active.has(job.status) && job.service_instance === service.instance_id; }
     let lastBasic;
@@ -282,7 +282,7 @@
     }
     function render() {
       if (online()) { launchDeadline = 0; launchMessage = ''; }
-      if (launchDeadline && Date.now() >= launchDeadline) { launchDeadline = 0; launchMessage = tr('尚未连接。若已取消浏览器提示，可点击重试。若未设置网页启动入口，请双击「Initialize.cmd」。'); }
+      if (launchDeadline && Date.now() >= launchDeadline) { launchDeadline = 0; launchMessage = tr('尚未连接。若已取消浏览器提示，可点击重试。若未设置网页启动入口，请双击「SetupOrRepair.cmd」。'); }
       status.textContent = !store.ready ? tr`请先连接${tr.brand()}目录，以便读取服务状态。` : online() ? tr`本机服务${connectedText()}` : tr('本机服务未连接。');
       connectionLink.hidden = online(); settings.hidden = !store.ready;
       onConnectionChange();

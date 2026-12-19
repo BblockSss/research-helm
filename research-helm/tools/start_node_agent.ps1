@@ -43,12 +43,12 @@ try {
     $bridgePage = Join-Path $bridgeRoot $workspace.html
     foreach ($requiredFile in @($bridgePage, $bridgeScript, (Join-Path $bridgeRoot 'interactions\atlas-interactions.json'))) {
         if (-not (Test-Path -LiteralPath $requiredFile -PathType Leaf)) {
-            throw "$($workspace.label) is missing $requiredFile. Check this folder and run Initialize.cmd again."
+            throw "$($workspace.label) is missing $requiredFile. Check this folder and run SetupOrRepair.cmd again."
         }
     }
     $bridgePython = Find-AtlasPython
     if (-not $bridgePython) {
-        throw 'Windows Python 3.10 or later was not found. Install Python with pythonw.exe and run Initialize.cmd again.'
+        throw 'Windows Python 3.10 or later was not found. Install Python with pythonw.exe and run SetupOrRepair.cmd again.'
     }
 
     New-Item -ItemType Directory -Path $bridgeLogs -Force | Out-Null

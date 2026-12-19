@@ -6,7 +6,7 @@
     "history_path": "example-project-zh/project-memory/DISCUSSION_LOG.md",
     "directory": "example-project-zh",
     "overview_path": "example-project-zh/project-memory/OVERVIEW.json",
-    "overview_sha256": "1f6616af8cdee12fb9e85c19ba5b58dcae01fc3535df06d42964b7e5aad1ca83",
+    "overview_sha256": "6e5016e3a4ff160258cdfdfe5b96111bd3b69436f5496837b3727eb20c072942",
     "snapshot_date": "2026-12-15"
   },
   "sources": [
@@ -124,7 +124,7 @@
       "role": "related",
       "document_date": "2026-12-15",
       "reviewed_at": "2026-12-15",
-      "recorded_sha256": "959a7d74ade5d17d127701a7bd038f8c874ded70acd93187e0b055d0909775be"
+      "recorded_sha256": "228165db9ccf2882c53bd5fbeb74e2fb53131fa1e2da22697344433baec58095"
     }
   ],
   "first": {

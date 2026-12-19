@@ -493,7 +493,7 @@
           }
           await new Promise(resolve => setTimeout(resolve, 120));
         }
-        throw new Error(tr('未收到材料定位响应。') + this.recoveryHint);
+        throw new Error(tr('未收到材料定位响应。请重试。'));
       } finally {
         for (const suffix of ['.json', '.result.json']) {
           try { await dir.removeEntry(id + suffix); } catch (_) { /* May not exist. */ }
@@ -890,72 +890,79 @@
       return this.ready && this.basicRoot === this.overviewRoot && row?.state === 'ready' &&
         row.kind === 'helm-basic' && /^basic-[0-9a-f-]{36}$/.test(row.instance_id) && age >= -1 && age < 12;
     }
-    async checkBasic(interactive = false) {
+    async checkBasic(interactive = false, onStart) {
       const root = this.overviewRoot;
       if (!root || !this.ready) return false;
       if (this.basicRoot !== root) {
         this.basicRoot = root;
-        this.basicStatus = null;
-        this.basicFailures = 0;
-        this.nextBasicAttempt = 0;
-        this.basicPending = null;
-      }
-      if (this.basicPending) {
-        const ok = await this.basicPending;
-        if (root !== this.overviewRoot || !this.ready) return false;
-        if (ok || !interactive) return ok;
-        if (this.basicPending) return this.basicPending;
+        this.basicStatus = this.basicPending = null;
+        this.bridgeStarts = this.nextBridgeStart = 0;
       }
       const current = () => root === this.overviewRoot && this.ready;
+      // A gesture can join an ongoing start, but must never be swallowed by
+      // the passive probe from directory restore, focus or the five-second timer.
+      const previous = this.basicPending;
+      if (previous) {
+        if (!interactive || previous.interactive) {
+          onStart?.();
+          return previous.promise;
+        }
+        if (await previous.promise) return current() && this.basicOnline();
+        if (!current()) return false;
+        if (this.basicPending) return this.checkBasic(true, onStart);
+      }
       const read = async () => {
         const row = await this.agentRead(null, 'basic-service.json').catch(() => null);
         if (!current()) return false;
         this.basicStatus = row;
         if (!this.basicOnline()) return false;
-        this.basicFailures = 0;
-        this.nextBasicAttempt = 0;
+        this.bridgeStarts = this.nextBridgeStart = 0;
         return true;
       };
       const check = async () => {
         if (await read()) return true;
-        if (!current() || (!interactive && (this.basicFailures >= 3 || Date.now() < this.nextBasicAttempt))) return false;
+        if (!current()) return false;
+        // Only an authenticated directory bridge may recover in the background.
+        // A picked/remembered handle can never launch a protocol without a gesture.
+        if (!interactive && (!root.launcher || this.bridgeStarts >= 3 || Date.now() < this.nextBridgeStart))
+          return false;
         let ticket, launch, folder;
         try {
           if (root.launcher) {
+            onStart?.();
+            if (!interactive) {
+              this.bridgeStarts++;
+              this.nextBridgeStart = Date.now() + 4000;
+            }
             if (!await root.ensureBasic()) return false;
           } else {
-            // Never open an external protocol on a timer, tab switch or automatic restore.
-            if (!interactive || location.protocol !== 'file:' || !navigator.userActivation?.isActive ||
-                Date.now() < (this.basicPromptAfter || 0)) return false;
-            this.basicPromptAfter = Date.now() + 60000;
+            if (location.protocol !== 'file:' || !navigator.userActivation?.isActive ||
+                !await this.checkDirectoryAccess() || !current()) return false;
             const id = crypto.randomUUID();
             folder = await root.getDirectoryHandle('local', {create:true});
             ticket = 'basic-' + id + '.json';
             await writeJSON(folder, ticket, {id, kind:'basic-start'});
-            if (!current()) return false;
+            if (!current() || !navigator.userActivation.isActive) return false;
             launch = document.createElement('iframe');
             launch.hidden = true;
             launch.src = document.documentElement.dataset.workspaceScheme + '://basic/' + id;
             document.body.append(launch);
+            onStart?.();
           }
-          const end = Date.now() + (root.launcher ? 2500 : 8000);
+          const end = Date.now() + 10000;
           while (current() && Date.now() < end) {
-            await new Promise(resolve => setTimeout(resolve, 250));
             if (await read()) return true;
+            await new Promise(resolve => setTimeout(resolve, 250));
           }
-        } catch (_) { /* Keep directory operations and drafts available. */ }
+        } catch (_) { /* Recheck the directory separately from worker availability. */ }
         finally {
           launch?.remove();
           if (ticket) await folder.removeEntry(ticket).catch(()=>{});
-          if (current() && !this.basicOnline()) {
-            this.basicFailures++;
-            this.nextBasicAttempt = Date.now() + 4000;
-          }
         }
         return false;
       };
-      const pending = this.basicPending = check();
-      try { return await pending; }
+      const pending = this.basicPending = {interactive, promise:check()};
+      try { return await pending.promise; }
       finally {
         if (this.basicPending === pending) {
           this.basicPending = null;
@@ -964,18 +971,34 @@
       }
     }
     get recoveryHint() {
-      return tr('请先保存或复制未保存的内容，再手动刷新网页。若仍未恢复，请重新运行本目录的「Initialize.cmd」。');
+      return tr('请保留草稿，在「连接状态」中重新连接当前网页所在目录。');
+    }
+    async requireBasic(root = this.overviewRoot, onStart) {
+      if (root && root === this.overviewRoot && await this.checkBasic(true, onStart) &&
+          root === this.overviewRoot && this.basicOnline()) return this.basicStatus;
+      if (!root || root !== this.overviewRoot || !await this.checkDirectoryAccess() || root !== this.overviewRoot)
+        throw Error(this.recoveryHint);
+      throw Error(tr('未连接到基础服务。请重试，如有浏览器提示，请允许打开本机程序。'));
     }
     async operationService(capability) {
       const root = this.overviewRoot;
-      if (await this.checkBasic(Boolean(root?.launcher)) && this.basicOnline() && root === this.overviewRoot) return this.basicStatus;
-      // An already-running older service can finish requests through its own queues.
+      if (root?.launcher) return this.requireBasic(root);
+      if (await this.checkBasic() && this.basicOnline() && root === this.overviewRoot) return this.basicStatus;
+      // A running compatible service may complete its own queue. Never start AI here.
       const service = await this.agentRead(null, 'agent-service.json').catch(()=>null);
       if (this.ready && root === this.overviewRoot && service?.state === 'ready' &&
           Date.now()/1000 - service.heartbeat <= 15 && service.capabilities?.[capability]) return service;
-      if (root && !root.launcher && root === this.overviewRoot && await this.checkBasic(true) &&
-          root === this.overviewRoot && this.basicOnline()) return this.basicStatus;
-      throw Error(tr('本地基础服务暂不可用。') + this.recoveryHint);
+      return this.requireBasic(root);
+    }
+    async readOperation(folder, name) {
+      // Lack of directory access is not evidence that a submitted request is absent.
+      const directory = this.directory;
+      if (!this.ready || !directory) throw Error(this.recoveryHint);
+      const value = await this.agentRead(folder, name);
+      if (!this.ready || directory !== this.directory ||
+          (!value && (!await this.checkDirectoryAccess() || directory !== this.directory)))
+        throw Error(this.recoveryHint);
+      return value;
     }
     async agentRead(folder, name) {
       if (!this.ready) return null;
@@ -1095,7 +1118,7 @@
             }
             await new Promise(resolve=>setTimeout(resolve,250));
           }
-          throw Error(tr('未收到回执，请刷新核对结果。如未启动本机工具，请运行 Initialize.cmd 后重试。'));
+          throw Error(tr('未收到回执。请先核对操作结果，避免重复执行。'));
         } finally {
           frame.remove();
           for(const suffix of ['.json','.result.json','.progress.json']) await queue.removeEntry(id+suffix).catch(()=>{});

@@ -286,9 +286,7 @@
       fileState.dataset.state = store.ready && store.overviewRoot ? 'connected' : remembered ? 'waiting' : 'offline';
       fileState.textContent = files;
       const interrupted = store.bridgeLost && !store.ready;
-      const unavailable = store.ready && store.overviewRoot && store.basicFailures && !store.basicOnline();
-      const hint = interrupted ? tr('本机目录连接中断。') + store.recoveryHint :
-        unavailable ? tr('目录已连接，基础服务暂不可用。') + store.recoveryHint : '';
+      const hint = interrupted ? tr('本机目录连接中断。') + store.recoveryHint : '';
       if (basicHint.textContent !== hint) basicHint.textContent = hint;
       basicHint.hidden = !hint;
       aiState.dataset.state = ai.state;
