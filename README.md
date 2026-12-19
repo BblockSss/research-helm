@@ -58,7 +58,7 @@ Research Helm requires a version of Windows that can run x64 applications. You c
 ## AI Assistance
 
 - **Get help with Research Helm.** Ask your AI assistant to read the [user guide](research-helm/User-Guide.md) so it can answer questions about setup and everyday use.
-- **Work with an AI assistant in the browser.** Ask your AI assistant to read the [web assistant guide](research-helm/OVERVIEW_ASSISTANT.md). It can then help you check your to-do list, locate a node, or open the conversation for a task.
+- **Work with an AI assistant in the browser.** Right-click a blank area of the mind map and choose **AI Web Assistant → Start Web Assistant**. The assistant will first read the [web assistant guide](research-helm/OVERVIEW_ASSISTANT.md). You can then ask it in the Codex app to help you use the page, for example by checking your to-do list, locating a node, or jumping to specific content. If the chat doesn’t open automatically, click **Open in Codex**.
 - **Organize your existing research.** Ask your AI assistant to read the [user guide](research-helm/User-Guide.md) and the [research project navigation guidelines](research-helm/agents/project-template/Research-Project-Guide.md), then create a first draft of a mind map in Research Helm based on your existing work.
 - <a name="ai-adaptation"></a>**Adapt Research Helm to your environment.** If you want to use Research Helm on Linux or macOS or connect it to another AI platform, ask your AI coding assistant to review the [user guide](research-helm/User-Guide.md), suggest changes to the source code, and help you implement and test them in your environment. You can also ask it to develop new features.
 

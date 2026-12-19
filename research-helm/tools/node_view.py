@@ -225,7 +225,7 @@ def read_once(root, project, requested, clicked, files, for_edit, *, for_preview
         return active_fields(edit_for(key)[1]).get('title', node(key).get('title', key))
     address = [{'id':i,'title':title(i)} for i in chain]
     if chain[0] != project:
-        address[0:0] = [{'id':project,'title':title(project)}, {'title':'未归类'}]
+        address[0:0] = [{'id':project,'title':title(project)}, {'title':'Uncategorized'}]
     tag = files.read(records/'work-status'/(source_id+'.json')) or {}
     primary = tag.get('work_status')
     tags = list(dict.fromkeys(t for t in [primary if primary is not None else source.get('work_status'), *tag.get('extra_tags',[])] if t))

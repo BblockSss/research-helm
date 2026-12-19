@@ -34,7 +34,7 @@
     function available(selector) {
       const modal = document.activeElement?.closest('dialog:modal') || [...document.querySelectorAll('dialog:modal')].at(-1);
       return [...document.querySelectorAll(selector)].filter(element => (
-        (!modal || modal.contains(element)) && !element.closest('[inert],[hidden],#storage-dialog,#material-readers,.material-name,#content-image-preview') &&
+        (!modal || modal.contains(element)) && !element.closest('[inert],[hidden],#storage-dialog,[data-web-assistant-launch],#web-assistant-launch,#material-readers,.material-name,#content-image-preview') &&
         element.getClientRects().length && getComputedStyle(element).visibility === 'visible'
       ));
     }
@@ -47,7 +47,7 @@
         element.dataset.assistantControl = page + '-' + control.id;
         return {status: 'needs_browser_input', control, page, url: location.href,
           selector: '[data-assistant-control="' + element.dataset.assistantControl + '"]',
-          instruction: element.dataset.browserInput || tr('请在同一标签页实际点击此控件，并按浏览器提示操作。')};
+          instruction: element.dataset.browserInput || 'Click the control in this tab. The user must grant directory access, choose files and confirm external application prompts.'};
       }
       return {control, ...action(element)};
     }

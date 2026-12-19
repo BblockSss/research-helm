@@ -57,7 +57,7 @@
 ## 借助 AI 使用科研舰桥
 
 - **了解舰桥的用法**。让 AI 阅读[使用说明](research-helm/User-Guide.md)，进而解答配置和使用问题。
-- **让 AI 担任网页助手**。让 AI 阅读[网页助手指南](research-helm/OVERVIEW_ASSISTANT.md)，进而协助你操作网页，包括查询 TODO、定位节点、打开任务对话等。
+- **让 AI 担任网页助手**。在脑图空白处右键选择「AI网页助手 → 启动网页助手」。助手会先阅读[网页助手指南](research-helm/OVERVIEW_ASSISTANT.md)，随后你就可以在 Codex 应用中让它协助你操作网页，包括查询 TODO、定位节点、跳转到指定内容等。如果对话没有自动打开，点击「在应用中打开」即可。
 - **让 AI 整合已有研究**。让 AI 先阅读[使用说明](research-helm/User-Guide.md)和[研究项目导航规范](research-helm/agents/project-template/Research-Project-Guide.md)，再根据你已有的研究，在舰桥中整理出一版思维导图。
 - <a name="ai-adaptation"></a>**让 AI 帮你适配其他环境**。如果你想在 Linux 或 macOS 上使用科研舰桥，或想接入其他 AI 平台，可以请自己的 AI 编程助手参考[使用说明](research-helm/User-Guide.md)，尝试修改源码并在目标环境中测试。你也可以请它帮你开发新功能。
 

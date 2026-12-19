@@ -161,7 +161,7 @@
     }
     const commands = [[tr('插入公式'), insertFormula], [tr('插入图片'), chooseImage], [tr('添加材料引用'), chooseMaterial]];
     const [formula, image, material] = commands.map(([label, run]) => button('context-menu-item', label, run));
-    image.dataset.browserInput = tr('请在本页实际点击“插入图片”，由用户在文件选择器中选择文件。');
+    image.dataset.browserInput = 'Click the control in this tab. The user must choose the image in the file picker.';
     for (const item of [formula, image, material]) item.setAttribute('role', 'menuitem');
     menu.append(formula, image, material);
     menu.addEventListener('keydown', event => {

@@ -311,8 +311,8 @@
         const control = button(folder ? tr('选择文件夹') : tr('选择文件'), 'toolbar-button material-pick', event => {
           if (event.isTrusted) pickFiles(draft, card.dataset.sourceId, control, folder);
         });
-        control.dataset.browserInput = folder ? tr('请在本页实际点击“选择文件夹”，由用户在系统窗口中选择目录。')
-          : tr('请在本页实际点击“选择文件”，可在系统文件窗口中多选。');
+        control.dataset.browserInput = folder ? 'Click the control in this tab. The user must choose the folder in the system dialog.'
+          : 'Click the control in this tab. The user must choose one or more files in the system dialog.';
         card.querySelector('.source-body').append(control);
       }
       if (returnToCitation?.state === draft) {

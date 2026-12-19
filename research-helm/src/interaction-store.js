@@ -1025,6 +1025,15 @@
       if (existing && !same(existing, request)) throw new Error(tr('撤销请求已变化，未覆盖'));
       if (!existing) await writeJSON(folder, name, request);
     }
+    async saveWebAssistant(request, directory) {
+      if (!this.ready || directory !== this.directory || !validId(request.id) || request.kind !== 'web-assistant')
+        throw new Error(tr('新对话请求无效或目录未连接'));
+      await ensureProgramAvailable(this.overviewRoot);
+      const name = request.id + '.json', folder = await this.folder('session-requests', true);
+      if (await readJSON(folder, name) || await this.agentRead('session-results', name) ||
+          !this.ready || directory !== this.directory) throw new Error(tr('新对话请求已变化，未覆盖'));
+      await writeJSON(folder, name, request);
+    }
     async saveSessionReset(request) {
       if (!this.ready || !validId(request.id) || request.kind !== 'session-reset' || request.agent_role !== 'project') throw new Error(tr('新对话请求无效或目录未连接'));
       await ensureProgramAvailable(this.overviewRoot);

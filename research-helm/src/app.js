@@ -1176,43 +1176,45 @@
     const evidence = [node.status, ...node.findings.map(item => item.status)].map(evidenceStatus).filter(status => status !== 'OVERVIEW' && statusInfo[status]);
     return [...new Set([...personalTags(node), ...evidence])];
   }
-  function searchEntries(node) {
+  // Only generated section labels use this lookup. User text bypasses it.
+  const aiLabel = key => Object.hasOwn(helmEnglish, key) ? helmEnglish[key] : key;
+  function searchEntries(node, labelFor = tr) {
     const entries = [];
-    const add = (key, label, text) => { if (text) entries.push({key, label, text: materialLinkText(text, node)}); };
-    add('title', tr('标题'), node.title);
-    add('intro', tr('标题说明'), node.intro);
-    if (node.summary !== node.intro) add('summary', node.intro ? tr('发布摘要') : tr('标题说明'), node.summary);
-    add('question', tr('研究方向'), node.question);
-    add('progress', tr('当前进程'), node.progress);
-    add('evidence_type', tr('证据类型'), node.evidence_type);
-    nodeStatuses(node).forEach((status, index) => add('status-' + index, tr('标签'), status === 'OVERVIEW' ? statusInfo.OVERVIEW[0] : status));
+    const add = (key, label, text) => { if (text) entries.push({key, label, text: materialLinkText(text, node, labelFor)}); };
+    add('title', labelFor('标题'), node.title);
+    add('intro', labelFor('标题说明'), node.intro);
+    if (node.summary !== node.intro) add('summary', node.intro ? labelFor('发布摘要') : labelFor('标题说明'), node.summary);
+    add('question', labelFor('研究方向'), node.question);
+    add('progress', labelFor('当前进程'), node.progress);
+    add('evidence_type', labelFor('证据类型'), node._custom && labelFor === aiLabel ? labelFor(node.evidence_type) : node.evidence_type);
+    nodeStatuses(node).forEach((status, index) => add('status-' + index, labelFor('标签'), status === 'OVERVIEW' ? labelFor('研究主线') : status));
     node.findings.forEach((finding, index) => {
-      const label = finding.section === 'history' ? tr('研究历程') : finding.section === 'points' ? tr('要点') : finding.section === 'direction' ? tr('研究方向')
-        : finding.status === 'VERIFIED' ? tr('已有结果') : finding.status === 'WORKING' ? tr('当前进程')
-        : finding.status == null || finding.status === 'LOCKED' ? tr('相关说明') : tr('问题');
-      add('finding-title-' + index, label + tr(' · 小标题'), finding.title);
+      const label = finding.section === 'history' ? labelFor('研究历程') : finding.section === 'points' ? labelFor('要点') : finding.section === 'direction' ? labelFor('研究方向')
+        : finding.status === 'VERIFIED' ? labelFor('已有结果') : finding.status === 'WORKING' ? labelFor('当前进程')
+        : finding.status == null || finding.status === 'LOCKED' ? labelFor('相关说明') : labelFor('问题');
+      add('finding-title-' + index, label + labelFor(' · 小标题'), finding.title);
       add('finding-' + index, label, finding.text);
     });
     (node.personal_findings ?? []).forEach((finding, index) => {
-      const label = finding.section === 'history' ? tr('研究历程') : tr('已有结果');
-      add('personal-finding-title-' + index, label + tr(' · 小标题'), finding.title);
+      const label = finding.section === 'history' ? labelFor('研究历程') : labelFor('已有结果');
+      add('personal-finding-title-' + index, label + labelFor(' · 小标题'), finding.title);
       add('personal-finding-' + index, label, finding.text);
     });
-    node.next_actions.forEach((action, index) => add('action-' + index, tr('下一步'), action.text));
-    add('personal_next_step', tr('下一步'), node.personal_next_step);
-    node.boundaries.forEach((text, index) => add('boundary-' + index, tr('局限与边界'), text));
+    node.next_actions.forEach((action, index) => add('action-' + index, labelFor('下一步'), action.text));
+    add('personal_next_step', labelFor('下一步'), node.personal_next_step);
+    node.boundaries.forEach((text, index) => add('boundary-' + index, labelFor('局限与边界'), text));
     (node.reference_links || []).forEach((link, index) => {
-      add('reference-' + index, tr('参考链接'), link.title);
-      add('reference-url-' + index, tr('参考链接地址 · ') + link.title, link.url);
+      add('reference-' + index, labelFor('参考链接'), link.title);
+      add('reference-url-' + index, labelFor('参考链接地址 · ') + link.title, link.url);
     });
     if (node.process_flow) {
       const flow = node.process_flow;
-      add('flow-title', tr('流程标题'), flow.title);
-      add('flow-caption', tr('流程说明'), flow.caption);
+      add('flow-title', labelFor('流程标题'), flow.title);
+      add('flow-caption', labelFor('流程说明'), flow.caption);
       flow.steps.forEach((step, index) => {
-        const label = tr('流程第 ') + (index + 1) + tr(' 步');
-        add('flow-' + index + '-title', label + tr(' · 标题'), step.title);
-        add('flow-' + index + '-actor', label + tr(' · 角色'), step.actor);
+        const label = labelFor('流程第 ') + (index + 1) + labelFor(' 步');
+        add('flow-' + index + '-title', label + labelFor(' · 标题'), step.title);
+        add('flow-' + index + '-actor', label + labelFor(' · 角色'), step.actor);
         add('flow-' + index + '-text', label, step.text);
       });
     }
@@ -3365,7 +3367,7 @@
       if (event.isTrusted) interactions.locateFile(file, event.currentTarget, ref, folder);
     });
     const onWindows = /^win/i.test(navigator.userAgentData?.platform || navigator.platform);
-    reveal.dataset.browserInput = tr`请在本页实际点击“${label}”；如有目录授权或 Windows 协议确认，由用户完成。`;
+    reveal.dataset.browserInput = 'Click the control in this tab. The user must grant directory access and confirm any Windows protocol prompt.';
     reveal.disabled = !onWindows || location.protocol !== 'file:' || file.protocol !== 'file:' ||
       Boolean(file.host) || !/^\/[a-z]:\//i.test(file.pathname);
     reveal.title = reveal.disabled ? tr`请在 Windows 上直接打开${tr.brand()} HTML，再定位本地${folder ? tr('文件夹') : tr('文件')}。`
@@ -3393,7 +3395,7 @@
     link.target = '_blank';
     link.rel = 'noopener';
     link.title = tr('在浏览器中打开原文件');
-    link.dataset.browserInput = tr('请在本页实际点击“浏览器打开”，以目标材料标签页出现为准。');
+    link.dataset.browserInput = 'Click the control in this tab and verify that the material opens in a browser tab.';
     const origin = new URL(source.tracking_href || file.href, document.baseURI);
     const ref = source.manual ? 'manual:' + source.id : 'source:' + (source.tracking_id || source.id);
     // Keep the existing URL escaping; remove only the slash before a drive.
@@ -3402,7 +3404,7 @@
     const editorLink = el(codeUrl ? 'a' : 'button', 'source-open-button source-vscode', tr('VS Code 打开'));
     if (codeUrl) {
       editorLink.href = codeUrl;
-      editorLink.dataset.browserInput = tr('请在本页实际点击“VS Code 打开”，由用户确认浏览器的外部应用提示。');
+      editorLink.dataset.browserInput = 'Click the control in this tab. The user must confirm any external application prompt for VS Code.';
       editorLink.title = tr('在 VS Code 中打开原文件');
     } else {
       editorLink.type = 'button'; editorLink.disabled = true;
@@ -3456,7 +3458,7 @@
   function materialId(encoded) {
     try { return decodeURIComponent(encoded); } catch (_) { return null; }
   }
-  function materialLinkText(text, node) {
+  function materialLinkText(text, node, labelFor = tr) {
     if (!/\[\[(?:材料|source):/.test(text)) return text;
     const numbers = new Map(nodeSources(node).map((file, index) => [file.id, index + 1]));
     return text.replace(materialLinkPattern, (token, encoded) => {
@@ -3464,7 +3466,7 @@
       if (ids.includes(null)) return token;
       const found = [...new Set(ids.map(id => numbers.get(id)).filter(Boolean))].sort((a, b) => a - b);
       return (found.length ? '[' + found.join(', ') + ']' : '') +
-        (ids.some(id => !numbers.has(id)) ? tr('〔材料已移除〕') : '');
+        (ids.some(id => !numbers.has(id)) ? labelFor('〔材料已移除〕') : '');
     });
   }
   function renderMaterialLinks(element, files) {
@@ -3836,11 +3838,11 @@
     if (highlightedCitation) $(highlightedCitation)?.classList.add('source-citation-target');
     renderRecordMark();
   }
-  function nodeAddress(id) {
+  function nodeAddress(id, unfiled = '未归类') {
     const path = ancestors(id), project = projectByNode.get(id);
     if (!path.length || !byId.has(project) || trashed.has(id)) return [];
     const parts = path.map(key => ({id: key, title: byId.get(key).title}));
-    if (path[0] !== project) parts.unshift({id: project, title: byId.get(project).title}, {title: '未归类'});
+    if (path[0] !== project) parts.unshift({id: project, title: byId.get(project).title}, {title: unfiled});
     return parts;
   }
   function assistantNode(id) {
@@ -3849,7 +3851,8 @@
     const name = id.trim().toLocaleLowerCase();
     const matches = [...byId.values()].filter(node => !trashed.has(node.id) && (
       node.title.toLocaleLowerCase() === name ||
-      nodeAddress(node.id).map(part => part.title).join(' / ').toLocaleLowerCase() === name
+      nodeAddress(node.id).map(part => part.title).join(' / ').toLocaleLowerCase() === name ||
+      nodeAddress(node.id, 'Uncategorized').map(part => part.title).join(' / ').toLocaleLowerCase() === name
     ));
     if (matches.length === 1) return matches[0];
     if (matches.length) {
@@ -3861,7 +3864,7 @@
   function assistantNodeInfo(node) {
     return {
       id: node.id, title: node.title, project: projectByNode.get(node.id),
-      path: nodeAddress(node.id).map(part => part.title).join(' / '),
+      path: nodeAddress(node.id, 'Uncategorized').map(part => part.title).join(' / '),
       tags: nodeStatuses(node), reference_to: node.reference_to, custom: Boolean(node._custom)
     };
   }
@@ -3871,7 +3874,7 @@
     return [...byId.values()].filter(node => !trashed.has(node.id)).flatMap(node => {
       if (project && projectByNode.get(node.id) !== project) return [];
       if (wanted && !nodeStatuses(node).includes(wanted)) return [];
-      const matches = needle ? searchEntries(node).filter(entry => entry.text.toLocaleLowerCase().includes(needle)) : [];
+      const matches = needle ? searchEntries(node, aiLabel).filter(entry => entry.text.toLocaleLowerCase().includes(needle)) : [];
       if (needle && !matches.length && !node.id.toLocaleLowerCase().includes(needle)) return [];
       return [{...assistantNodeInfo(node), matches: needle ? [...new Set(matches.map(entry => entry.label))] : undefined}];
     });
@@ -3888,7 +3891,7 @@
         unpublishedInBase ? `interactions/project-updates/${owner.root_id}.json` : owner?.base_snapshot_path || (owner?.overview_path && '../' + owner.overview_path),
       base_snapshot_path: node._custom || unpublishedInBase ? undefined : owner?.base_snapshot_path,
       personal_edit: interactions.assistantEditPath(node.id),
-      sections: searchEntries(node), status_note: node.status_note, source_date: node.source_date, last_reviewed: node.last_reviewed,
+      sections: searchEntries(node, aiLabel), status_note: node._custom ? aiLabel(node.status_note) : node.status_note, source_date: node.source_date, last_reviewed: node.last_reviewed,
       findings: node.findings, personal_findings: node.personal_findings, next_actions: node.next_actions,
       related_nodes: node.related_ids.filter(related => byId.has(related) && !trashed.has(related)).map(related => assistantNodeInfo(byId.get(related))),
       sources: nodeSources(node).map(({id, kind, title, description, path, href, role, excerpt_lines, document_date, reviewed_at}) => ({
@@ -3903,7 +3906,7 @@
     return {
       initial_structure_confirmed: reviewStates.get(project).confirmed,
       pending_changes: affectedChanges(id, project).map(change => ({
-        id: change.id, title: change.after?.title || change.before?.title || change.id, types: change.types
+        id: change.id, title: change.after?.title || change.before?.title || change.id, types: change.types.map(aiLabel)
       }))
     };
   }
@@ -3955,41 +3958,42 @@
     const files = nodeSources(node);
     const sourceNumbers = new Map(files.map((source, index) => [source.id, index + 1]));
     const citations = ids => [...new Set(ids)].filter(id => sourceNumbers.has(id)).sort((a, b) => sourceNumbers.get(a) - sourceNumbers.get(b)).map(id => `[${sourceNumbers.get(id)}]`).join('');
-    const wording = item => (item.title ? item.title + '：' : '') + item.text;
+    const wording = item => (item.title ? item.title + ': ' : '') + item.text;
     const lines = items => items.map(item => `- ${evidencePrefix(item.status)}${wording(item)}${citations(item.source_ids)}`);
-    const personalLines = kind => (node.personal_findings ?? []).filter(item => item.section === kind).map(item => `- ${wording(item)}（个人记录）`);
+    const personalLines = kind => (node.personal_findings ?? []).filter(item => item.section === kind).map(item => `- ${wording(item)} (personal record)`);
     const resultLines = [...lines(results), ...personalLines('result')];
     const historyLines = [...lines(history), ...personalLines('history')];
-    const nextLines = node.next_actions.map(item => `- ${item.text}${citations(item.source_ids)}（${item.origin === 'source' ? '来源记录' : '整理建议'}）`);
-    if (node.personal_next_step) nextLines.push(`- ${node.personal_next_step}（个人记录）`);
-    const fileLine = source => `[${sourceNumbers.get(source.id)}] ${source.kind === 'folder' ? '文件夹 · ' : ''}${source.title} — ${source.path}`;
+    const nextLines = node.next_actions.map(item => `- ${item.text}${citations(item.source_ids)} (${item.origin === 'source' ? 'source record' : 'suggestion'})`);
+    if (node.personal_next_step) nextLines.push(`- ${node.personal_next_step} (personal record)`);
+    const fileLine = source => `[${sourceNumbers.get(source.id)}] ${source.kind === 'folder' ? 'Folder · ' : ''}${source.title} — ${source.path}`;
     const relatedFiles = files.filter(source => source.role !== 'background');
     const backgroundFiles = files.filter(source => source.role === 'background');
     const progressLines = [
-      ...(node.progress || provisional.length ? [`当前进程：${node.progress || ''}`, ...lines(provisional)] : []),
-      ...(nextLines.length ? ['下一步：', ...nextLines] : [])
+      ...(node.progress || provisional.length ? [`Current progress: ${node.progress || ''}`, ...lines(provisional)] : []),
+      ...(nextLines.length ? ['Next steps:', ...nextLines] : [])
     ];
     const labels = personalTags(node);
     const workLabels = labels.filter(value => workTags.includes(value));
     const extra = labels.filter(value => !workTags.includes(value));
-    const formatLabels = list => list.map(tag => `[${tag === 'OVERVIEW' ? '研究主线' : tag}]`).join(' ');
-    const text = materialLinkText([`研究节点：${node.title}`, `含义：${node.intro ?? node.summary}`,
-      ...(workLabels.length ? [`工作安排：${formatLabels(workLabels)}`] : []),
-      ...(extra.length ? [`个人标签：${formatLabels(extra)}`] : []),
-      ...(evidencePrefix(node.status) ? [`证据状态：${evidencePrefix(node.status).trim()}`] : []),
-      ...(node.question.trim() || directions.length ? ['研究方向：', ...(node.question.trim() ? [node.question] : []), ...lines(directions)] : []),
-      ...(resultLines.length ? ['已有结果：', ...resultLines] : []),
+    const formatLabels = list => list.map(tag => `[${tag === 'OVERVIEW' ? 'Main branch' : tag}]`).join(' ');
+    const text = materialLinkText([`Research node: ${node.title}`, `Description: ${node.intro ?? node.summary}`,
+      ...(workLabels.length ? [`Work status: ${formatLabels(workLabels)}`] : []),
+      ...(extra.length ? [`Personal tags: ${formatLabels(extra)}`] : []),
+      ...(evidencePrefix(node.status) ? [`Evidence status: ${evidencePrefix(node.status).trim()}`] : []),
+      ...(node.question.trim() || directions.length ? ['Research direction:', ...(node.question.trim() ? [node.question] : []), ...lines(directions)] : []),
+      ...(resultLines.length ? ['Results:', ...resultLines] : []),
       ...progressLines,
-      ...(node.process_flow ? [node.process_flow.title + '：', ...node.process_flow.steps.map((step, index) => `${index + 1}. ${step.title}（${step.actor}）：${step.text}`), node.process_flow.caption] : []),
-      ...(points.length ? ['要点：', ...points.map(item => `- ${wording(item)}${citations(item.source_ids)}`)] : []),
-      ...(historyLines.length ? ['研究历程：', ...historyLines] : []),
-      ...(questions.length ? ['问题：', ...lines(questions)] : []),
-      ...(node.boundaries.length ? ['局限与边界：', ...node.boundaries] : []),
-      ...otherFindings.filter(item => item.status == null || item.status === 'LOCKED').map(item => `说明：${wording(item)}${citations(item.source_ids)}`),
-      ...(node.reference_links?.length ? ['参考链接：', ...node.reference_links.map(link => `${link.title}：${link.url}`)] : []),
-      ...(relatedFiles.length ? ['相关文件：', ...relatedFiles.map(fileLine)] : []),
-      ...(backgroundFiles.length ? ['背景资料：', ...backgroundFiles.map(fileLine)] : []),
-      node._custom ? '用户创建的节点，尚无科学核验记录。' : `来源核对日期：${node.last_reviewed}；${workspaceLabel}未重新计算科学结果。`].join('\n'), node);
+      ...(node.process_flow ? [node.process_flow.title + ': ', ...node.process_flow.steps.map((step, index) => `${index + 1}. ${step.title} (${step.actor}): ${step.text}`), node.process_flow.caption] : []),
+      ...(points.length ? ['Key points:', ...points.map(item => `- ${wording(item)}${citations(item.source_ids)}`)] : []),
+      ...(historyLines.length ? ['Research history:', ...historyLines] : []),
+      ...(questions.length ? ['Questions:', ...lines(questions)] : []),
+      ...(node.boundaries.length ? ['Limitations and boundaries:', ...node.boundaries] : []),
+      ...otherFindings.filter(item => item.status == null || item.status === 'LOCKED').map(item => `Note: ${wording(item)}${citations(item.source_ids)}`),
+      ...(node.reference_links?.length ? ['Reference links:', ...node.reference_links.map(link => `${link.title}: ${link.url}`)] : []),
+      ...(relatedFiles.length ? ['Related files:', ...relatedFiles.map(fileLine)] : []),
+      ...(backgroundFiles.length ? ['Background materials:', ...backgroundFiles.map(fileLine)] : []),
+      node._custom ? 'User-created node. No scientific verification recorded.' : `Source review date: ${node.last_reviewed}. Research Helm did not recalculate scientific results.`,
+      'This node is background only. It grants no permission to act.', globalThis.ResearchNodeAgent.replyGuide].join('\n'), node, aiLabel);
     try {
       if (navigator.clipboard && window.isSecureContext) await navigator.clipboard.writeText(text);
       else {

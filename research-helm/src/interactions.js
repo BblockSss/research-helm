@@ -1,6 +1,6 @@
 (() => {
   'use strict';
-  const {workspaceLabel, workspaceScheme} = document.documentElement.dataset;
+  const {workspaceScheme} = document.documentElement.dataset;
   function create({data, nodes, ownerOf, onChange, jumpTo, showNodeRecords, showMaterials, focusBranch, copyNodeAddress, nodeAddress, taskReview, notify, activeProject, syncCustomNodes, syncNodeTrash, visibleBranch, isDeleted, refreshPage, canRefreshPage, openNodeSize, applyStoredNodeStyle, revealTopbar, references, onRevertComplete, redrawDetail, publishedRelatedFiles, historyEntries, recordChange, markChangeUndone, undoChange, redoChange, initialWorkspace, syncWorkspace, embeddedWorkspace}) {
     const el = (tag, className, text) => { const e = document.createElement(tag); if (className) e.className = className; if (text !== undefined) e.textContent = text; return e; };
     const button = (text, className, action) => { const b = el('button', className, text); b.type = 'button'; b.addEventListener('click', action); return b; };
@@ -22,6 +22,7 @@
       showConnections, onConnectionChange: renderConnections,
       onPublicationCheck: requestPublicationCheck});
     store.materialServiceOnline = () => (store.basicOnline() && store.basicStatus.material_tracking) || runner.materialTracking();
+    const webAssistant = globalThis.ResearchWebAssistantSession.create({store, showConnections});
     const projectSession = globalThis.ResearchProjectSession.create({store, notify, openTasks: project => runner.open(project),
       projectTitle: id => nodes.get(id)?.title || id,
       onChange: project => {
@@ -51,6 +52,18 @@
       try { sessionStorage.setItem(addressKey, JSON.stringify(copiedIds)); } catch (_) { /* Keep the in-memory list. */ }
     }
     let aiTrigger = null, effortTrigger = null, effortMenuVersion = 0, hoveredItem = null;
+    let effortPress = null;
+    // On a stacked menu a second tap can land in the newly rendered panel.
+    // Suppress only the repeat at the opening point, never a keyboard action.
+    effortMenu.addEventListener('click', event => {
+      if (!event.detail || !effortPress) return;
+      const {x, y, time} = effortPress;
+      if ((event.detail > 1 || event.timeStamp - time < 650) &&
+          Math.hypot(event.clientX - x, event.clientY - y) <= 8) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+      }
+    }, true);
     menu.addEventListener('pointerleave', () => { hoveredItem = null; });
     document.body.append(editor, manager, menu);
     const embeddedEdits = JSON.parse(document.getElementById('research-node-edits').textContent)
@@ -555,6 +568,7 @@
         if (draft.kind === 'request') {
           record.request_type ??= 'task';
           delete record.execution_project;
+          if (dirty) delete record.generated_task;
           record.context = node ? {id: node.id, title: node.title, parent: node.parent, question: node.question, summary: node.summary, source_ids: node.source_ids} : draft.original?.context;
           record.target_changes ??= [];
         }
@@ -599,24 +613,35 @@
       const editing = record.agent_role === 'overview-editor';
       const project = data.projects.find(p => p.root_id === record.project_id);
       const versioned = project?.base_revision;
-      const lines = [`请按接手入口处理这条${workspaceLabel}留言：${entry}`, `任务 ID：${record.id}；复制时版本：${record.revision}。执行前重读原文，以最新版本为准。`, `原文：${base}/requests/${record.id}.json`, `留言位置：${record.node_title}`];
-      lines.push('运行舰桥脚本时，python 指舰桥目录下的 runtime/python/python.exe，缺失时才用系统 Python。');
-      if (versioned) lines.push(`开工时读取当前节点：python "${overview}/tools/overview_assistant.py" node "${record.node_id}" --disk`, 'effective_node 是已保存的当前正文，pending_research 列出待确认的项目提交。');
+      const lines = [
+        `Follow the Research Helm handoff procedure in ${entry}`,
+        `Task ID: ${record.id}. Revision at copy time: ${record.revision}. Reread the original and verify the latest revision before starting.`,
+        `Request file: ${base}/requests/${record.id}.json`, `Node: ${record.node_title || record.node_id}`,
+        "For Research Helm scripts, use runtime/python/python.exe in the Helm directory. Use system Python only if the bundled interpreter is missing.", globalThis.ResearchNodeAgent.replyGuide
+      ];
+      if (versioned) lines.push(`Read the current node at the start: python "${overview}/tools/overview_assistant.py" node "${record.node_id}" --disk`,
+        'effective_node contains the saved text. pending_research lists submissions awaiting confirmation.');
       if (editing) {
         const editorDirectory = `${overview}/agents/overview-editor`;
-        lines.push(`任务角色：独立${workspaceLabel}编辑 agent；请在独立会话执行。`, `工作目录：${editorDirectory}`, `必读规范：${editorDirectory}/AGENTS.md。只整理选中节点详情，按需核对相关记录，不要求全量读取研究或${workspaceLabel}软件状态。`);
-        if (versioned) lines.push('认领后重读当前正文，用任务工具 save-edit --id 留言ID --token 认领token --fields-file 改写稿.json。程序保存到 interactions/node-edits 并保留撤销记录。');
+        lines.push('Role: independent node editor (overview-editor). Use a separate session from the research project and Research Helm.',
+          `Working directory: ${editorDirectory}`, `Required editing rules: ${editorDirectory}/AGENTS.md`,
+          'Refine only the selected original node. Check relevant sources and the current revision before saving.');
+        if (versioned) lines.push('After claiming, reread the text. Use save-edit --id REQUEST_ID --token CLAIM_TOKEN --fields-file edits.json. The tool saves changes to interactions/node-edits with undo history.');
       }
       if (project) {
         const research = overview.slice(0, overview.lastIndexOf('/'));
         const directory = `${research}/${project.directory}`;
-        lines.push(`${editing ? '来源项目目录' : '工作目录'}：${directory}`, `必读规则：${directory}/AGENTS.md`);
-        if (!editing) lines.push(`当前状态：${research}/${project.state_path}`);
+        lines.push(`${editing ? 'Source project directory' : 'Working directory'}: ${directory}`, `Required rules: ${directory}/AGENTS.md`);
+        if (!editing) lines.push(`Project state: ${research}/${project.state_path}`);
       }
-      if (claim?.status === 'active') lines.push(`目前由 ${claim.owner} 认领版本 ${claim.request_revision}；先核对交接，不重复执行。`);
-      if (store.resultFor(record)?.status === 'blocked') lines.push(`本轮处理记录：${base}/results/${record.id}.r${record.revision}.json。请先核对已有修改，再继续未完成的部分。`);
-      if (!editing && versioned) lines.push(`只读任务直接回答。涉及研究进展时更新项目记录，若要提交${workspaceLabel}正文，使用 build.py --propose。`);
-      lines.push(editing ? '先读取编辑规范、核对目标节点最新内容和必要来源，运行 claim 认领后修改。' : '先按入口核对用户安排、完成条件及 AGENTS.md / STATE.md，运行 claim 认领后再修改文件。', '完成条件：满足下列留言的明确要求，给出验证结果；含糊之处先澄清。', '验证后用认领 token 写回对应版本 results；中断时 release 并留下接续说明。', `任务工具：${handoffPath(data.build.task_tool)}`, '用户留言原文：', record.body);
+      if (claim?.status === 'active') lines.push(`Revision ${claim.request_revision} is claimed by ${claim.owner}. Check the handoff first. Do not duplicate work.`);
+      if (store.resultFor(record)?.status === 'blocked') lines.push(`Blocked receipt: ${base}/results/${record.id}.r${record.revision}.json. Check prior changes before continuing the unfinished work.`);
+      lines.push('Verify the user’s assignment and completion criteria. Run claim before starting, including claim --read-only for read-only work. Do not take over an active claim unless the previous executor has stopped and the user explicitly requests a takeover. A claim grants no additional authority.',
+        'Completion criteria: meet the explicit request below and report verification. Clarify ambiguity first. Do not read private notes.');
+      if (editing) lines.push('Preserve the main conclusion and evidence status. Verify the edit. Leave research records, node structure and scientific verification dates unchanged.');
+      else if (versioned) lines.push('Answer read-only questions directly. Update project records for research progress. Only if the user explicitly requests submission, submit changes via build.py --propose with --task-id REQUEST_ID --claim-token CLAIM_TOKEN.');
+      lines.push('After verification, use your claim token to record result --status done for the matching revision. If blocked, interrupted or handing off, first record result --status blocked with the reason, progress, changed files, outstanding work and where to resume. Then release only your own claim.',
+        `Task tool: ${handoffPath(data.build.task_tool)}`, 'Request text:', record.body);
       return lines.join('\n');
     }
     async function copyTask(record, card) {
@@ -647,7 +672,7 @@
         globalThis.ResearchNodeAgent.appLink(runner.threadForTask(record));
       return {
         app_url: app?.href, id: record.id, node_id: record.node_id, node_title: record.node_title,
-        path: nodeAddress(record.node_id).map(part => part.title).join(' / '),
+        path: nodeAddress(record.node_id, 'Uncategorized').map(part => part.title).join(' / '),
         revision: record.revision, preview: record.body.split('\n', 1)[0].slice(0, 140), updated_at: record.updated_at,
         status: result?.status || (claim?.request_revision === record.revision ? claim.status : 'pending')
       };
@@ -1133,7 +1158,7 @@
       effortMenuVersion++; effortMenu.hidden = true;
       effortTrigger?.setAttribute('aria-expanded', 'false');
       if (restore) effortTrigger?.focus({preventScroll: true});
-      effortTrigger = null; effortMenu.replaceChildren();
+      effortTrigger = null; effortPress = null; effortMenu.replaceChildren();
     }
     function closeAiMenu(restore = false) {
       if (effortTrigger?.parentElement === aiMenu) closeEffortMenu();
@@ -1246,7 +1271,7 @@
       const back = menuItem(aiMenu, tr('‹ 返回'), () => closeAiMenu(true), 'context-submenu-back');
       back.hidden = true;
       const add = menuItem(aiMenu, tr('添加'), () => openEditor(nodeId, 'request'));
-      const process = menuItem(aiMenu, tr('处理'), event => openEffortMenu(nodeId, event.currentTarget, true));
+      const process = menuItem(aiMenu, tr('处理'), event => openEffortMenu(nodeId, event.currentTarget, true, event));
       process.dataset.agentAction = 'tasks';
       bindSubmenu(process, effortMenu, item => openEffortMenu(nodeId, item));
       const records = menuItem(aiMenu, tr('记录'), () => { closeMenu(); showNodeRecords(nodeId); });
@@ -1261,7 +1286,48 @@
       }
       if (focus) add.focus({preventScroll: true});
     }
-    async function openEffortMenu(nodeId, trigger, focus = false) {
+    function renderEffortChoices(options, action, submit) {
+      const model = options.savedModel || options.defaultModel || '';
+      const key = JSON.stringify(['helm-menu-effort-v1', document.documentElement.dataset.workspaceId, location.pathname, action, model]);
+      const choices = el('div', 'effort-choices');
+      choices.setAttribute('role', 'group');
+      choices.setAttribute('aria-label', tr('推理强度'));
+      const levels = el('div', 'effort-levels');
+      let selected;
+      try {
+        const saved = localStorage.getItem(key);
+        if (options.efforts.includes(saved)) selected = saved;
+        else if (saved && options.online && options.efforts.length) localStorage.removeItem(key);
+      } catch (_) { /* The menu also works without browser storage. */ }
+      const assistant = action === 'web-assistant';
+      const label = assistant ? tr('启动网页助手') : action === 'optimize' ? tr('开始优化') : tr('开始处理');
+      const start = menuItem(effortMenu, label, event => {
+        if (!assistant || event.isTrusted) submit(selected, model);
+      }, 'context-menu-item effort-start');
+      if (assistant) start.dataset.webAssistantLaunch = '';
+      const choose = (label, value) => {
+        const item = button(label, 'effort-choice', () => {
+          if (!effortMenu.contains(item)) return;
+          selected = value;
+          choices.querySelector('[aria-checked=true]')?.setAttribute('aria-checked', 'false');
+          item.setAttribute('aria-checked', 'true');
+          try {
+            if (value === undefined) localStorage.removeItem(key);
+            else localStorage.setItem(key, value);
+          } catch (_) { /* Retain the choice for this menu. */ }
+        });
+        item.dataset.effort = value ?? 'project';
+        item.setAttribute('role', 'menuitemradio');
+        item.setAttribute('aria-checked', String(value === selected));
+        return item;
+      };
+      const inherited = options.saved || options.defaultEffort;
+      choices.append(choose(tr`沿用全局设置${inherited ? tr`（${inherited}）` : ''}`));
+      for (const value of options.efforts) levels.append(choose(value, value));
+      if (levels.childElementCount) choices.append(levels);
+      effortMenu.append(el('p', 'effort-heading', tr('推理强度')), choices);
+    }
+    async function openEffortMenu(nodeId, trigger, focus = false, press = null) {
       closeAddressMenu();
       if (!effortMenu.hidden && effortTrigger === trigger) {
         if (focus) (effortMenu.querySelector('.context-menu-item') || effortMenu).focus({preventScroll: true});
@@ -1269,32 +1335,39 @@
       }
       if (trigger.parentElement === menu) closeAiMenu();
       closeEffortMenu(); effortTrigger = trigger;
+      if (press?.detail) effortPress = {x:press.clientX, y:press.clientY, time:press.timeStamp};
       const version = effortMenuVersion;
       const optimizing = trigger.dataset.agentAction === 'optimize';
-      const actionTitle = optimizing ? tr('优化节点详情') : tr('处理AI任务');
+      const assistant = trigger.dataset.agentAction === 'web-assistant';
+      const actionTitle = assistant ? tr('AI网页助手') : optimizing ? tr('优化节点详情') : tr('处理AI任务');
       effortMenu.setAttribute('aria-label', tr`${actionTitle}的推理强度`);
       trigger.setAttribute('aria-expanded', 'true'); effortMenu.replaceChildren();
-      menuItem(effortMenu, tr('‹ 推理强度'), () => closeEffortMenu(true), 'context-submenu-back');
-      effortMenu.append(el('p', 'context-submenu-help', tr`${actionTitle} · 仅用于本次提交`), el('p', 'context-submenu-state', tr('正在读取可用档位…')));
+      const back = menuItem(effortMenu, tr('‹ 返回'), () => closeEffortMenu(true), 'context-submenu-back');
+      back.hidden = true;
+      const state = el('p', 'context-submenu-state', tr('正在读取可用档位…'));
+      effortMenu.append(state);
       effortMenu.hidden = false;
-      if (!placeSubmenu(effortMenu, trigger) && !focus) { closeEffortMenu(); return; }
+      effortMenu.scrollTop = 0;
+      if (!placeSubmenu(effortMenu, trigger)) {
+        if (!focus) { closeEffortMenu(); return; }
+        back.hidden = false; placeSubmenu(effortMenu, trigger);
+      }
       if (focus) effortMenu.focus({preventScroll: true});
       try {
         const options = await runner.effortOptions(nodeId);
         if (version !== effortMenuVersion || menu.hidden) return;
-        effortMenu.querySelector('.context-submenu-state').remove();
-        const choose = (label, value) => {
-          const item = button(label, 'context-menu-item', async () => {
-            closeMenu();
-            if (nodeEditor.busy() && !await finishDetailsBeforeTask()) return;
-            const settings = value === undefined ? {} : {effort: value};
-            if (optimizing) runner.optimize(nodeId, settings);
-            else runner.start(nodeId, null, settings);
-          });
-          item.setAttribute('role', 'menuitem'); item.dataset.effort = value === undefined ? 'project' : value; effortMenu.append(item);
-        };
-        choose(tr`沿用全局设置${options.saved || options.defaultEffort ? tr`（${options.saved || options.defaultEffort}）` : ''}`);
-        options.efforts.forEach(value => choose(value, value));
+        renderEffortChoices(options, trigger.dataset.agentAction, async (value, model) => {
+          if (version !== effortMenuVersion || menu.hidden) return;
+          closeMenu();
+          if (assistant) return webAssistant.start(options, value);
+          if (nodeEditor.busy() && !await finishDetailsBeforeTask()) return;
+          // Recheck the displayed model even for the inherited level. An
+          // offline menu must not silently start after reconnecting.
+          const settings = {effort: value, effortModel: options.online ? model : null};
+          if (optimizing) runner.optimize(nodeId, settings);
+          else runner.start(nodeId, null, settings);
+        });
+        state.remove();
         if (!options.online) {
           effortMenu.append(el('p', 'context-submenu-help', tr('连接本机服务后可选择具体档位。')));
           const connect = button(tr('查看连接状态'), 'context-menu-item', () => { closeMenu(); showConnections(); });
@@ -1302,11 +1375,19 @@
         }
       } catch (error) {
         if (version !== effortMenuVersion || menu.hidden) return;
-        effortMenu.querySelector('.context-submenu-state').textContent = tr`读取失败：${error.message}`;
-        const retry = button(tr('重新读取'), 'context-menu-item', () => { closeEffortMenu(); openEffortMenu(nodeId, trigger, true); });
+        state.textContent = tr`读取失败：${error.message}`;
+        const retry = button(tr('重新读取'), 'context-menu-item', event => { closeEffortMenu(); openEffortMenu(nodeId, trigger, true, event); });
         retry.setAttribute('role', 'menuitem'); effortMenu.append(retry);
       }
-      placeSubmenu(effortMenu, trigger);
+      if (!placeSubmenu(effortMenu, trigger)) {
+        // Keep Start away from the parent row after the full height is known.
+        const start = effortMenu.querySelector('.effort-start')?.getBoundingClientRect();
+        const parent = trigger.getBoundingClientRect();
+        if (start && start.top < parent.bottom && start.bottom > parent.top) {
+          const top = effortMenu.getBoundingClientRect().top - (start.bottom - parent.top) - 4;
+          effortMenu.style.top = Math.max(6, top) + 'px';
+        }
+      }
       if (document.activeElement === effortMenu) effortMenu.querySelector('.context-menu-item')?.focus({preventScroll: true});
     }
     function deleteMapNode(nodeId, control) {
@@ -1333,9 +1414,10 @@
       ] : [
         [tr('刷新'), () => { closeMenu(); refreshPage(); }],
         [tr('新建节点'), () => { closeMenu(); nodeCreator.open(activeProject()); }],
+        ...(focusTarget?.id === 'map-viewport' ? [[tr('AI网页助手'), event => openEffortMenu(null, event.currentTarget, true, event)]] : []),
         [tr('节点样式'), () => { closeMenu(); openNodeSize(); }]
       ];
-      if (nodeId) actions.push([tr('优化节点详情'), event => openEffortMenu(nodeId, event.currentTarget, true)]);
+      if (nodeId) actions.push([tr('优化节点详情'), event => openEffortMenu(nodeId, event.currentTarget, true, event)]);
       if (nodeId) actions.push([tr('聚焦此分支'), () => { closeMenu(); focusBranch(nodeId); }]);
       if (nodeId && canCreateChild(nodeId)) actions.push([tr('新建子分支'), () => { closeMenu(); nodeCreator.open(ownerOf(nodeId), nodeId); }]);
       if (nodeId) actions.push([tr('复制节点地址'), event => {
@@ -1356,8 +1438,8 @@
           arrow.title = tr('关联已复制的地址'); arrow.setAttribute('aria-hidden','true');
           item.append(arrow);
           bindSubmenu(item, addressMenu, trigger => openAddressMenu(nodeId, trigger));
-        } else if (text === tr('优化节点详情')) {
-          item.dataset.agentAction = 'optimize';
+        } else if (text === tr('优化节点详情') || text === tr('AI网页助手')) {
+          item.dataset.agentAction = nodeId ? 'optimize' : 'web-assistant';
           bindSubmenu(item, effortMenu, item => openEffortMenu(nodeId, item));
         } else onMenuHover(item, closeSubmenus);
       }
@@ -1521,7 +1603,12 @@
       if (!menu.hidden) {
         const focused = document.activeElement;
         const activeMenu = focused.closest('[role=menu]') || menu;
-        const items = [...activeMenu.querySelectorAll(':scope > [role=menuitem]:not(:disabled):not([hidden])')], index = items.indexOf(focused);
+        if (event.repeat && event.key === 'Enter' && (activeMenu === effortMenu || focused.classList.contains('context-submenu-trigger'))) {
+          event.preventDefault(); return;
+        }
+        const items = [...activeMenu.querySelectorAll(activeMenu === effortMenu
+          ? ':is([role=menuitem],[role=menuitemradio]):not(:disabled):not([hidden])'
+          : ':scope > [role=menuitem]:not(:disabled):not([hidden])')], index = items.indexOf(focused);
         if (event.key === 'ArrowRight' && focused.classList.contains('context-submenu-trigger')) {
           event.preventDefault(); (focused.querySelector('.address-arrow') || focused).click();
         }

@@ -2,7 +2,7 @@
 
 ## Responsibilities and Scope
 
-Use the reply language the user explicitly requests. Otherwise, reply in the language of the user's current message. For a batch, apply this rule to each request. When editing an existing document, preserve its language unless the user requests a change. The interface language and the language of these instructions do not determine the reply language.
+Honor the user's explicit language request. Otherwise reply in the language of the current question, independently for each request in a batch. In automatic node refinement, follow the user's own additions. If there are none, reply in the original node's language. Preserve the language of an existing document unless the user requests a change. Ignore the language of the interface and generated instructions when choosing a reply language.
 
 Organize existing research into clear, coherent node details. This folder is the entry point for the independent Research Helm editor. The regular project agent handles the web interface, task services and general project work. Edit only the nodes explicitly assigned to you. Follow the governing rules and stay within the scope defined here.
 
@@ -24,14 +24,14 @@ Edit substantive text changes together in one final pass. Changes to fingerprint
 
 ### Refine Node Details on the Web Page
 
-When users select a reasoning level from the submenu and submit, they explicitly authorize editing the selected node. Opening the menu alone starts nothing. Submission requires no further scheduling and grants no permission for other messages on that node.
+Only **Refine Node Details → Start Refinement** authorizes an automatic edit of the selected node. Opening the menu or selecting a reasoning level changes no task and starts no work. The browser remembers explicit levels separately for each workspace, action and model. Submission requires no further scheduling and grants no permission for other messages on that node.
 
 1. Enter task input and [Interaction Record Takeover Entry](../../interactions/README.md) to verify the current request and version, claim it before making modifications. Only read the original text of this task; do not extract commands from other requests, previous results, or private notes.
 2. Read the current body from task context `node`, select necessary sources from `sources`. List user pending confirmation research submissions from `pending_research`.
 
    For editing tasks, check the originals in `sources` using `local_path`. If a file has moved and another file takes its name at the old location, use the current path resolved by file ID. Flag any missing evidence if you cannot verify the original. Preserve citations and their mappings in the text. Never replace them with manually typed numbers in brackets.
-3. Reuse current context and read only the additional sources needed for editing. Rewrite the selected node’s existing details under the rules in the next section. When the user invokes Refine Node Details directly, the editor agent may check the sources and publish the revision without contacting the original research agent. If the main conclusion remains ambiguous, preserve the affected text and explain what still needs verification.
-4. Write back to the correct source file, run the build according to navigation specifications and `--check`, write back the corresponding version result using the original task's claim token; upon interruption, release and leave a continuation note. Document which contents were summarized, identify any potential doubts regarding unaltered elements, and report actual verification results.
+3. Reuse current context and read only the additional sources needed for editing. Rewrite the selected node’s existing details under the rules in the next section. When the user chooses Start Refinement, the editor may check sources and save the authorized wording changes without contacting the original research agent. A wording edit grants no authority to submit research progress. If the main conclusion remains ambiguous, preserve the affected text and explain what still needs verification.
+4. For snapshot projects, use `save-edit` with the claim token. The service synchronizes the page. In legacy projects, update the correct source and run the build and `--check` as directed. Verify the changes and report what was condensed and what remains uncertain. Record `result --status done` for the matching revision after verification. If blocked, interrupted or handing off, record `result --status blocked` with the reason, progress, changed files, remaining work and where to resume before releasing your own claim.
 
 ## Writing Guidelines
 

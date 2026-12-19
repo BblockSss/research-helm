@@ -73,7 +73,7 @@ def request(directory: Path, page: str, action: str, args: dict, timeout=REPLY_T
                                     return {**result, "status": "refreshed", "page": current["page"],
                                             "previous_page": page, "project": current.get("project"), "node": current.get("node")}
                             time.sleep(0.12)
-                        result["instruction"] = "尚未收到本次刷新的新页心跳。请检查浏览器提示或目录连接，并用 pages 核对 refreshed_from。"
+                        result["instruction"] = "No heartbeat from the refreshed page yet. Check the browser prompts or directory connection, then verify refreshed_from with pages."
                     return result
                 time.sleep(0.12)
             raise TimeoutError("网页未回报结果。请切回已连接的网页查看当前状态，再决定是否重试。")

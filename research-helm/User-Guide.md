@@ -115,7 +115,7 @@ This copy checks for updates only when a release source has been configured. Bac
 
 When a release repository is configured and an open page is connected to the local basic service, Research Helm checks for a new release in the background at most once every seven days. Tabs in this workspace share the check. An offline page without that connection makes no request. The check reads release information only. It does not send research data, start AI, download a package or install anything.
 
-A red dot beside the **version number** in the top-left corner means an update is available. Click the version number to read the release notes. Closing the panel leaves the reminder in place. You can also select **Check for Updates** at any time. Background failures stay silent. A manual check can show connection or access errors. To use the local launcher, connect the folder containing this page and run `SetupOrRepair.cmd` once.
+The top-left version label shows the major and minor numbers, such as `v1.0`. Hover over it or open the update dialog to see the full version, such as `v1.0.12`. A red dot indicates an available update, including a patch that leaves the short label unchanged. Click the version number to read the release notes. Closing the panel leaves the reminder in place. You can also select **Check for Updates** at any time. Background failures stay silent. A manual check can show connection or access errors. To use the local launcher, connect the folder containing this page and run `SetupOrRepair.cmd` once.
 
 Select **Download Update** to download and verify the package. Choose **Later** to keep working. Reopen the version panel to install the verified package offline or check for a newer release. A replacement download must pass verification before Research Helm removes the previous package.
 
@@ -348,9 +348,9 @@ On first use, double-click **SetupOrRepair.cmd**. Thereafter, simply open the HT
 
 ## Change History
 
-Open **Change History** to review node edits, research updates, confirmations and changes to the map structure across projects. Search by project or time. Check the affected fields and any conflicts before using **Undo** or **Redo**. An older operation must never overwrite a later edit. Undoing a confirmation returns the change to pending review.
+Open **Change History** to review node edits, research updates, confirmations and changes to the map structure across projects. Use the project filter to narrow the list. The most recent changes appear under **Last 24 hours**. Check the affected fields and any conflicts before using **Undo** or **Redo**. An older operation must never overwrite a later edit. Undoing a confirmation returns the change to pending review.
 
-Earlier records can be expanded in the 'Earlier Records' section. After refreshing, the program reads history from the workspace and related records. To review a specific change, first navigate to the card by project and node.
+Expand **Earlier Records** to see older changes. Check the node, project and timestamp on each card before undoing a change.
 
 ## Focusing on a Branch
 
@@ -400,12 +400,18 @@ Work schedule is saved in `interactions/work-status/<NODE_ID>.json`, connected t
 
 Right-click a node, choose “AI Tasks → Add” and enter your request. You can specify the model and reasoning effort for this task. Private notes will not be automatically submitted with the task.
 
+Research Helm adds instructions in English to tasks and copied handoffs in both interface languages. It keeps your request, node text, file names and paths in their original language. You can ask for a reply in any language. Otherwise, the AI is instructed to follow the language of each question, even within a batch. When you use **Refine Node Details**, it follows your added instructions or, if you add none, the original node's language. Existing documents keep their language unless you ask for a change.
+
 | Operation | Which tasks will be executed |
 | --- | --- |
 | Save or Ctrl+S | Save only. Submit the task later. |
 | Save and Run Task | Run just this task in the project conversation |
 | Save and Run in New Chat | Run just this task in a separate conversation |
-| Right-click a node → AI Tasks → Run → reasoning level | Submit all regular pending tasks saved on this node. Excludes child nodes and independent editing tasks. |
+| Right-click a node → AI Tasks → Run → Run Tasks | Run the eligible pending tasks on this node in order. Tasks already queued, tasks in **Resume Needed**, independent edits and child nodes are excluded. |
+
+**Choosing reasoning effort.** The menus for **AI Tasks → Run** and **Refine Node Details** both start with **Use Global Settings** selected. The level in parentheses shows the current setting when available. Choose a level from the rows below to remember it in this browser for this workspace, action and model. Choose **Use Global Settings** again to clear that choice and follow future changes to the global setting.
+
+Changing the selection leaves the menu open. Only **Run Tasks** or **Start Refinement** submits work. These preferences do not change the task editor or global settings. If the model or available levels change, reopen the menu and check the selection. If the service is offline, open **Connection Status** and reconnect first. Use Up and Down to move, Enter to select the focused option or button, Left to return one level and Esc to close the menu.
 
 ### Viewing Notes and Answers
 
@@ -418,7 +424,15 @@ Notes are saved in `data/notes/`. For AI tasks, Save stores the request in `inte
 
 If browser permissions expire, open **Connection Status** and click **Grant Access Again** for the remembered folder. A copy of the HTML file alone shows the last synchronized nodes. To view notes and task results, connect to the original directory.
 
-To have other Codex conversations take over a saved task, have it first read [Interaction Records and Task Handoff](interactions/README.md).
+For a handoff, have the next executor read [Interaction Records and Task Handoff](interactions/README.md). An active claim can be taken over only after the previous executor has stopped and you explicitly request the takeover.
+
+## Starting the AI Web Assistant
+
+Connect the AI service in **Connection Status**. Right-click a blank area of a project map and choose **AI Web Assistant → Start Web Assistant**. The first selection is **Use Global Settings**. You can pick a different reasoning effort before starting. This browser remembers that choice for the current workspace, page, assistant menu and model. Choose **Use Global Settings** to clear it. Opening the menu and choosing a level leave the service idle.
+
+Each launch creates a separate Codex conversation using the current model and approval setting. The assistant receives the [local assistant guide](OVERVIEW_ASSISTANT.md), confirms readiness and waits for your question. Research Helm sends no node content, notes or task records with this introduction. Project and editing conversations stay connected.
+
+Once the first turn finishes and the service releases that conversation, the initiating page tries to open it in Codex once. Your browser may ask for permission. If you need to open the same conversation manually, choose **Open in Codex** beside the map controls or above the list of projects. After a reload or an uncertain submission, the page can check the existing request without starting another conversation or opening the app automatically. If the assistant stops unexpectedly or the service cannot confirm a clean handoff, Research Helm shows an error and offers no link. Check Codex before starting again. Research Helm will not resend the request automatically.
 
 ## Running AI Tasks from a Node
 
@@ -437,7 +451,7 @@ After completing the release and build in the App's continued chat or other loca
 - For failed, stopped or blocked tasks, go to **AI Tasks → Resume Needed** in the top bar or Node Details to open the original task and view the cause, the latest progress of service records, and the processing notes for written files. When local service disconnects, the current task at the top can still be accessed via the saved session to check progress in the App.
 - Expand a task or right-click and select the **Open in Codex** link to enter the original conversation. If no session was created or an older result record lacks a session link, use **Copy Handoff Instructions**. If further actions are still required on the web interface, click **Resubmit**. If a claim is still active, check the original session before handing off the task. After sending approval or a reply via the web interface, the task status sequentially displays **Reply sent**, **Reply forwarded**, and upon Codex continuing its work, shows the current progress.
 - A single AI task can be deleted by right-clicking it, or by focusing on the task and pressing Shift+F10 to open the menu. After confirmation, the task is removed from the task list and can be undone or redone in the change history. The original task text, existing result records, app conversations, and research files are preserved. Deleting a task that is currently being processed on a webpage will interrupt that batch. Undoing a deleted task restores both the task and existing result records; however, subsequent execution still requires manual submission.
-- To permanently remove a local task, use [Storage Management](#storage-management) preview the full impact and confirm personally. You can let the assistant filter by task ID.
+- To permanently remove a local task, use [Storage Management](#storage-management) to preview the full impact and confirm personally. You can let the assistant filter by task ID.
 
 Before submitting a new task, the page first saves the current detail and verifies the structure write-in, then passes the current node path to the service. At the start of each batch, the service re-reads the current published details and personal edits of the target node.
 
@@ -447,7 +461,11 @@ Right-click the task card to also view the current available jump entries.
 
 The blue “Answer” panel shows the original final reply in Markdown. When you open Research Helm locally, you can follow links to local reports. Expand “Additional Records” to see any written files followed by the execution and verification notes. A shared reply appears as “Batch answer”. If a result record has no saved answer, expand “Activity Log” to see the processing notes.
 
-Regular tasks in the same project reuse a persistent session; Research Helm editing uses a separate session. On first access, retrieve the rules and context required for each role, and subsequently verify and update files as needed. When you close the browser, already-launched tasks continue to run; if clarification or approval is needed, they will wait for your response upon return. Reopening Research Helm allows you to view and stop the current task. After all pages are closed, the background will release idle session processes after approximately 150 seconds of inactivity; active sessions are released at the end of the current batch and can be resumed in the next task. When idle, only a lightweight local file watcher is retained, without continuous model calls.
+Each project keeps its own conversation for ordinary tasks. Closing the page or restarting the computer preserves this link. If another client is writing to the same conversation when Research Helm tries to resume it, the service can continue in a separate conversation and save that link for later tasks. Node refinement uses its own editing session.
+
+**Save and Run in New Chat** runs only the selected task. When the task finishes, the service releases that conversation. If the record has a link, select **Open in Codex** to continue there. The next ordinary task still uses the project conversation.
+
+Closing the page leaves running tasks active. Reopen the page and reconnect to view, approve, answer or stop them. When all pages close, the service can release idle sessions. If a page disappears without notifying the service, its last heartbeat can count as active for up to 150 seconds. The local service can remain available without continuously calling the model.
 
 To release the current project session without closing the page, right-click the project tab and select **Start New AI Chat**. To open the same menu with the keyboard, focus the tab and press Shift+F10. Hover over the ⓘ next to the command for details. If any AI tasks are running or queued, wait for them to finish or stop them first.
 
@@ -457,9 +475,9 @@ Once the request is saved, you can refresh the page and still receive the result
 
 ### Refining Node Details
 
-Right-click a node and select **Refine Node Details → Reasoning Effort** to either retain the global default or choose a specific level for this instance, then pass the current node to an independent Research Helm editing agent. The menu only reads the level and submits only after selection; this choice does not alter the global default. The [editing guidelines](agents/overview-editor/AGENTS.md) keep the main findings in Research Helm and detailed derivations in the supporting materials. The existing results are presented with bold conclusion subheadings and brief body text, highlighting the research thread, core insights, and significance, as well as current progress. Only the selected node is processed, with references to the original node, without automatically handling subtrees or existing comments.
+Right-click a node and open **Refine Node Details**. Check the selected reasoning effort and choose **Start Refinement** to send the node to an independent Research Helm editor. The [editing guidelines](agents/overview-editor/AGENTS.md) keep the main findings in Research Helm and detailed derivations in the supporting materials. The existing results are presented with bold conclusion subheadings and brief body text, highlighting the research thread, core insights, and significance, as well as current progress. Only the selected node is processed, with references to the original node, without automatically handling subtrees or existing comments.
 
-After selecting a reasoning effort level, an explicit optimization command is automatically saved and submitted. By default, it inherits the global reasoning effort from the "AI Tasks" in the top-right corner, and can be overridden individually; approval uses the global settings. The task displays "Research Helm Edit agent · Independent session," which is separately saved and restored from regular research or Research Helm project sessions; stop, approval, and result notifications use existing entry points. If saving or submission fails, you can retry by selecting the reasoning effort again; previously saved optimization commands are reused. When the old service does not support editing roles, a prompt to update appears and no ordinary session is transferred.
+Only **Start Refinement** saves and submits the automatic request for the original node. The global approval setting still applies. If submission fails, retry from **Refine Node Details → Start Refinement**. Research Helm can reuse an unchanged pending template, including one saved by an older page. If you edited the request or added instructions, open and submit that saved task directly. If the service lacks editing support, update it before retrying.
 
 ### Approvals and Local Services
 
