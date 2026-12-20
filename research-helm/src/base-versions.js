@@ -222,6 +222,25 @@
     await recover(dir,log);
     return next;
   }
-  globalThis.AtlasVersions = {directories,recover,commit,publication,equal,filename:file,apply,digest};
+  // Translate only live views of previously published paths. Never mutate the
+  // values used to verify a confirmation, its token or a snapshot hash.
+  function currentLocation(data, record) {
+    if (!record || record.manual) return record;
+    let result = record;
+    for (const project of [...data.projects, ...(data.project_trash || []).map(row=>row.entry)]) {
+      for (const old of project.previous_directories || []) {
+        for (const key of ['state_path','history_path','path','href','tracking_href']) {
+          if (!record[key]) continue;
+          const url = key.endsWith('href');
+          const from = url ? '../'+encodeURIComponent(old) : old;
+          if (record[key]!==from && !record[key].startsWith(from+'/')) continue;
+          if (result===record) result = {...record};
+          result[key] = (url ? '../'+encodeURIComponent(project.directory) : project.directory) + record[key].slice(from.length);
+        }
+      }
+    }
+    return result;
+  }
+  globalThis.AtlasVersions = {directories,recover,commit,publication,equal,filename:file,apply,digest,currentLocation};
 })();
 

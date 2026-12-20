@@ -14,11 +14,13 @@ from pathlib import Path
 from urllib.parse import quote, urlsplit
 
 try:
+    from tools import release_examples
     from tools.workspace import read_workspace, release_path
 except ModuleNotFoundError as error:
     if error.name not in {"tools", "tools.workspace"}:
         raise
     # The service and project command run with tools/ as their import root.
+    import release_examples
     from workspace import read_workspace, release_path
 
 
@@ -45,16 +47,17 @@ def require(condition: bool, message: str) -> None:
 
 
 try:
-    from tools import base_store, project_updates, research_history, material_files
+    from tools import base_store, project_updates, research_history, material_files, project_locations
     from tools.file_lock import file_lock
     from tools.node_images import collect_node_images
 except ImportError:
-    import base_store, project_updates, research_history, material_files
+    import base_store, project_updates, research_history, material_files, project_locations
     from file_lock import file_lock
     from node_images import collect_node_images
 
 def load_data(publication_overrides=None, registry_override=None, *, repair=False):
     registry = registry_override or base_store.read(REGISTRY)
+    project_locations.check_all(ROOT, registry)
     if not base_store.is_versioned(ROOT, registry):
         return import_publications(publication_overrides, registry)
     if publication_overrides:
@@ -152,6 +155,7 @@ def import_publications(publication_overrides: dict | None = None, registry_over
         data["nodes"].extend(overview["nodes"])
         data["sources"].extend(normalized_sources)
         dates.append(overview["snapshot_date"])
+    project_locations.project_paths(data, registry)
     # The common date is a lower bound; each project retains its own review date.
     data["snapshot_date"] = min(dates)
     return data
@@ -582,9 +586,12 @@ def render(data: dict, generated_at: str, *, embedded_edits: list | None = None,
         "source_count": len(data["sources"]),
         "evidence_policy": "状态与摘要由研究 agent 维护；构建检查结构与文件可用性，不代表科学核验或用户确认。",
     }
+    require(type(release.get("first_release", False)) is bool, "版本清单的首发标记无效")
+    if release.get("first_release"):
+        data["build"]["first_release"] = True
     template = (ROOT / "src" / "index.html").read_text(encoding="utf-8")
     css = math_style(ROOT / "src" / "vendor" / "katex") + "\n" + (ROOT / "src" / "style.css").read_text(encoding="utf-8")
-    script = "\n".join((ROOT / "src" / name).read_text(encoding="utf-8") for name in ("vendor/jsdiff-8.0.2.js", "vendor/markdown-it-15.0.3.js", "vendor/katex/katex.min.js", "locale-en.js", "locale.js", "dismiss.js", "detail-resize.js", "review.js", "change-history.js", "review-diff.js", "review-revert.js", "node-references.js", "node-layout.js", "custom-nodes.js", "project-creator.js", "project-session.js", "web-assistant-session.js", "node-trash.js", "editor-insert.js", "node-editor.js", "work-status.js", "todo-list.js", "base-versions.js", "branch-transfer.js", "workspace-bridge.js", "interaction-store.js", "node-agent.js", "math-render.js", "content-images.js", "receipt-markdown.js", "material-reader.js", "assistant.js", "storage.js", "program-update.js", "interactions.js", "app.js"))
+    script = "\n".join((ROOT / "src" / name).read_text(encoding="utf-8") for name in ("vendor/jsdiff-8.0.2.js", "vendor/markdown-it-15.0.3.js", "vendor/katex/katex.min.js", "locale-en.js", "locale.js", "whats-new.js", "dismiss.js", "detail-resize.js", "review.js", "change-history.js", "review-diff.js", "review-revert.js", "node-references.js", "node-layout.js", "custom-nodes.js", "project-creator.js", "project-session.js", "web-assistant-session.js", "node-trash.js", "editor-insert.js", "node-editor.js", "inline-rename.js", "work-status.js", "todo-list.js", "base-versions.js", "branch-transfer.js", "workspace-bridge.js", "dialogues.js", "dialogue-ui.js", "interaction-store.js", "node-agent.js", "math-render.js", "content-images.js", "receipt-markdown.js", "material-reader.js", "assistant.js", "storage.js", "program-update.js", "interactions.js", "app.js"))
     licenses = (("jsdiff 8.0.2", "jsdiff-LICENSE.txt"), ("markdown-it 15.0.3", "markdown-it-LICENSE.txt"),
                 ("markdown-it bundled dependencies", "markdown-it-BUNDLED-LICENSES.txt"),
                 ("KaTeX 0.19.1", "katex/LICENSE"))
@@ -604,6 +611,7 @@ def render(data: dict, generated_at: str, *, embedded_edits: list | None = None,
               "__WORKSPACE_TITLE__": title + (f" · {escape(year)}" if year else ""),
               "__WORKSPACE_LABEL__": title, "__WORKSPACE_BRAND__": f"<span>{title}</span>",
               "/*__STYLE__*/": css, "__DATA__": script_json(data), "__NODE_EDITS__": script_json(edits),
+              "__RELEASE_EXAMPLES__": script_json(release_examples.for_page(ROOT, release)),
               "__WORKBENCH_STATE__": script_json(workspace), "/*__APP__*/": script,
               "__BRAND_ICON__": "data:image/x-icon;base64," + base64.b64encode(icon).decode("ascii")}
     for token in values:
@@ -646,6 +654,8 @@ def build_page(*, check: bool = False, request=None, project_move=False, updatin
             "项目回收或恢复尚未完成，请从项目菜单重试以恢复。")
     require(not (ROOT / "interactions/pending-branch-transfer.json").exists(),
             "跨项目移动尚未完成，请先在网页重新连接目录以恢复。")
+    if not read_only:
+        project_locations.check_all(ROOT, base_store.read(REGISTRY), register=True)
     collected = load_data(repair=not read_only)
     validate(collected)
     legacy_cache = "base_layouts" not in collected
@@ -675,6 +685,8 @@ def build_page(*, check: bool = False, request=None, project_move=False, updatin
     workspace = saved_workspace(data)
     embedded_edits = saved_node_edits(data, workspace)
     if os.name == 'nt' and not read_only:
+        if legacy_cache:
+            project_locations.startup(ROOT)
         material_files.register_workspace(ROOT, data, workspace, embedded_edits)
     enrich_sources(data)
     owners = node_projects(data)

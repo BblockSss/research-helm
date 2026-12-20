@@ -12,6 +12,7 @@ from pathlib import Path
 from uuid import uuid4
 
 import interaction_tasks as tasks
+import project_locations
 from file_lock import file_lock, overview_write_lock
 from review_revert import builder_for, replace_bytes
 from workspace import read_workspace
@@ -93,6 +94,11 @@ def apply(root, request, builder=None):
                 raise ValueError(f'{label}还有已认领的维护任务，请结束后重试创建')
         original_registry = build.REGISTRY.read_bytes()
         registry = json.loads(original_registry.decode('utf-8-sig'))
+        if (directory.casefold() in project_locations.aliases(registry)
+                or any((item.get('base_id') == ident and item['directory'] != directory)
+                       or (item['directory'].casefold() == directory.casefold() and not target.is_dir())
+                       for item in registry['projects'])):
+            raise ValueError(project_locations.CONFLICT)
         if any(row['entry']['directory'].casefold()==directory.casefold() or row['entry']['base_id']==ident
                for row in registry.get('project_trash', [])):
             raise ValueError('回收站中的项目仍保留这个目录，请先恢复或使用其他名称。')
@@ -251,6 +257,7 @@ Identify the first specific research question with the user.
                 if path == build.CACHE and "base_layouts" in proposed:
                     continue
                 replace_bytes(path, content); updated.append((path, content))
+            project_locations.check_all(root, candidate, register=True)
         except Exception:
             for path, content in reversed(updated):
                 if path.read_bytes() == content:

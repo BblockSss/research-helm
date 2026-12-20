@@ -298,37 +298,37 @@
       "id": "en-ask",
       "parent": "en-demo",
       "title": "Assign AI Tasks",
-      "intro": "While reading a derivation, you wonder, “Would this result still hold without the independence assumption?” Ask AI directly on the node that contains the derivation.\n\nResearch Helm sends the node details and an index of relevant materials with your question. AI can consult the original sources as needed, saving you the trouble of repeating the background.\n\nYou can keep working while AI explores the question. A red dot appears when the answer arrives. Both the question and answer stay on the original node so you can follow up.",
-      "summary": "While reading a derivation, you wonder, “Would this result still hold without the independence assumption?” Ask AI directly on the node that contains the derivation.\n\nResearch Helm sends the node details and an index of relevant materials with your question. AI can consult the original sources as needed, saving you the trouble of repeating the background.\n\nYou can keep working while AI explores the question. A red dot appears when the answer arrives. Both the question and answer stay on the original node so you can follow up.",
+      "intro": "You wonder, “Would this result still hold if I dropped one of the assumptions?” You can ask the AI directly from the node that contains the derivation.\n\nResearch Helm sends the node details and an index of relevant materials along with your question. AI can consult the original sources as needed, so you don’t have to explain the background again.\n\nKeep working while you wait. A red dot on the node lets you know when the answer is ready. Both the question and the answer stay on the node, so you can follow up later.",
+      "summary": "You wonder, “Would this result still hold if I dropped one of the assumptions?” You can ask the AI directly from the node that contains the derivation.\n\nResearch Helm sends the node details and an index of relevant materials along with your question. AI can consult the original sources as needed, so you don’t have to explain the background again.\n\nKeep working while you wait. A red dot on the node lets you know when the answer is ready. Both the question and the answer stay on the node, so you can follow up later.",
       "status": null,
-      "status_note": "This node contains a saved question and answer and a pending task for trying out unread alerts.",
+      "status_note": "This node contains one saved sample question and answer.",
       "evidence_type": "Example",
       "question": "",
       "findings": [
         {
-          "title": "Save a question or ask AI to explore it",
-          "text": "Right-click the relevant node, select AI Tasks → Add and enter your question.\n\nSelect Save to keep the question on the node without sending it. To start immediately, connect to the local AI service and select Save and Run Task.",
+          "title": "Choose a conversation",
+          "text": "Right-click the relevant node and select AI Tasks → Add. Under Target Conversation, choose an existing conversation to pick up where you left off. A node conversation is available only on that node. A project conversation can be shared across nodes in the same project. Pin conversations you use often to keep them at the top of their respective groups.\n\nClick ＋ next to a group name, enter a name and press Enter. When connected to an AI service that supports this feature, Research Helm creates a conversation with the same name in Codex. You can rename the conversation in either app. Name changes can sync in both directions. If the AI service is offline, the conversation is saved as “Pending creation”. It’s created the first time you send a task to it after reconnecting.\n\nFor an independent check, select New Conversation (Once) at the bottom of the list. Each task you send with this option starts a new conversation. AI still receives the node details and the materials index, without the previous discussion.",
           "status": null,
           "section": "points",
           "source_ids": []
         },
         {
-          "title": "Unread alerts",
-          "text": "A red dot appears in the upper-right corner of the node when AI finishes a task.\n\nThis node has a saved task called “Try an unread alert”. With the local AI service connected, try either method below. Running a task uses your model quota.\n\nOn the AI Tasks tab, expand “Try an unread alert”, select Edit, choose a model and reasoning effort, then select Save and Run Task.\nAlternatively, right-click this node, select AI Tasks → Run and choose a reasoning effort. This queues all pending AI tasks on this node.\n\nSwitch to another node while you wait. When the red dot appears, select it and expand the task to read the answer.",
+          "title": "Save or send a task",
+          "text": "Enter your question and choose a model and reasoning effort. Select Save to keep the question and your settings for later editing without sending the task. Select Save and Send to submit it. Once the task is queued, the input box clears so you can enter the next one.\n\nTo send tasks in a batch, right-click the node and select AI Tasks → Run. Research Helm submits each eligible pending task on this node using the target conversation, model and reasoning effort saved for that task.",
           "status": null,
           "section": "points",
           "source_ids": []
         },
         {
-          "title": "Review questions and answers",
-          "text": "Your question and the AI answer stay on the original node. With the Research Helm folder connected, open the AI Tasks tab on this node and expand an entry under Completed to read the exchange.",
+          "title": "Red dot alerts",
+          "text": "When AI finishes a task, a red dot appears in the upper-right corner of the node. Click the dot to jump to the unread entry, then expand the task to read the answer.",
           "status": null,
           "section": "points",
           "source_ids": []
         },
         {
-          "title": "When should I start a new conversation?",
-          "text": "By default, AI tasks on different nodes in a project share one conversation. Select Save and Run Task to continue a derivation with the same assumptions.\n\nFor an independent check, select Save and Run in New Chat. Only this task starts a separate conversation. It includes the node details and materials index without the previous discussion.\n\nIf your research changes direction, right-click the project tab and select Start New AI Chat. On the next regular task, AI will reread the project rules and research status. Subsequent tasks will use the new conversation by default. The old conversation and research files remain available.",
+          "title": "Review an answer and follow up",
+          "text": "With the Research Helm folder connected, open the AI Tasks tab on the original node. Find the conversation and expand the task under Completed to read the question and answer.\n\nTo follow up, select the same reusable conversation when adding a task. If the entry includes Open in Codex, you can also click it to continue the discussion in Codex. The node’s AI task history includes only tasks submitted through Research Helm and their answers.",
           "status": null,
           "section": "points",
           "source_ids": []
@@ -1017,7 +1017,7 @@
       "role": "related",
       "document_date": "2026-12-15",
       "reviewed_at": "2026-12-15",
-      "recorded_sha256": "f8db7274bf7469a9d426b325f452d96662b2dae70426f71f735606548368e549"
+      "recorded_sha256": "3cbd2bfa14674ae294a7dced2dabd697e4d848e1d8195a0642d4fea8fa73b496"
     }
   ]
 }

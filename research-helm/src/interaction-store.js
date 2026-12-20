@@ -125,6 +125,10 @@
         if (!occupied) {
           // A long installation can outlive a writer reservation.
           await ensureProgramAvailable(root);
+          try {
+            await local.getFileHandle('pending-project-location.json');
+            throw Error(tr('上次定位尚未完成，请右键项目标签重新定位。'));
+          } catch (error) { if (error.name !== 'NotFoundError') throw error; }
           return await update(reservedAt);
         }
       } finally {
@@ -209,14 +213,15 @@
           project.base_revision = head.revision;
           project.base_snapshot_path = 'data/bases/' + project.root_id + '/' + AtlasVersions.filename(head.revision);
           project.overview_path = (project.overview_path || '').replace(/[^/]+$/, AtlasVersions.filename(head.revision));
-          Object.assign(project, base.project_overrides);
+          Object.assign(project, AtlasVersions.currentLocation(data,base.project_overrides));
           if (base.reviewed_inputs) project.reviewed_inputs = base.reviewed_inputs;
           if (base.review_epochs) project.review_epochs = base.review_epochs;
           if (base.review_order) project.review_order = base.review_order;
           if (base.initial_reviewed) project.initial_reviewed = base.initial_reviewed;
           const catalog=await readJSON(dir,'catalog.json');
-          const sources=new Map(catalog.sources.map(s=>[s.id,existing.get(s.id) ?? s]));
-          for (const [id,source] of Object.entries(base.source_overrides || {})) {
+          const sources=new Map(catalog.sources.map(s=>[s.id,existing.get(s.id) ?? AtlasVersions.currentLocation(data,s)]));
+          for (const [id,saved] of Object.entries(base.source_overrides || {})) {
+            const source = AtlasVersions.currentLocation(data,saved);
             const original = source && !existing.has(id) && (existing.get(source.tracking_id) ||
               data.sources.find(s=>s.tracking_id===id || (s.path===source.path && s.title===source.title)));
             const previous=existing.get(id) || (original && {...original,id,tracking_id:source.tracking_id});
@@ -643,6 +648,40 @@
       }
       return this.directory.getDirectoryHandle(kind, {create});
     }
+    async dialoguePins(workspace, change=null) {
+      const directory=this.directory;
+      if (!this.ready || !directory?.getDirectoryHandle) {
+        if (change) throw Error('offline');
+        return [];
+      }
+      const commit=async()=>{
+        let folder;
+        try { folder=await directory.getDirectoryHandle('personalization',{create:!!change}); }
+        catch (e) { if (!change && e.name==='NotFoundError') return []; throw e; }
+        const items=[];
+        for await (const file of (folder.records?.() ?? folder.values())) {
+          if (file.kind!=='file' || !/^dialogue-pin-[a-f0-9]{64}\.json$/.test(file.name)) continue;
+          const pin=JSON.parse(await retryFileRead(async ()=>(await file.getFile()).text()));
+          if (pin?.workspace_id===workspace && pin.schema_version===1 && typeof pin.id==='string' &&
+              Number.isSafeInteger(pin.order) && pin.order>0) items.push(pin);
+        }
+        if (!this.ready || directory!==this.directory) throw Error('stale');
+        items.sort((a,b)=>a.order-b.order || a.id.localeCompare(b.id));
+        if (!change) return items.map(item=>item.id);
+        // One file per stable key. Writes to unrelated pins never replace each other.
+        const id=change.id, bytes=new TextEncoder().encode(JSON.stringify([workspace,id]));
+        const hash=new Uint8Array(await crypto.subtle.digest('SHA-256',bytes));
+        const filename='dialogue-pin-'+Array.from(hash,b=>b.toString(16).padStart(2,'0')).join('')+'.json';
+        if (items.some(item=>item.id===id)===change.enabled) return;
+        const order=change.enabled ? Math.max(Date.now(),(items.at(-1)?.order || 0)+1) : 0;
+        const value={schema_version:1,workspace_id:workspace,id,order};
+        if (!this.ready || directory!==this.directory) throw Error('stale');
+        await writeJSON(folder,filename,value);
+        if (!same(await readJSON(folder,filename),value)) throw Error('stale');
+      };
+      if (change && navigator.locks) return navigator.locks.request('helm.pins:'+workspace,commit);
+      return commit();
+    }
     async syncLanguage() {
       const directory = this.directory;
       const commit = async () => {
@@ -1025,8 +1064,14 @@
       if (existing && !same(existing, request)) throw new Error(tr('撤销请求已变化，未覆盖'));
       if (!existing) await writeJSON(folder, name, request);
     }
-    async saveWebAssistant(request, directory) {
-      if (!this.ready || directory !== this.directory || !validId(request.id) || request.kind !== 'web-assistant')
+    async saveWebAssistant(request,directory) {
+      return this.saveSessionOperation(request,directory,'web-assistant');
+    }
+    async saveDialogue(request,directory) {
+      return this.saveSessionOperation(request,directory,'dialogue');
+    }
+    async saveSessionOperation(request,directory,kind) {
+      if (!this.ready || directory !== this.directory || !validId(request.id) || request.kind !== kind)
         throw new Error(tr('新对话请求无效或目录未连接'));
       await ensureProgramAvailable(this.overviewRoot);
       const name = request.id + '.json', folder = await this.folder('session-requests', true);
@@ -1042,7 +1087,7 @@
       if (existing && !same(existing, request)) throw new Error(tr('新对话请求已变化，未覆盖'));
       if (!existing) await writeJSON(folder, name, request);
     }
-    async save(record, expected = null, {preserveRevision = false} = {}) {
+    async save(record, expected = null, {preserveRevision = false, rememberTarget = false} = {}) {
       if (!this.ready) await this.connect();
       if (!validId(record.id)) throw new Error(tr('记录编号无效。'));
       const commit = async () => {
@@ -1060,7 +1105,11 @@
             (legacySource && legacySource !== '用户' ? legacySource : 'Personal User');
           delete next.source;
         }
+        const directory = this.directory;
+        const remember = rememberTarget && !preserveRevision && record.kind === 'request' && next.routing;
+        if (remember) ResearchDialogues.stamp(next);
         await writeJSON(folder, `${record.id}.json`, next, null, previous);
+        if (remember) await ResearchDialogues.remember(this,next,directory).catch(() => {});
         await this.refresh();
         return next;
       };
@@ -1113,7 +1162,7 @@
         try {
           frame.src=document.documentElement.dataset.workspaceScheme+'://'+kind+'/'+id;
           document.body.append(frame);
-          const deadline=Date.now()+(updating && options.action!=='check' ? 300000 : 65000);
+          const deadline=Date.now()+((updating && options.action!=='check') || options.action==='locate' ? 300000 : 65000);
           let progress = '';
           while(Date.now()<deadline) {
             const reply=await readJSON(queue,id+'.result.json');

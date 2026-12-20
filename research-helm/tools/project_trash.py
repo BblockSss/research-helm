@@ -6,6 +6,7 @@ import time
 from pathlib import Path
 
 import interaction_tasks as tasks
+import project_locations
 from file_lock import file_lock, overview_write_lock
 from review_revert import builder_for
 
@@ -85,7 +86,7 @@ def prepare(root, build, registry, state, request):
     relocation = None
     check_idle(root, project, directory)
     catalog = build.base_store.read(build.base_store.folder(root,project)/'catalog.json')
-    if catalog['project']['root_id'] != project or catalog['project']['directory'] != directory:
+    if catalog['project']['root_id'] != project or project_locations.redirect(catalog['project']['directory'], project_locations.aliases(registry)) != directory:
         raise ValueError('项目登记已变化，请刷新后重试。')
     base, head = build.base_store.current(root,project)
     prior = next((e for e in history if e['id']==request.get('history_id') and
@@ -111,7 +112,8 @@ def prepare(root, build, registry, state, request):
         live = live_path(root, row)
         if not live.is_dir():
             raise ValueError('项目文件夹已不存在，未修改项目登记。')
-        marker = Path(catalog['project']['state_path'])
+        project_locations.check(root, entry)
+        marker = Path(project_locations.redirect(catalog['project']['state_path'], project_locations.aliases(registry)))
         if (marker.is_absolute() or '..' in marker.parts or not marker.parts or
                 marker.parts[0] != directory or not (root.parent/marker).is_file() or
                 not (root.parent/marker).resolve().is_relative_to(live.resolve())):
@@ -138,6 +140,7 @@ def prepare(root, build, registry, state, request):
         if row.get('folder_in_place'):
             if not live.is_dir():
                 raise ValueError('找不到原项目文件夹，请将它放回原位置后再恢复。')
+            project_locations.check(root, row['entry'])
             if identity(live) != row['identity']:
                 raise ValueError('原位置的同名文件夹不是原项目，未重新关联。请核对后再恢复。')
         else:
@@ -173,7 +176,7 @@ def recover(root, build, journal):
         raise ValueError('项目恢复信息不匹配。')
     project = row['entry']['base_id']
     catalog = build.base_store.read(build.base_store.folder(root,project)/'catalog.json')['project']
-    if catalog['root_id'] != project or catalog['directory'] != row['entry']['directory']:
+    if catalog['root_id'] != project or catalog['directory'] not in project_locations.names(row['entry']):
         raise ValueError('中断的项目操作与登记目录不符。')
     committed=registry==after
     if not row.get('folder_in_place'):
@@ -242,9 +245,17 @@ def serve(root, ident):
         if (request.get('id')!=ident or request.get('schema_version')!=1 or
                 not -5<=time.time()-path.stat().st_mtime<60):
             raise ValueError('项目请求已过期，请重新操作。')
-        apply(root,request)
-        reply={'ok':True}
+        if request.get('action') == 'locate':
+            status = project_locations.locate(root, request,
+                live=lambda: path.is_file() and not path.is_symlink() and tasks.read(path) == request
+                             and not result.exists() and time.time()-path.stat().st_mtime < 290)
+            reply = dict(ok=True, **status)
+        else:
+            apply(root,request)
+            reply={'ok':True}
     except Exception as error:
+        if isinstance(error, OSError) and 'request' in locals() and request.get('action') == 'locate':
+            error = '无法访问项目文件夹或保存登记。请核对原位置、文件和访问权限后重试。'
         reply={'ok':False,'error':str(error)}
     tasks.atomic_json(result,reply)
 

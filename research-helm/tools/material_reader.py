@@ -15,6 +15,7 @@ import base_store
 import material_files
 import node_view
 import project_updates
+import project_locations
 
 LIMIT = 2 * 1024 * 1024
 MARKDOWN = {'.md', '.markdown', '.mkdown', '.mdown', '.mdwn', '.mkdn', '.mkd', '.rmd', '.qmd', '.mdx'}
@@ -119,6 +120,7 @@ def proposed(root, address):
     if (not path or any(p.endswith((' ', '.')) for p in path.parts)
             or re.search(r'[\u202a-\u202e\u2066-\u2069\x7f]', str(path))):
         raise PermissionError
+    project_locations.guard_path(root, path)
     info = local_file(root, path)
     if not info.st_ino or info.st_nlink != 1:
         raise PermissionError
@@ -146,7 +148,9 @@ def published_files(root, entry):
             or root.parent/directory == root):
         return
     catalog = base_store.read(base_store.folder(root, project)/'catalog.json')
-    if (catalog['project']['root_id'] != project or catalog['project']['directory'] != directory):
+    project_locations.check(root, entry)
+    moves = project_locations.aliases(base_store.read(root/'data/projects.json'))
+    if (catalog['project']['root_id'] != project or catalog['project']['directory'] not in project_locations.names(entry)):
         return
     base, _ = base_store.current(root, project)
     tree, materials = project_updates.publication(
@@ -159,7 +163,7 @@ def published_files(root, entry):
         source = materials.get(sid)
         if not source or source.get('kind') == 'folder' or source.get('manual'):
             continue
-        digest, address = source.get('recorded_sha256'), source['path']
+        digest, address = source.get('recorded_sha256'), project_locations.redirect(source['path'], moves)
         if (not isinstance(digest, str) or not re.fullmatch('[a-f0-9]{64}', digest)
                 or source.get('sha256', digest) != digest or not isinstance(address, str)
                 or Path(address).anchor or '..' in Path(address).parts or ':' in address):
@@ -355,7 +359,9 @@ class Reader:
             return dict(error=str(error))
         except FileNotFoundError:
             return dict(error='missing')
-        except (PermissionError, TypeError, KeyError, ValueError, AttributeError, IndexError, RecursionError):
+        except ValueError as error:
+            return dict(error='old_project_path' if str(error)==project_locations.OLD_MATERIAL else 'denied')
+        except (PermissionError, TypeError, KeyError, AttributeError, IndexError, RecursionError):
             return dict(error='denied')
         except Exception:
             # Includes failure to display the native file picker or consent UI.
@@ -371,6 +377,10 @@ class Reader:
         initial = self.index['links'].get(ref)
         portable = self.portable.get((project, ref))
         if not binding and not portable:
+            if ref.startswith('manual:') and project_locations.aliases(project_locations.optional(self.root/'data/projects.json', {})):
+                for source in self.active(project, node):
+                    if source.get('manual') and material_files.tracking_ref(source) == ref:
+                        project_locations.guard_path(self.root, material_files.local_path(self.root, source['path']))
             if initial and not initial.get('tracking_only'):
                 raise Unreadable('identity')
             raise Unreadable(self.unavailable.get((project, ref), 'unregistered'))
@@ -378,6 +388,7 @@ class Reader:
         source, = [s for s in records if s.get('kind') != 'folder' and material_files.tracking_ref(s) == ref]
         origin = self.root if source.get('manual') else self.root.parent
         path = material_files.local_path(origin, source['path'])
+        project_locations.guard_path(self.root, path, link=binding)
         if not binding:
             expected, key, digest = portable
             if (path != expected or source.get('recorded_sha256') != digest or
@@ -434,7 +445,15 @@ class Reader:
             mode = request['mode']
             if mode not in ('read', 'stat'):
                 raise PermissionError
-            path, key, digest = self.resolve(request['project'], request['node'], request['ref'])
+            try:
+                path, key, digest = self.resolve(request['project'], request['node'], request['ref'])
+                project_locations.guard_path(self.root, path)
+            except ValueError as error:
+                if str(error) == project_locations.OLD_MATERIAL:
+                    raise Unreadable('old_project_path')
+                if str(error) in (project_locations.INVALID, project_locations.RECOVER):
+                    raise Unreadable('project')
+                raise
             if path.suffix.lower() == '.pdf':
                 raise Unreadable('binary')
             # Verify the actual open handle as well as the directory entry.

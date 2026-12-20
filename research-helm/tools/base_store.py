@@ -204,6 +204,11 @@ def collect(root, registry, repair=False):
         data['sources'].extend(active_sources(catalog, base))
         if base['layout'] is not None:
             data['base_layouts'][ident] = base['layout']
+    if __package__:
+        from .project_locations import project_paths
+    else:
+        from project_locations import project_paths
+    project_paths(data, registry)
     data['snapshot_date'] = min((p['snapshot_date'] for p in data['projects']), default=None)
     return data
 

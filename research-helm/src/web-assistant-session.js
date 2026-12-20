@@ -120,22 +120,25 @@
         }
         progress();
         if (pending) return await check(pending, directory, attempt);
+        const settings = await store.readOperation('agent-settings', 'global.json');
         const service = await store.readOperation(null, 'agent-service.json');
         if (!live(service)) return failure(offline());
         const cap = service.capabilities;
         if (!cap?.web_assistant || cap.web_assistant_clean_exit !== true) return failure(tr('当前 AI 服务不支持网页助手。请更新并重启 AI 服务。'));
-        const settings = await store.readOperation('agent-settings', 'global.json');
-        const model = settings?.model || cap.model, reviewer = settings?.approval_reviewer ?? 'user';
-        const levels = settings?.model ? cap.models?.find(m => !m.hidden && m.model === model) : cap;
-        const chosen = effort ?? (settings?.effort || levels?.default_effort);
+        const override = options.modelOverride;
+        if (override && (!options.assistantModels || cap.web_assistant_model_selection !== true)) return failure(changed());
+        const model = override || settings?.model || cap.model, reviewer = settings?.approval_reviewer ?? 'user';
+        const levels = override || settings?.model ? cap.models?.find(m => !m.hidden && m.model === model) : cap;
+        const inherited = override && !levels?.efforts?.includes(settings?.effort) ? null : settings?.effort;
+        const chosen = effort ?? (inherited || levels?.default_effort);
         if (!options.online || options.serviceInstance !== service.instance_id ||
-            !model || model !== (options.savedModel || options.defaultModel) || !levels ||
+            !model || model !== (override || options.savedModel || options.defaultModel) || !levels ||
             (chosen && !levels.efforts?.includes(chosen)) ||
             !(cap.approval_reviewers || ['user']).includes(reviewer)) return failure(changed());
         if (attempt !== generation || !store.ready || directory !== store.directory) return failure(changed());
         const request = {schema_version:1, kind:'web-assistant', id:crypto.randomUUID(), page_id:pageId,
           service_instance:service.instance_id, created_at:new Date().toISOString(),
-          model, effort:effort ?? null, approval_reviewer:reviewer};
+          model, ...(override ? {model_override:true} : {}), effort:effort ?? null, approval_reviewer:reviewer};
         try { sessionStorage.setItem(key, JSON.stringify(request)); }
         catch (_) { return failure(tr('无法保存网页助手请求编号。请允许此页面使用会话存储后重试。')); }
         pending = request;

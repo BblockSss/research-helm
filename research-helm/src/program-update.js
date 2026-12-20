@@ -14,7 +14,8 @@
     dialog.id = 'program-update-dialog';
     dialog.setAttribute('aria-label', '版本与更新');
     dialog.innerHTML = '<div class="connection-row"><span class="update-current"></span>' +
-      '<div class="connection-actions"><button class="toolbar-button" id="program-check">检查更新</button>' +
+      '<div class="connection-actions"><button class="toolbar-button" id="program-whats-new">查看更新内容</button>' +
+      '<button class="toolbar-button" id="program-check">检查更新</button>' +
       '<button class="comment-primary" id="program-install" hidden>更新</button></div></div>' +
       '<p class="connection-detail update-status" role="status" hidden></p>' +
       '<div class="update-notes" hidden></div>';
@@ -34,6 +35,17 @@
     later.textContent = tr('稍后');
     later.hidden = true;
     install.before(later);
+    const viewer = dialog.querySelector('#program-whats-new');
+    // The first published package still supplies the comparison baseline for its successor.
+    if (build.first_release) viewer.remove();
+    let opening = 0;
+    viewer.addEventListener('click', () => {
+      if (build.first_release || !dialog.open || complete || (pending && pending !== 'opening')) return;
+      ++opening;
+      lock('');
+      close();
+      document.dispatchEvent(new Event('show-release-examples'));
+    });
     const successKey = 'program-updated:' + location.pathname;
     try {
       if (sessionStorage.getItem(successKey) === version) {
@@ -80,6 +92,7 @@
     }
     function lock(action) {
       pending = action;
+      viewer.disabled = complete || Boolean(action && action !== 'opening');
       check.disabled = later.disabled = install.disabled = Boolean(action);
     }
     function newer(a, b) {
@@ -124,12 +137,14 @@
       trigger.setAttribute('aria-expanded', 'true');
       position();
       if (!build.update_configured) return;
+      const ticket = ++opening;
       lock('opening');
       try {
         const cached = await store.pendingProgramUpdate();
-        if (cached !== undefined) staged = cached;
+        if (ticket === opening && cached !== undefined) staged = cached;
       } catch (_) { /* Checking again remains possible if local metadata is unavailable. */ }
-      finally { lock(''); }
+      finally { if (ticket === opening) lock(''); }
+      if (ticket !== opening || !dialog.open) return;
       if (staged?.current !== version || !newer(staged.version, version)) staged = null;
       if (available) {
         const useLocal = staged && (newer(staged.version, available.version) ||

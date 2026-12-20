@@ -5,9 +5,9 @@ import os
 from pathlib import Path
 
 try:
-    from . import base_store, research_history, material_files
+    from . import base_store, research_history, material_files, project_locations
 except ImportError:
-    import base_store, research_history, material_files
+    import base_store, research_history, material_files, project_locations
 
 
 token = research_history.content_token
@@ -221,6 +221,11 @@ def import_registered(root, entry, catalog, ledger, load, validate, enrich, *, r
     ids = set(baseline) | set(incoming) | {r['id'] for r in ledger['changes'] if r['origin'] == 'project' and r['field']=='@exists'}
     for ident in sorted(ids - moved):
         proposal.node(ident, baseline.get(ident), incoming.get(ident))
+    # A change of address alone must never be offered for research review.
+    moved_catalog = copy.deepcopy(catalog)
+    project_locations.project_paths({'projects':[moved_catalog['project']], 'sources':moved_catalog['sources']},
+                                    base_store.read(root/'data/projects.json'))
+    catalog = moved_catalog
     old_sources, new_sources = by_id(catalog['sources']), by_id(data['sources'])
     views = copy.deepcopy(data['sources'])
     enrich({'sources': views})
@@ -241,7 +246,8 @@ def import_registered(root, entry, catalog, ledger, load, validate, enrich, *, r
 
 def submission_sources(root, entry, base, workspace_sources, proposal, sources, enrich):
     catalog = base_store.read(base_store.folder(root, entry['root_id']) / 'catalog.json')
-    local_sources = by_id(base_store.active_sources(catalog, base))
+    moves = project_locations.aliases(base_store.read(root/'data/projects.json'))
+    local_sources = by_id(project_locations.move_source(s, moves) for s in base_store.active_sources(catalog, base))
     workspace_sources = by_id(workspace_sources)
     own_updates = {r['id'] for r in proposal.ledger['changes'] if r['field'] == '@source'}
     peer_sources = workspace_sources.keys() - local_sources.keys() - own_updates

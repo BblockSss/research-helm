@@ -16,8 +16,10 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 if __package__:
+    from . import project_locations
     from .file_lock import file_lock
 else:
+    import project_locations
     from file_lock import file_lock
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -57,9 +59,15 @@ def request_path(directory: Path, ident: str):
     return directory / "requests" / f"{ident}.json"
 
 
-def validate_request(record, ident):
+def validate_request(record, ident, *, history=False):
     if not isinstance(record, dict) or record.get("schema_version") != 1 or record.get("id") != ident or record.get("kind") != "request" or not isinstance(record.get("revision"), int) or record["revision"] < 1 or not isinstance(record.get("body"), str):
         raise ValueError(f"Invalid request: {ident}")
+    if "routing" in record:
+        if __package__:
+            from .dialogues import route
+        else:
+            from dialogues import route
+        route(record, None, history=history)
 
 
 def current_request(directory, ident, revision=None):
@@ -78,7 +86,13 @@ def claim_path(directory, ident):
 def project_catalog():
     projects = {ROOT.name: {"directory": str(ROOT), "agents": str(ROOT / "AGENTS.md"),
                            "state": str(ROOT / "project-memory" / "STATE.md")}}
-    for entry in read(ROOT / "data" / "projects.json")["projects"]:
+    registry = read(ROOT / "data" / "projects.json")
+    for entry in registry["projects"]:
+        try:
+            verified = project_locations.check(ROOT, entry)
+        except ValueError:
+            projects[entry['directory']] = dict(root_id=entry.get('base_id'), error=project_locations.INVALID)
+            continue
         directory = (ROOT.parent / entry["directory"]).resolve()
         if 'base_id' in entry:
             from base_store import current, folder
@@ -87,11 +101,14 @@ def project_catalog():
                 raise ValueError(f"缺少项目资料目录：{entry['base_id']}")
             base, _ = current(ROOT, entry['base_id'])
             project_id = entry['base_id']
-            state = ROOT.parent / base.get('project_overrides', {}).get('state_path', catalog['project']['state_path'])
+            saved = base.get('project_overrides', {}).get('state_path', catalog['project']['state_path'])
+            state = ROOT.parent / project_locations.redirect(saved, project_locations.aliases(registry))
         else:
-            publication = read(directory / entry["overview"])["project"]
+            publication = verified or read(directory / entry["overview"])["project"]
             project_id = publication["root_id"]
             state = directory / publication['state_path']
+        if not state.resolve().is_relative_to(directory):
+            raise ValueError(project_locations.INVALID)
         projects[entry["directory"]] = {"root_id": project_id, "directory": str(directory), "agents": str(directory / "AGENTS.md"),
                                         "state": str(state.resolve())}
     return projects
@@ -102,6 +119,8 @@ def project_key(record, catalog):
     matches = [key for key, info in catalog.items() if project_id and info.get("root_id") == project_id]
     if len(matches) != 1:
         raise ValueError("找不到唯一的项目登记，请刷新后核对任务。")
+    if catalog[matches[0]].get("error"):
+        raise ValueError(project_locations.INVALID)
     return matches[0]
 
 
@@ -115,7 +134,7 @@ def pending(directory: Path, project: str | None = None, include_done=False):
     rows = []
     for path in sorted((directory / "requests").glob("*.json")):
         record = read(path)
-        validate_request(record, path.stem)
+        validate_request(record, path.stem, history=True)
         if record.get("project_id") in archived or record.get("deleted") or (project and record.get("project_id") != project):
             continue
         result = read(directory / "results" / f"{record['id']}.r{record['revision']}.json")

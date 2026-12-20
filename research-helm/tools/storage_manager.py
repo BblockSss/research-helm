@@ -147,7 +147,7 @@ class Inventory:
         self.check_pending()
 
     def check_pending(self):
-        for name in (PENDING, 'local/pending-program-update.json', 'local/pending-project-trash.json',
+        for name in (PENDING, 'local/pending-program-update.json', 'local/pending-project-trash.json', 'local/pending-project-location.json',
                      'interactions/pending-branch-transfer.json'):
             require(not safe_path(self.root, name).exists(), '有操作尚未完成，请重新运行 SetupOrRepair.cmd 并完成恢复。')
 

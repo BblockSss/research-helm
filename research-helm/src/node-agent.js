@@ -32,7 +32,7 @@
     link.href = `codex://threads/${threadId}`;
     return link;
   }
-  function create({store, nodes, ownerOf, nodeAddress, taskReview, activeProject, notify, showRecords, showConnections, onConnectionChange = () => {}, onPublicationCheck = () => {}}) {
+  function create({store, dialogues, routeFailure, nodes, ownerOf, nodeAddress, taskReview, activeProject, notify, showRecords, showConnections, onConnectionChange = () => {}, onPublicationCheck = () => {}}) {
     const clientId = crypto.randomUUID();
     let service = null, jobs = [], pollPromise = null, starting = false, lastBeat = 0, signature = '';
     let resultSignature = null, lastResultCheck = 0;
@@ -98,8 +98,8 @@
       if (attention.showPopover && !attention.matches(':popover-open')) attention.showPopover();
     }
     new MutationObserver(placeAttention).observe(document.body, {subtree: true, childList: true, attributes: true, attributeFilter: ['open']});
-    function heartbeatFresh() {
-      const age = Date.now() / 1000 - service?.heartbeat;
+    function heartbeatFresh(status = service) {
+      const age = Date.now() / 1000 - status?.heartbeat;
       return store.ready && serviceDirectory === store.directory && age >= 0 && age < 12;
     }
     function online() { return service?.state === 'ready' && heartbeatFresh(); }
@@ -425,7 +425,14 @@
           await store.refresh();
           resultSignature = latestResultSignature;
         }
+        for (const job of jobs) {
+          if (active.has(job.status) || !submittedHere.delete(job.id) || !job.route_error || job.turn_attempted) continue;
+          const item=job.requests?.[0];
+          const record=store.records.find(r=>r.id===item?.id && r.revision===item.revision && !r.deleted);
+          if (record) routeFailure(record,job.route_error);
+        }
         loadedJobs = true;
+        if (store.ready && !document.hidden) await dialogues?.refresh().catch(()=>{});
         if (online() || dialog.open) await loadEffort(dialog.open && beforeCap !== JSON.stringify(service?.capabilities));
         render();
         if (checkPublication) await onPublicationCheck();
@@ -446,7 +453,7 @@
       await loadEffort();
       render();
     }
-    async function effortOptions(nodeId, {model} = {}) {
+    async function effortOptions(nodeId, {model, menuModel = false} = {}) {
       await poll();
       const saved = store.ready ? await store.agentRead('agent-settings', 'global.json') : null;
       const selectedModel = model === undefined ? saved?.model || null : model;
@@ -455,14 +462,118 @@
       return {online: online(), serviceInstance: online() ? service.instance_id : null, saved: inheritedEffort, defaultEffort: cap.default_effort || null,
         efforts: online() ? [...(cap.efforts || [])] : [],
         savedModel: saved?.model || null, defaultModel: service?.capabilities?.model || null,
-        models: online() ? models.filter(m => !m.hidden || m.model === selectedModel).map(m => ({model: m.model, name: m.name || m.model})) : [],
+        models: online() ? models.filter(m => !m.hidden || (!menuModel && m.model === selectedModel)).map(m => ({model: m.model, name: m.name || m.model})) : [],
+        assistantModels: online() && service.capabilities?.web_assistant_model_selection === true,
         modelReady: online() && models.length > 0};
+    }
+    // Each routed revision is immutable at submission. The local worker resolves
+    // inherited settings again at the front of that conversation's queue.
+    const submittedHere = new Set();
+    async function enqueue(launch,fromEditor) {
+      const dir=store.directory, file=launch.id+'.json';
+      const confirm=async()=>{
+        try {
+          const activeDir=store.directory;
+          if (dir===activeDir || (activeDir && await dir?.isSameEntry?.(activeDir) && activeDir===store.directory)) {
+            const found=await store.readOperation('agent-requests',file);
+            if (found && JSON.stringify(found)===JSON.stringify(launch)) return true;
+            if (!found) {
+              // The worker removes finished queue files after its grace period.
+              // A matching receipt is still evidence that this launch ran.
+              const item=launch.requests[0];
+              const receipt=await store.readOperation('results',item.id+'.r'+item.revision+'.json');
+              return receipt?.request_id===item.id && receipt.request_revision===item.revision &&
+                receipt.owner==='atlas-'+launch.id && ['working','done','blocked'].includes(receipt.status);
+            }
+          }
+        } catch (_) { /* A disconnected directory cannot confirm absence. */ }
+        throw Object.assign(new Error(tr('任务已保存，尚无法确认提交结果。请恢复目录连接后重试，将先核对原提交。')),{unconfirmed:confirm});
+      };
+      try { await store.agentWrite('agent-requests',file,launch); }
+      catch (error) {
+        if (!fromEditor || !await confirm()) throw error;
+      }
+    }
+    async function dispatch(entryId,nodeId,requests,single,fromEditor) {
+      const dir=store.directory, instance=service.instance_id, project=ownerOf(nodeId);
+      const previous=service.capabilities || {};
+      const supported=previous.dialogue_targets===true && previous.dialogue_workspace===ResearchDialogues.workspace();
+      const ensure=async()=>{
+        const live=await store.agentRead(null,'agent-service.json');
+        if (dir!==store.directory || !online() || service.instance_id!==instance ||
+            live?.instance_id!==instance || live.state!=='ready' || !heartbeatFresh(live) ||
+            ownerOf(nodeId)!==project || !nodes.has(nodeId)) throw ResearchDialogueUI.fail('stale');
+      };
+      await dialogues.refresh();
+      const available = requests.filter(r=>store.claimFor(r)?.status!=='active');
+      const {ready,moved,blocked}=ResearchDialogues.partition(available,dialogues.catalog(nodeId));
+      const settings=await store.agentRead('agent-settings','global.json');
+      const reviewer=settings?.approval_reviewer ?? 'user';
+      if (!(previous.approval_reviewers || ['user']).includes(reviewer)) throw ResearchDialogueUI.fail('approval');
+      const errors=blocked.map(({error})=>ResearchDialogueUI.fail(error));
+      if (available.length!==requests.length) errors.push(ResearchDialogueUI.fail('busy'));
+      let count=0;
+      async function send(record) {
+        const route=record.routing;
+        if (route && (!supported || (ResearchDialogues.local(route.target.id) && previous.local_targets!==true)))
+          throw ResearchDialogueUI.fail('unsupported');
+        const model=route?.model || settings?.model || null;
+        const cap=model ? previous.models?.find(v=>v.model===model && !v.hidden) : previous;
+        if (!cap) throw ResearchDialogueUI.fail('model');
+        const effort=route?.effort || (route?.model && !cap.efforts?.includes(settings?.effort) ? null : settings?.effort || null);
+        if (effort && !cap.efforts?.includes(effort)) throw ResearchDialogueUI.fail('effort');
+        await ensure();
+        const node=nodes.get(nodeId), path=nodeAddress(entryId,'Uncategorized');
+        if (path[0]?.id!==project || record.project_id!==project) throw ResearchDialogueUI.fail('stale');
+        if (route && dialogues.catalog(nodeId).issue(route.target)) throw ResearchDialogueUI.fail('stale');
+        const id=crypto.randomUUID();
+        const {revision,body,updated_at}=record;
+        const launch={schema_version:1,id,service_instance:instance,project_id:project,node_id:nodeId,dispatch_order:count,
+          created_at:new Date().toISOString(),approval_reviewer:reviewer,
+          ...(route ? {session_mode:'target',ui_language:document.documentElement.lang} : {model,effort}),
+          requests:[{id:record.id,revision,body,updated_at,...(route ? {routing:route} : {})}],
+          context:{title:node.title,intro:node.intro ?? node.summary,path,source_ids:node.source_ids || [],review:taskReview(entryId)}};
+        submittedHere.add(id);
+        try { await enqueue(launch,fromEditor); count++; }
+        catch(error) { submittedHere.delete(id); throw error; }
+      }
+      for (const record of ready) {
+        try { await send(record); } catch (error) { errors.push(error); }
+      }
+      if (moved.length && !supported) errors.push(ResearchDialogueUI.fail('unsupported'));
+      else if (moved.length && single) errors.push(ResearchDialogueUI.fail('moved'));
+      else if (moved.length && await ResearchDismiss.confirm(
+          tr('节点移动后，部分任务已不在目标对话范围内。仅将以下数量的冲突任务改投同一条新节点对话。')+' '+moved.length,
+          null,tr('新建节点对话并发送'))) {
+        try {
+          await ensure();
+          await store.refresh();
+          await dialogues.refresh();
+          const check=record=>store.records.some(r=>r.id===record.id && r.revision===record.revision &&
+            r.updated_at===record.updated_at && !r.deleted && !store.resultFor(r) && store.claimFor(r)?.status!=='active') &&
+            dialogues.catalog(nodeId).issue(record.routing.target)==='moved';
+          if (!moved.every(check)) throw ResearchDialogueUI.fail('stale');
+          const row=await dialogues.operation(nodeId,'create','node',null,dialogues.suggested('node',nodeId),instance);
+          for (const record of moved) {
+            await ensure();
+            if (!check(record)) throw ResearchDialogueUI.fail('stale');
+            const routing={...record.routing,target:ResearchDialogues.targetOf(row)};
+            const saved=await store.save({...record,routing},record);
+            try { await send(saved); } catch(error) { errors.push(error); }
+          }
+        } catch(error) { errors.push(error); }
+      }
+      await poll();
+      if (errors.length) {
+        if (single) throw errors[0];
+        notify([...new Set(errors.map(e=>e.message))].join(' '),{error:true});
+      } else if (!single && count) notify(tr('已提交任务，可从顶部“AI任务”查看进度。'));
     }
     async function start(entryId, request = null, options = {}) {
       const submit = () => submitTask(entryId, request, options);
       return navigator.locks ? navigator.locks.request('atlas-task-submit', submit) : submit();
     }
-    async function submitTask(entryId, request, {model, effort, effortModel, agentRole, sessionMode = 'project', retryResult = null}) {
+    async function submitTask(entryId, request, {model, effort, effortModel, serviceInstance, agentRole, sessionMode = 'project', retryResult = null, fromEditor = false}) {
       if (starting) {
         if (request) throw new Error(tr('正在提交任务，请稍后重试。'));
         return;
@@ -484,7 +595,7 @@
           const pending = reserved.get(request.id);
           if (pending) {
             if (pending.item.revision === request.revision && pending.item.body === request.body &&
-                (pending.job.session_mode || 'project') === sessionMode) return;
+                (request.routing ? !!pending.item.routing : (pending.job.session_mode || 'project') === sessionMode)) return;
             throw new Error(tr('这条留言已有任务在处理。请打开现有任务，或另写一条留言。'));
           }
           const current = requests.find(r => r.id === request.id);
@@ -493,6 +604,7 @@
             const result = store.resultFor(current);
             if (result?.status !== 'blocked' || result.owner !== retryResult.owner || result.updated_at !== retryResult.updated_at) throw new Error(tr('接续记录已更新，请重新核对后重试。'));
           }
+          if (JSON.stringify(current.routing)!==JSON.stringify(request.routing)) throw ResearchDialogueUI.fail('stale');
           requests = [current];
         } else if (role !== editorRole) {
           requests = requests.filter(r => store.resultFor(r)?.status !== 'blocked');
@@ -505,12 +617,18 @@
           if (request) throw Object.assign(new Error(tr('请在「连接状态」启动本机服务，再处理已保存的留言。')), {code: 'SERVICE_OFFLINE'});
           showConnections(); return;
         }
+        if (role!==editorRole && requests.some(r=>Object.hasOwn(r,'routing')))
+          return await dispatch(entryId,nodeId,requests,!!request,fromEditor);
         if (role === editorRole && !service.capabilities?.overview_editor) throw new Error(tr`当前本机服务尚不支持独立${tr.brand()}编辑，请更新并重启服务后重试。`);
         if (sessionMode === 'new' && !service.capabilities?.parallel_sessions) throw new Error(tr('请更新并重启本机服务，再使用新对话处理。'));
         if (requests.some(r => store.claimFor(r)?.status === 'active')) throw new Error(tr('留言已有 AI 认领，请先核对处理进度，未重复启动。'));
         const project = ownerOf(nodeId), settings = await store.agentRead('agent-settings', 'global.json');
         const selectedModel = model === undefined ? settings?.model || null : model;
-        if (selectedModel && !(service.capabilities?.models || []).some(m => m.model === selectedModel)) throw new Error(tr('所选模型当前不可用，请在 AI任务中重新选择。'));
+        const refinement = role === editorRole && !request && effortModel !== undefined;
+        if (refinement && serviceInstance && (!online() || service.instance_id !== serviceInstance))
+          throw new Error(tr('AI 服务或设置已变化。请重新打开菜单核对后启动。'));
+        if (selectedModel && !service.capabilities?.models?.some(m => m.model === selectedModel && (!refinement || !m.hidden)))
+          throw new Error(refinement ? tr('所选模型当前不可用，请在此菜单重新选择模型。') : tr('所选模型当前不可用，请在 AI任务中重新选择。'));
         const inheritedEffort = model !== undefined && !(modelCapabilities(selectedModel).efforts || []).includes(settings?.effort) ? null : settings?.effort || null;
         if (effortModel === null) throw new Error(tr('服务已连接，请重新打开菜单核对推理强度。'));
         if (effortModel !== undefined && effortModel !== (selectedModel || service.capabilities?.model || ''))
@@ -519,6 +637,8 @@
         if (selectedEffort && !(modelCapabilities(selectedModel).efforts || []).includes(selectedEffort)) throw new Error(tr('所选推理强度当前不可用，请重新选择。'));
         const selectedReviewer = settings?.approval_reviewer ?? 'user';
         if (!(service.capabilities?.approval_reviewers || ['user']).includes(selectedReviewer)) throw new Error(tr('所选审批方式当前不可用，请在任务面板重新选择；未自动更换审批方式。'));
+        // Polling can replace service while the refinement command is being saved.
+        const launchInstance = service.instance_id, launchDirectory = store.directory;
         if (role === editorRole && !request) {
           const node = nodes.get(nodeId);
           if (!node || !nodeAddress(entryId).length) throw new Error(tr('网页中的节点已移除，请重新选择节点后提交。'));
@@ -530,17 +650,23 @@
             generated_task: 'refine-node', body: editorTask, created_at: new Date().toISOString(), deleted: false,
             context: {id: nodeId, title: node.title}, target_changes: []});
           requests = [pending]; savedOptimization = true;
+          // Read the current heartbeat directly. A poll can reuse a cached heartbeat.
+          const live = await store.agentRead(null, 'agent-service.json');
+          if (!launchInstance || launchDirectory !== store.directory || !online() || service.instance_id !== launchInstance ||
+              live?.instance_id !== launchInstance || live.state !== 'ready' || !heartbeatFresh(live))
+            throw new Error(tr('AI 服务或设置已变化。请重新打开菜单核对后启动。'));
         }
         const path = nodeAddress(entryId, 'Uncategorized'), node = nodes.get(nodeId);
         if (!node || path[0]?.id !== project) throw new Error(tr('网页中的节点已变化，请重新选择节点后提交。'));
         const review = taskReview(entryId);
         const id = crypto.randomUUID();
-        await store.agentWrite('agent-requests', `${id}.json`, {schema_version: 1, id, service_instance: service.instance_id,
+        if (!role) submittedHere.add(id);
+        await enqueue({schema_version: 1, id, service_instance: launchInstance,
           project_id: project, node_id: nodeId, created_at: new Date().toISOString(), model: selectedModel, effort: selectedEffort, approval_reviewer: selectedReviewer,
           ...(role ? {agent_role: role} : {}),
           ...(sessionMode === 'new' ? {session_mode: sessionMode} : {}),
           requests: requests.map(r => ({id: r.id, revision: r.revision, body: r.body, updated_at: r.updated_at})),
-          context: {title: node.title, intro: node.intro ?? node.summary, path, source_ids: node.source_ids || [], review}});
+          context: {title: node.title, intro: node.intro ?? node.summary, path, source_ids: node.source_ids || [], review}},fromEditor);
         await poll();
         if (!request) notify(role === editorRole ? tr`已交给独立编辑 agent 优化“${node.title}”的详情，可从顶部“任务”查看或停止。` : tr`已提交“${node.title}”的 ${requests.length} 条留言，可从顶部“任务”查看或停止。`);
       } catch (e) {

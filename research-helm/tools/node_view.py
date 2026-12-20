@@ -10,6 +10,7 @@ from urllib.request import url2pathname
 import base_store
 import project_updates
 import material_files
+import project_locations
 import os
 
 
@@ -77,7 +78,7 @@ def material_path(root, source):
         if parsed.scheme == 'file':
             return url2pathname(('//' + parsed.netloc if parsed.netloc else '') + parsed.path)
         # The browser resolves manually entered paths relative to the overview HTML.
-        return str((root / path).resolve())
+        return os.path.abspath(root / path)
     return str((root.parent / path).resolve())
 
 
@@ -88,6 +89,9 @@ def read_once(root, project, requested, clicked, files, for_edit, *, for_preview
     if pointer != head:
         raise ValueError('基础版本正在更新')
     catalog = files.read(directory / 'catalog.json')
+    registry = files.read(root/'data/projects.json') or {}
+    entry = project_locations.verify_project(root, project, registry)
+    moves = project_locations.aliases(registry)
     records = root / 'interactions'
     reviewed = base.get('reviewed_inputs', {})
     inbox = files.read(records/'project-updates'/(project+'.json')) or {}
@@ -168,13 +172,22 @@ def read_once(root, project, requested, clicked, files, for_edit, *, for_preview
     effective_sources = [({**f,'manual':True} if 'path' in f else {**related[f['id']], **f})
                          for f in current_files if 'path' in f or f['id'] in related]
     effective_sources.extend(dict(s) for s in sources if s.get('role')=='background')
+    for source_item in effective_sources:
+        project_locations.move_source(source_item, moves)
     tracker = material_files.read_index(root) if os.name == 'nt' and not for_preview else None
     # Preview validates the selected binding itself. A missing sibling must not
     # prevent reading a different file, or trigger an unrelated file lookup.
     for s in (() if for_preview else effective_sources):
         address = material_path(root, s)
-        if tracker and Path(address).is_absolute():
-            address = str(tracker.resolve_known(s, Path(address)))
+        if Path(address).is_absolute():
+            requested = Path(address)
+            folder = s.get('kind') == 'folder'
+            link = tracker.data['links'].get(material_files.tracking_ref(s)) if tracker else None
+            if project_locations.guard_path(root, requested, folder=folder, link=link):
+                s['retired_path'] = True
+            actual = tracker.resolve_known(s, requested) if tracker else requested
+            project_locations.guard_path(root, actual, folder=folder)
+            address = str(actual if folder else actual.resolve())
         s['local_path'] = address
 
     state = files.read(records/'workbench-state.json') or {}
@@ -237,7 +250,7 @@ def read_once(root, project, requested, clicked, files, for_edit, *, for_preview
     pending = [r for r in inbox.get('changes',[]) if r['id'] in (source_id,entry_id)
                and reviewed.get(r['key'],r['initial']) != r['token']]
     result = {'project_id':project, 'node_id':source_id, 'entry_id':entry_id, 'node_address':address,
-              'project_directory':str((root.parent / catalog['project']['directory']).resolve()),
+              'project_directory':str((root.parent / (entry or catalog['project'])['directory']).resolve()),
               'base_revision':head['revision'], 'base_sha256':head['sha256'], 'personal_revision':edit.get('revision'),
               'node':source, 'effective_node':effective, 'sources':effective_sources, 'work_tags':tags,
               'personal_change_fields':list(changes), 'personal_changes':changes, 'conflicts':conflicts,

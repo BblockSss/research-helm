@@ -458,6 +458,47 @@
         : {schema_version:2,base:clone(bases.get(id)),changes:{}};
       return {schema_version:2,kind:'node-edit',node_id:id,project_id:ownerOf(id),base,changes,previous};
     }
+    // Pin the title and owner at menu activation. Never materialize a full
+    // detail draft for a rename or discard another field's comparison base.
+    function prepareRename(entryId) {
+      const id = identity(entryId), project = ownerOf(id), title = nodes.get(id)?.title;
+      const publishedTitle = bases.get(id)?.title;
+      return async value => {
+        if (saving || draft) throw new Error(tr('请先完成当前节点编辑。'));
+        if (!validValue('title', value)) throw new Error(tr('名称不能为空，最多 120 个字符。'));
+        saving = true;
+        try {
+          if (!store.ready) await store.connect();
+          await store.loading;
+          const published = bases.get(id), current = recordFor(id);
+          const resolved = published && resolve(published, current);
+          if (!published || published.title !== publishedTitle || ownerOf(id) !== project ||
+              !nodes.has(entryId) || identity(entryId) !== id || isDeleted(entryId) || isDeleted(id) ||
+              resolved.value.title !== title) {
+            throw new Error(tr('节点已变化，请取消后重新选择。'));
+          }
+          if (resolved.conflicts.includes('title')) {
+            throw new Error(tr('标题有冲突，请在详情中核对。'));
+          }
+          const base = {...published, ...current?.base, title: published.title};
+          const changes = {...current?.changes};
+          if (value === published.title) delete changes.title;
+          else changes.title = value;
+          const result = await store.saveNodeEdit(editRecord(id, base, changes, current),
+            direct(id), saved => recordEdit(id, current, saved));
+          // The file is committed. A failed history refresh must not repeat the write.
+          try {
+            await store.flushEditHistory();
+            refresh();
+            if (result.refreshFailed) notify(tr('节点修改已保存，但记录刷新失败，请稍后刷新。'), {error:true});
+          } catch (_) { notify(tr('节点修改已保存，但记录刷新失败，请稍后刷新。'), {error:true}); }
+        } finally {
+          saving = false;
+          edit.disabled = false;
+          undo.disabled = !recordFor(identity(selected))?.previous;
+        }
+      };
+    }
     function recordEdit(id, before, after) {
       const history = globalThis.ResearchChangeHistory;
       const base = history.difference(before?.base || bases.get(id), after.base);
@@ -791,7 +832,7 @@
         description: Object.keys(record.changes).map(key => labels[key]).filter(Boolean).join('、')
       }));
     }
-    return {refreshLanguage,rebase:(id,node)=>bases.set(id,baseSnapshot(node)),apply,open,mount,legacyHistory,changeRelatedNode,relatedBlock,changeRelatedFiles,applyRecordedEdit,busy:()=>saving||!!draft,save,recordFor,keepDetail:id=>!!draft&&draft.entryId===id,editing:()=>!!draft};
+    return {refreshLanguage,rebase:(id,node)=>bases.set(id,baseSnapshot(node)),apply,open,prepareRename,mount,legacyHistory,changeRelatedNode,relatedBlock,changeRelatedFiles,applyRecordedEdit,busy:()=>saving||!!draft,save,recordFor,keepDetail:id=>!!draft&&draft.entryId===id,editing:()=>!!draft};
   }
   globalThis.ResearchNodeEditor={create,effectiveEdits,editMark,pendingEdit,valid,validNodeId,resolve,snapshot,relatedFileHref};
 })();

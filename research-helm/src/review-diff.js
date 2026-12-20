@@ -182,7 +182,9 @@
       for (const row of rows) {
         if (!changedUnits.has(row) && !row.matches('.review-unit-added,.review-unit-removed')) {
           if (!gap) { gap = document.createElement(row.tagName); gap.className = 'review-omission'; row.before(gap); count = 0; }
-          gap.textContent = tr`… 省略 ${++count} ${flow ? tr('个未改步骤') : tr('条未改内容')}`;
+          gap.textContent = ++count === 1
+            ? (flow ? tr('… 省略 1 个未改步骤') : tr('… 省略 1 条未改内容'))
+            : tr`… 省略 ${count} ${flow ? tr('个未改步骤') : tr('条未改内容')}`;
           row.remove();
         } else {
           gap = null;

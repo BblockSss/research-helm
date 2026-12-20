@@ -9,7 +9,7 @@
   "created_at": "2026-12-15T08:07:03.299Z",
   "updated_at": "2026-12-15T08:07:03.299Z",
   "deleted": false,
-  "body": "【示例提问】我想让 AI 独立复核一个结论，又想保留之前的讨论，该怎么做？",
+  "body": "【示例提问】如果两个随机变量的协方差为零，能说明它们相互独立吗？",
   "request_type": "task",
   "target_changes": [],
   "context": {

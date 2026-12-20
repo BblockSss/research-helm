@@ -26,8 +26,8 @@
       const view = AtlasVersions.publication(base,[...materials.values()],p);
       updated.push(...view.tree.values());
       materials.clear();
-      for (const [id,s] of view.sources) materials.set(id,s);
-      Object.assign(p,view.metadata);
+      for (const [id,s] of view.sources) materials.set(id,AtlasVersions.currentLocation(data,s));
+      Object.assign(p,AtlasVersions.currentLocation(data,view.metadata));
     }
     data.nodes = updated;
     data.sources = [...materials.values()];
@@ -307,7 +307,6 @@
   let positions = new Map();
   let graphWidth = 680;
   let graphHeight = 700;
-  let suppressClick = false;
   let detailOpenTimer;
   let todoList;
   let nodeSort = null;
@@ -315,7 +314,7 @@
   let orderClickUntil = 0;
   let projectSort = null;
   let projectSortFrame = 0;
-  let projectClickUntil = 0;
+  let suppressProjectClick = false, savingProjectSort = false;
 
   function el(tag, className, text) {
     const element = document.createElement(tag);
@@ -433,6 +432,23 @@
     document.title = activeProject ? `${byId.get(rootId).title} · ${title}` :
       workspaceYear ? `${title} · ${workspaceYear}` : title;
   }
+  const whatsNew = globalThis.ResearchWhatsNew.create({el,button,reviewColumns, badge, evidenceStatus,
+    appendDetailBody, section, renderProcessFlow, materialLinkPattern, materialId,
+    renderMap, createMapCamera, getNodeStyle:() => nodeSize,
+    firstRelease:data.build.first_release, currentProject:() => activeProject, version:data.build.program_version,
+    origin:() => ({project:activeProject, node:selected}),
+    canNavigate(notify = true) {
+      if (!interactions?.editingDetail() && !document.querySelector('dialog[open]:not(#program-update-dialog),.inline-rename')) return true;
+      if (notify) showToast(tr('请先完成当前编辑或关闭弹窗。'));
+      return false;
+    },
+    restore({project,node}) {
+      if (!project) { if (activeProject) showProjects(); return; }
+      if (!projects.some(p => p.root_id === project) || trashed.has(node) || projectByNode.get(node) !== project) return;
+      if (activeProject !== project) openProject(project);
+      if (selected !== node) jumpTo(node);
+    },
+    prepare() { cancelProjectSort(); cancelNodeSort(); clearTimeout(detailOpenTimer); }});
   function updateNavigation(activeChanges) {
     const home = $('projects-home');
     if (!activeProject) home.setAttribute('aria-current', 'page');
@@ -442,6 +458,7 @@
       else tab.removeAttribute('aria-current');
     });
     updatePageTitle();
+    whatsNew.attach();
     const changes = renderReviewIndicators(activeChanges);
     try {
       if (activeProject) localStorage.setItem(activeProjectKey, activeProject);
@@ -499,6 +516,7 @@
   function renderProjectHeading(id) {
     const node = byId.get(id);
     $('page-title').textContent = node.title;
+    $('page-title').title = node.title;
     updateProjectBar();
     $('page-subtitle').textContent = projectDescription(node);
   }
@@ -542,6 +560,7 @@
     $('detail-panel').classList.remove('mobile-open');
     $('graph-nodes').replaceChildren(); $('graph-lines').replaceChildren(); $('outline-list').replaceChildren();
     $('page-title').textContent = tr('全部项目');
+    $('page-title').removeAttribute('title');
     updateProjectBar();
     $('page-subtitle').textContent = tr('选择一个项目，打开它的独立脑图。');
     $('direction-count').textContent = tr`${projects.length} 个项目 · ${projects.length} 张独立脑图`;
@@ -554,15 +573,15 @@
     $('project-tabs').replaceChildren(); $('project-cards').replaceChildren();
     projects.forEach(project => {
       const node = byId.get(project.root_id);
-      const tab = button('', 'project-tab', () => openProject(node.id));
+      const tab = button('', 'project-tab', () => { whatsNew.hide(); openProject(node.id); });
       tab.dataset.projectId = node.id;
       const work = shownNodes(node.id).map(item => item.work_status);
       tab.dataset.workStatus = work.includes('TODO') ? 'TODO' : work.includes('WORKING') ? 'WORKING' : 'NONE';
       const hint = {TODO: tr('本项目有 TODO，橘色优先'), WORKING: tr('本项目有 WORKING，显示蓝色'), NONE: tr('无 WORKING 或 TODO，不着色')}[tab.dataset.workStatus];
-      tab.append(el('span', 'tab-icon', '▧'), el('span', '', node.title));
+      tab.append(el('span', 'tab-icon', '▧'), el('span', 'tab-title', node.title));
       tab.setAttribute('aria-label', tr`切换到${node.title}脑图；${hint}`);
       tab.setAttribute('aria-haspopup', 'menu');
-      tab.title = tr`${hint}；右键可开启新 AI 对话或移除项目；拖动排序，或按 Alt+←／Alt+→；Esc 取消拖动`;
+      tab.title = node.title + '\n' + tr`${hint}；右键可重命名或移除项目；拖动排序，或按 Alt+←／Alt+→；Esc 取消拖动`;
       $('project-tabs').append(tab);
       const card = button('', 'project-card', () => openProject(node.id));
       card.dataset.projectId = node.id;
@@ -589,6 +608,7 @@
     const controls = new Map([...tabs.children].map(tab => [tab.dataset.projectId, tab]));
     projectOrder.forEach(id => { if(controls.has(id)) tabs.append(controls.get(id)); });
     if($('new-project')) tabs.append($('new-project'));
+    whatsNew.attach();
     if (tabs.contains(focused)) focused.focus({preventScroll: true});
     tabs.scrollLeft = left;
     todoList?.refresh();
@@ -602,50 +622,92 @@
         return {...state, project_order: ids};
       });
     } catch (error) { showToast(error.message, {error: true}); return; }
-    const moved = $('project-tabs').querySelector(`[data-project-id="${movedId}"]`);
+    const moved = movedId && $('project-tabs').querySelector(`[data-project-id="${movedId}"]`);
     moved?.focus({preventScroll: true});
     moved?.scrollIntoView({block: 'nearest', inline: 'nearest'});
     showToast(tr`项目标签顺序已保存到${tr.brand()}目录`);
+    return true;
   }
-  function cancelProjectSort() {
-    const current = projectSort;
+  function clearProjectPreview(state, restoreScroll) {
+    const tabs = $('project-tabs');
+    tabs.classList.remove('tab-sorting');
+    state.tab.classList.remove('tab-sort-source');
+    for (const tab of state.items) tab.style.removeProperty('translate');
+    if (restoreScroll) tabs.scrollLeft = state.scroll;
+  }
+  function endProjectSort() {
+    const state = projectSort;
     projectSort = null;
     cancelAnimationFrame(projectSortFrame);
-    $('project-tabs').classList.remove('tab-sorting');
-    $('project-tabs').querySelectorAll('.tab-sort-source,.tab-sort-before,.tab-sort-after').forEach(tab => tab.classList.remove('tab-sort-source', 'tab-sort-before', 'tab-sort-after'));
-    if (current?.active) {
-      projectClickUntil = performance.now() + 400;
-      if ($('project-tabs').hasPointerCapture(current.pointerId)) $('project-tabs').releasePointerCapture(current.pointerId);
+    if (state?.active) {
+      suppressProjectClick = true;
+      const tabs = $('project-tabs');
+      if (tabs.hasPointerCapture(state.pointerId)) tabs.releasePointerCapture(state.pointerId);
     }
   }
-  function updateProjectSortTarget() {
-    if (!projectSort?.active) return;
-    const state = projectSort, tabs = $('project-tabs'), rect = tabs.getBoundingClientRect();
-    state.target = null;
-    tabs.querySelectorAll('.tab-sort-before,.tab-sort-after').forEach(tab => tab.classList.remove('tab-sort-before', 'tab-sort-after'));
-    if (state.x < rect.left || state.x > rect.right || state.y < rect.top || state.y > rect.bottom) return;
-    const candidates = [...tabs.querySelectorAll('.project-tab')].filter(tab => tab.dataset.projectId !== state.id).map(tab => ({tab, rect: tab.getBoundingClientRect()}));
-    candidates.sort((a, b) => Math.abs(state.x - (a.rect.left + a.rect.width / 2)) - Math.abs(state.x - (b.rect.left + b.rect.width / 2)));
-    const target = candidates[0];
-    if (!target) return;
-    const before = state.x < target.rect.left + target.rect.width / 2;
-    state.target = {id: target.tab.dataset.projectId, before};
-    target.tab.classList.add(before ? 'tab-sort-before' : 'tab-sort-after');
+  function cancelProjectSort() {
+    const state = projectSort;
+    endProjectSort();
+    if (state?.active) clearProjectPreview(state, true);
   }
-  function scrollProjectTabs() {
-    if (!projectSort?.active) return;
-    const tabs = $('project-tabs'), rect = tabs.getBoundingClientRect(), {x, y} = projectSort;
-    if (x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom) {
-      tabs.scrollLeft += x < rect.left + 28 ? -8 : x > rect.right - 28 ? 8 : 0;
-      updateProjectSortTarget();
+  function beginProjectSort(state) {
+    const tabs = $('project-tabs');
+    const items = [...tabs.querySelectorAll('.project-tab')], from = items.indexOf(state.tab);
+    // Freeze the original slots in scroll coordinates. Animated neighbours never
+    // participate in hit testing, even when their widths are very different.
+    const left = tabs.getBoundingClientRect().left - tabs.scrollLeft;
+    const rects = items.map(tab => tab.getBoundingClientRect());
+    const gap = rects[1].left - rects[0].right, stride = rects[from].width + gap;
+    const slots = rects.map((r,i) => i <= from ? r.left - left : r.right + gap - stride - left);
+    Object.assign(state, {active:true, items, from, index:from, slots, stride});
+    tabs.setPointerCapture(state.pointerId);
+    tabs.classList.add('tab-sorting');
+    state.tab.classList.add('tab-sort-source');
+    if (document.activeElement === state.tab && state.focus !== state.tab) {
+      if (state.focus === document.body) state.tab.blur();
+      else state.focus.focus({preventScroll:true});
     }
     projectSortFrame = requestAnimationFrame(scrollProjectTabs);
   }
+  function updateProjectSortTarget() {
+    const state = projectSort, tabs = $('project-tabs'), rect = tabs.getBoundingClientRect();
+    const {x,y,slots,from,stride} = state;
+    if (x < rect.left || x > rect.right || y < rect.top || y > rect.bottom) {
+      cancelProjectSort();
+      return;
+    }
+    const position = Math.max(slots[0], Math.min(slots.at(-1), x - rect.left + tabs.scrollLeft - state.grab));
+    state.previewScroll = tabs.scrollLeft;
+    state.tab.style.translate = (position - slots[from]) + 'px';
+    let index = state.index;
+    // Leave a small dead band on each side of a midpoint.
+    while (index + 1 < slots.length && position > (slots[index] + slots[index+1])/2 + 3) index++;
+    while (index > 0 && position < (slots[index-1] + slots[index])/2 - 3) index--;
+    if (index === state.index) return;
+    state.index = index;
+    state.items.forEach((tab,i) => {
+      if (i === from) return;
+      const shift = i >= index && i < from ? stride : i > from && i <= index ? -stride : 0;
+      tab.style.translate = shift + 'px';
+    });
+  }
+  function scrollProjectTabs() {
+    if (!projectSort?.active) return;
+    const tabs = $('project-tabs'), rect = tabs.getBoundingClientRect(), {x} = projectSort;
+    if (x < rect.left + 28) tabs.scrollLeft -= 8;
+    else if (x > rect.right - $('new-project').offsetWidth - 20) tabs.scrollLeft += 8;
+    if (projectSort.previewScroll !== tabs.scrollLeft) updateProjectSortTarget();
+    if (projectSort) projectSortFrame = requestAnimationFrame(scrollProjectTabs);
+  }
   $('project-tabs').addEventListener('pointerdown', event => {
-    const tab = event.target.closest('.project-tab');
-    if (!tab || event.button !== 0 || projects.length < 2) return;
+    if (whatsNew.active) return;
+    if (!event.isPrimary || event.button !== 0) return;
     cancelProjectSort();
-    projectSort = {id: tab.dataset.projectId, pointerId: event.pointerId, startX: event.clientX, startY: event.clientY, x: event.clientX, y: event.clientY, active: false};
+    suppressProjectClick = false;
+    const tab = event.target.closest('.project-tab');
+    if (!tab || savingProjectSort || projects.length < 2) return;
+    projectSort = {tab, pointerId:event.pointerId, startX:event.clientX, startY:event.clientY,
+      grab:event.clientX - tab.getBoundingClientRect().left, scroll:$('project-tabs').scrollLeft, focus:document.activeElement};
   });
   window.addEventListener('pointermove', event => {
     if (!projectSort || projectSort.pointerId !== event.pointerId) return;
@@ -653,26 +715,41 @@
     state.x = event.clientX; state.y = event.clientY;
     if (!state.active && Math.hypot(state.x - state.startX, state.y - state.startY) < 6) return;
     event.preventDefault();
-    if (!state.active) {
-      state.active = true;
-      $('project-tabs').setPointerCapture(event.pointerId);
-      $('project-tabs').classList.add('tab-sorting');
-      $('project-tabs').querySelector(`[data-project-id="${state.id}"]`).classList.add('tab-sort-source');
-      projectSortFrame = requestAnimationFrame(scrollProjectTabs);
-    }
+    if (!state.active) beginProjectSort(state);
     updateProjectSortTarget();
   }, {passive: false});
-  window.addEventListener('pointerup', event => {
+  window.addEventListener('pointerup', async event => {
     if (!projectSort || projectSort.pointerId !== event.pointerId) return;
     const state = projectSort;
-    if (state.active) { state.x = event.clientX; state.y = event.clientY; updateProjectSortTarget(); }
-    const target = state.target;
-    cancelProjectSort();
-    if (!state.active || !target) return;
-    const ids = projectOrder.filter(id => id !== state.id);
-    ids.splice(ids.indexOf(target.id) + (target.before ? 0 : 1), 0, state.id);
-    saveProjectOrder(ids, state.id);
+    if (!state.active) return endProjectSort();
+    state.x = event.clientX; state.y = event.clientY;
+    updateProjectSortTarget();
+    if (!projectSort || state.index === state.from) return cancelProjectSort();
+    endProjectSort();
+    const ids = state.items.map(tab => tab.dataset.projectId);
+    const [moved] = ids.splice(state.from, 1);
+    ids.splice(state.index, 0, moved);
+    // Keep the preview in its final slot until the workspace accepts the order.
+    state.tab.style.translate = (state.slots[state.index] - state.slots[state.from]) + 'px';
+    const tabs = $('project-tabs'), left = tabs.scrollLeft, focused = document.activeElement;
+    savingProjectSort = true;
+    let saved = false;
+    try { saved = await saveProjectOrder(ids); }
+    finally {
+      savingProjectSort = false;
+      clearProjectPreview(state, !saved);
+      if (saved) tabs.scrollLeft = left;
+      if (!focused.isConnected && document.activeElement === document.body) {
+        if (focused.matches('.node-content')) focusNodeButton(focused.dataset.nodeId);
+        else {
+          const id = focused.dataset.projectId;
+          const control = id ? [...tabs.children].find(t => t.dataset.projectId === id) : $(focused.id);
+          control?.focus({preventScroll:true});
+        }
+      }
+    }
   });
+  window.addEventListener('resize', cancelProjectSort);
   window.addEventListener('pointercancel', cancelProjectSort);
   window.addEventListener('blur', cancelProjectSort);
   window.addEventListener('keydown', event => {
@@ -684,12 +761,13 @@
   $('project-tabs').addEventListener('dragstart', event => event.preventDefault());
   $('project-tabs').addEventListener('contextmenu', cancelProjectSort);
   $('project-tabs').addEventListener('click', event => {
-    if (performance.now() < projectClickUntil) { event.preventDefault(); event.stopImmediatePropagation(); }
+    if (suppressProjectClick && event.detail) { event.preventDefault(); event.stopImmediatePropagation(); }
   }, true);
   $('project-tabs').addEventListener('keydown', event => {
     const tab = event.target.closest('.project-tab');
     if (!tab || !event.altKey || !['ArrowLeft', 'ArrowRight'].includes(event.key)) return;
     event.preventDefault();
+    if (projectSort || savingProjectSort) return;
     const ids = [...projectOrder], id = tab.dataset.projectId, index = ids.indexOf(id), next = index + (event.key === 'ArrowLeft' ? -1 : 1);
     if (next < 0 || next >= ids.length) return;
     [ids[index], ids[next]] = [ids[next], ids[index]];
@@ -753,9 +831,9 @@
     info.review_epochs = base.review_epochs || {};
     info.review_order = base.review_order || [];
     info.initial_reviewed = base.initial_reviewed || {};
-    Object.assign(info,base.project_overrides);
+    Object.assign(info,AtlasVersions.currentLocation(data,base.project_overrides));
     for (const [id,value] of Object.entries(base.source_overrides || {})) {
-      if (value) acceptedMaterials.set(id,value); else acceptedMaterials.delete(id);
+      if (value) acceptedMaterials.set(id,AtlasVersions.currentLocation(data,value)); else acceptedMaterials.delete(id);
     }
     await refreshPublishedNodes(info,base,changes);
   }
@@ -951,10 +1029,10 @@
     flow.append(steps, el('p', 'process-caption', flowData.caption));
     return flow;
   }
-  function reviewField(node, key, map) {
+  function reviewField(node, key, map, materials) {
     const body = el('div', 'review-field-body');
     if (key === 'reference_to') {
-      body.append(el('p', '', node.reference_to ? (map.get(node.reference_to)?.title || byId.get(node.reference_to)?.title || node.reference_to) : tr('独立节点')));
+      body.append(el('p', '', node.reference_to ? (map.get(node.reference_to)?.title || (!materials && byId.get(node.reference_to)?.title) || node.reference_to) : tr('独立节点')));
       return body;
     }
     if (!Object.hasOwn(node, key)) {
@@ -995,10 +1073,39 @@
     } else if (Array.isArray(value)) {
       const list = el('ul');
       value.forEach(entry => list.append(el('li', '', key === 'source_ids'
-        ? tr`${sources.get(entry)?.title || entry}（${entry}）` : key === 'related_ids' ? tr`${map.get(entry)?.title || entry}（${entry}）` : entry)));
+        ? tr`${(materials || sources).get(entry)?.title || entry}（${entry}）` : key === 'related_ids' ? tr`${map.get(entry)?.title || entry}（${entry}）` : entry)));
       body.append(list);
     } else body.append(el('p', '', value));
     return body;
+  }
+  function reviewColumns(change, changedFields, beforeMap, afterMap, beforeLabel, afterLabel, oldMaterials, newMaterials) {
+    const columns = el('div', 'review-columns');
+    const visibleFields = reviewApi.fields.filter(([key]) => {
+      if (!changedFields.includes(key)) return false;
+      if (change.after?.reference_to || (!change.after && change.before?.reference_to)) return ['parent', 'reference_to'].includes(key);
+      if (key === 'summary' && change.before?.intro === change.before?.summary && change.after?.intro === change.after?.summary) return false;
+      return !reviewApi.empty(change.before?.[key]) || !reviewApi.empty(change.after?.[key]);
+    });
+    for (const [label, side, node, map] of [[beforeLabel, 'before', change.before, beforeMap], [afterLabel, 'after', change.after, afterMap]]) {
+      const column = el('div'); column.dataset.reviewSide = side;
+      column.append(el('h4', '', label), el('p', 'review-path', !node && side === 'before' ? tr('（空）') : reviewPath(node, map)));
+      if (node) {
+        for (const [key, label] of visibleFields) {
+          const field = el('section', 'review-field' + (changedFields.includes(key) ? ' review-field-changed' : ''));
+          field.dataset.reviewField = key;
+          field.append(el('h5', '', label), reviewField(node, key, map, side === 'before' ? oldMaterials : newMaterials)); column.append(field);
+        }
+      }
+      columns.append(column);
+    }
+    for (const key of changedFields) {
+      const selector = `[data-review-field="${key}"] .review-field-body`;
+      const beforeBody = columns.querySelector(`[data-review-side=before] ${selector}`);
+      const afterBody = columns.querySelector(`[data-review-side=after] ${selector}`);
+      globalThis.ResearchReviewDiff.decorate(beforeBody, afterBody, key, change.before, change.after);
+      globalThis.ResearchReviewDiff.compact(beforeBody, afterBody, key, change.before, change.after);
+    }
+    return columns;
   }
   let reviewOpener = null;
   function showReview({scopeId = null, nextId, offset = 0, closeWhenClear = false} = {}) {
@@ -1082,37 +1189,11 @@
           ? tr`曾观察到：${observed.title}；${observed.question}；${observed.summary}${observed.change_notice ? tr`；原因：${observed.change_notice.reason}` : ''}。当前内容已再次调整，仍需确认。`
           : tr('曾观察到该节点被移除；当前内容已再次调整，仍需确认。')));
       }
-      const columns = el('div', 'review-columns');
       if (change.before?.reference_to || change.after?.reference_to) item.append(el('p', 'review-reference-note', change.after && !change.after.reference_to
         ? tr('此引用已改为独立节点；请同时核对当前正文。')
         : tr('此项只确认引用入口的位置和指向。正文变化在原节点统一比较，确认一次后各入口同步。')));
-      const visibleFields = reviewApi.fields.filter(([key]) => {
-        if (!changedFields.includes(key)) return false;
-        if (change.after?.reference_to || (!change.after && change.before?.reference_to)) return ['parent', 'reference_to'].includes(key);
-        if (key === 'summary' && change.before?.intro === change.before?.summary && change.after?.intro === change.after?.summary) return false;
-        return !reviewApi.empty(change.before?.[key]) || !reviewApi.empty(change.after?.[key]);
-      });
       const beforeLabel = !change.before ? tr('尚无已确认版本') : change.before.snapshot_version === 2 ? tr('上次确认版本') : tr('上次确认版本（旧记录）');
-      for (const [label, side, node, map] of [[beforeLabel, 'before', change.before, beforeMap], [tr('当前内容'), 'after', change.after, afterMap]]) {
-        const column = el('div'); column.dataset.reviewSide = side;
-        column.append(el('h4', '', label), el('p', 'review-path', !node && side === 'before' ? tr('（空）') : reviewPath(node, map)));
-        if (node) {
-          for (const [key, label] of visibleFields) {
-            const field = el('section', 'review-field' + (changedFields.includes(key) ? ' review-field-changed' : ''));
-            field.dataset.reviewField = key;
-            field.append(el('h5', '', label), reviewField(node, key, map)); column.append(field);
-          }
-        }
-        columns.append(column);
-      }
-      for (const key of changedFields) {
-        const selector = `[data-review-field="${key}"] .review-field-body`;
-        const beforeBody = columns.querySelector(`[data-review-side=before] ${selector}`);
-        const afterBody = columns.querySelector(`[data-review-side=after] ${selector}`);
-        globalThis.ResearchReviewDiff.decorate(beforeBody, afterBody, key, change.before, change.after);
-        globalThis.ResearchReviewDiff.compact(beforeBody, afterBody, key, change.before, change.after);
-      }
-      item.append(columns);
+      item.append(reviewColumns(change, changedFields, beforeMap, afterMap, beforeLabel, tr('当前内容')));
       if (change.after) item.append(button(tr('定位当前节点'), 'toolbar-button', () => { dialog.close(); jumpTo(change.id); }));
       const confirm = button(tr('确认此变更'), 'review-confirm', () => confirmChange(change, scopeId));
       item.append(confirm);
@@ -1172,9 +1253,9 @@
   function descendantCount(id) {
     return shownChildren(id).reduce((total, child) => total + 1 + descendantCount(child), 0);
   }
-  function nodeStatuses(node) {
+  function nodeStatuses(node, labels = personalTags(node)) {
     const evidence = [node.status, ...node.findings.map(item => item.status)].map(evidenceStatus).filter(status => status !== 'OVERVIEW' && statusInfo[status]);
-    return [...new Set([...personalTags(node), ...evidence])];
+    return [...new Set([...labels, ...evidence])];
   }
   // Only generated section labels use this lookup. User text bypasses it.
   const aiLabel = key => Object.hasOwn(helmEnglish, key) ? helmEnglish[key] : key;
@@ -2343,10 +2424,10 @@
     const visibleChildren = id => isOpen(id, filtered) ? shownChildren(id).filter(child => filtered.allowed.has(child)) : [];
     return {filtered, roots, visibleChildren};
   }
-  function nodeReviewMarker(id, count, compact = false) {
+  function nodeReviewMarker(id, count, compact = false, review = scopeId => showReview({scopeId})) {
     const marker = button(compact ? String(count) : tr`△ ${count} 处待确认`, 'node-review-marker', event => {
       event.stopPropagation();
-      showReview({scopeId: id});
+      review(id);
     });
     marker.title = tr('查看此分支及其子树的待确认变更');
     if (compact) {
@@ -2355,9 +2436,9 @@
     }
     return marker;
   }
-  function cardEvidenceTags(node) {
+  function cardEvidenceTags(node, labels) {
     return node.status === 'OVERVIEW' || node.status === 'LOCKED'
-      ? nodeStatuses(node).slice(0, 2) : [evidenceStatus(node.status)];
+      ? nodeStatuses(node, labels).slice(0, 2) : [evidenceStatus(node.status)];
   }
   function renderOutline({filtered, roots, visibleChildren} = visibleTree(), counts = branchChangeCounts()) {
     const list = $('outline-list');
@@ -2468,12 +2549,12 @@
   }
   const mapBranchGap = 96;
   const mapLevelGap = horizontal => horizontal ? 84 : 74;
-  function calculateGraphLayout(roots, visibleChildren, horizontal) {
+  function calculateGraphLayout(roots, visibleChildren, horizontal, size = nodeSize, startId = branchFocus || rootId) {
     const spans = new Map();
-    const {width, height} = nodeSize || nodeStylePresets[0];
+    const {width, height} = size || nodeStylePresets[0];
     // Keep sibling cards close, but leave a gutter between whole subtrees.
     const siblingGap = (parent, left, right) =>
-      visibleChildren(left).length || visibleChildren(right).length ? (parent === (branchFocus || rootId) ? mapBranchGap : 56) : horizontal ? 32 : 12;
+      visibleChildren(left).length || visibleChildren(right).length ? (parent === startId ? mapBranchGap : 56) : horizontal ? 32 : 12;
     function measure(id) {
       const childIds = visibleChildren(id);
       const ownSpan = horizontal ? width : height;
@@ -2527,69 +2608,65 @@
     const counts = renderGraph(changes);
     renderDetail({preserveView, counts});
   }
-  function renderGraph(changes) {
-    cancelNodeSort();
-    if (branchFocus && !validBranchFocus(branchFocus)) { pendingViewRestore = clearBranchFocus(true); renderFilters(); }
-    if (branchFocus && !inFocusedBranch(selected)) selected = branchFocus;
-    renderBranchFocus();
+  // The same layout, cards and connectors serve both maps. Only the project supplies
+  // editable controls. Example IDs never enter the project event or lookup namespace.
+  function renderMap({graph, layer, svg, direction, byId, rootId, startId, selected, layoutDirection,
+      nodeSize, roots, visibleChildren, shownChildren, descendantCount, counts, isExpanded,
+      onSelect, onToggle, summaryText, review, detailId, filtered = {active:false}, editable = false}) {
+    const key = editable ? 'nodeId' : 'exampleId';
     const horizontal = layoutDirection === 'horizontal';
-    $('graph').classList.toggle('layout-horizontal', horizontal);
-    $('graph').dataset.layout = layoutDirection;
-    $('map-direction').textContent = horizontal ? tr('纵向展开') : tr('横向展开');
-    $('map-direction').setAttribute('aria-pressed', String(horizontal));
-    $('map-direction').title = horizontal ? tr('当前同级分支左右排列；切换为上下排列') : tr('当前同级分支上下排列；切换为左右排列');
-    const {filtered, roots, visibleChildren} = visibleTree();
-    indexSearch(filtered, roots);
-    $('graph').classList.add('custom-node-size');
-    $('graph').classList.toggle('title-only',!!nodeSize?.titleOnly);
-    $('graph').classList.toggle('balanced-title',!!nodeSize?.titleOnly && nodeSize.height >= 50);
-    $('graph').classList.toggle('title-single-line',nodeSize?.height<50);
-    $('graph').classList.toggle('compact-node-size', Boolean(nodeSize && nodeSize.width < 200));
-    $('graph').classList.toggle('short-node-size', Boolean(nodeSize && nodeSize.height < 100));
-    $('graph').classList.toggle('tiny-node-size', Boolean(nodeSize && nodeSize.height < 60));
-    $('graph').classList.toggle('hide-node-descriptions', nodeSize?.showDescription === false);
-    ({positions, graphWidth, graphHeight} = calculateGraphLayout(
-      roots.map(node => node.id), visibleChildren, horizontal));
-    $('empty-state').hidden = positions.size > 0;
-    $('graph-nodes').replaceChildren();
-    const svg = $('graph-lines');
+    graph.classList.toggle('layout-horizontal', horizontal);
+    graph.dataset.layout = layoutDirection;
+    direction.textContent = horizontal ? tr('纵向展开') : tr('横向展开');
+    direction.setAttribute('aria-pressed', String(horizontal));
+    direction.title = horizontal ? tr('当前同级分支左右排列；切换为上下排列') : tr('当前同级分支上下排列；切换为左右排列');
+    graph.classList.add('custom-node-size');
+    graph.classList.toggle('title-only',!!nodeSize?.titleOnly);
+    graph.classList.toggle('balanced-title',!!nodeSize?.titleOnly && nodeSize.height >= 50);
+    graph.classList.toggle('title-single-line',nodeSize?.height<50);
+    graph.classList.toggle('compact-node-size', Boolean(nodeSize && nodeSize.width < 200));
+    graph.classList.toggle('short-node-size', Boolean(nodeSize && nodeSize.height < 100));
+    graph.classList.toggle('tiny-node-size', Boolean(nodeSize && nodeSize.height < 60));
+    graph.classList.toggle('hide-node-descriptions', nodeSize?.showDescription === false);
+    const layout = calculateGraphLayout(roots,visibleChildren,horizontal,nodeSize,startId);
+    const {positions,graphWidth,graphHeight} = layout;
+    layer.replaceChildren();
     svg.replaceChildren();
     svg.setAttribute('width', graphWidth);
     svg.setAttribute('height', graphHeight);
-    const counts = branchChangeCounts(changes);
     const labelRows = [];
     for (const [id, position] of positions) {
       const node = byId.get(id);
       const parentPosition = positions.get(node.parent);
       if (parentPosition) {
         const path = graphEdge(parentPosition, position, horizontal);
-        path.dataset.nodeId = id;
+        path.dataset[editable ? 'nodeId' : 'exampleEdge'] = id;
         if (id === selected) path.setAttribute('class', 'selected-edge');
         svg.append(path);
       }
       const card = el('article', `tree-card${id === rootId ? ' root-card' : ''}${id === selected ? ' selected' : ''}${filtered.active && !filtered.matches.has(id) ? ' context-node' : ''}`);
-      card.dataset.nodeId = id;
-      card.dataset.parentId = node.parent || '';
+      if (editable) { card.dataset.nodeId = id; card.dataset.parentId = node.parent || ''; }
       if (node.work_status) card.classList.add(`work-${node.work_status}`);
       const changeCount = counts.get(id);
       if (changeCount) {
         card.classList.add('structure-changed');
-        card.append(nodeReviewMarker(id, changeCount));
+        card.append(nodeReviewMarker(id, changeCount, false, review));
       }
       positionMapCard(card, position);
-      const content = button('', 'node-content', selectNodeFromClick);
+      const content = button('', 'node-content', onSelect);
       content.title = shownChildren(id).length ? tr('单击查看详情；双击展开／收起') : tr('单击查看详情');
-      if (id !== rootId && id !== branchFocus && !filtered.active) {
+      if (editable && id !== startId && id !== rootId && !filtered.active) {
         content.classList.add('node-sortable');
         content.title += tr`；拖到卡片上成为子节点，${horizontal ? tr('左右') : tr('上下')}空隙调整同级位置`;
       }
-      content.dataset.nodeId = id;
+      content.dataset[key] = id;
+      if (!editable) content.classList.add('release-node');
       if(nodeSize?.titleOnly)content.title=node.title;
       content.setAttribute('aria-label', tr`${node.title}，查看详情`);
-      content.setAttribute('aria-controls', 'detail-content');
-      if (shownChildren(id).length) content.setAttribute('aria-expanded', String(isOpen(id, filtered)));
+      content.setAttribute('aria-controls', detailId);
+      if (shownChildren(id).length) content.setAttribute('aria-expanded', String(isExpanded(id)));
       const heading = el('span', 'node-heading');
-      const title = el('span', 'node-title'); title.append(highlightedText(node.title)); heading.append(title);
+      const title = el('span', 'node-title'); title.append(editable ? highlightedText(node.title) : node.title); heading.append(title);
       const matches = filtered.sections?.get(id) || [];
       const summary = el('span', 'node-summary');
       if (matches.length) {
@@ -2597,12 +2674,12 @@
         summary.append(document.createTextNode(matches[0].label + tr('：')), highlightedText(searchSnippet(matches[0].text, 12)));
         summary.title = matches[0].label + tr('：') + matches[0].text;
       } else {
-        summary.textContent = materialLinkText(globalThis.ResearchImages.textOnly(node.intro ?? node.summary), node);
+        summary.textContent = summaryText(globalThis.ResearchImages.textOnly(node.intro ?? node.summary ?? ''), node);
         if (nodeSize?.showDescription !== false && position.height >= 60) globalThis.ResearchMath.renderText(summary, true);
       }
       content.append(heading, summary);
       const bottom = el('span', 'node-bottom');
-      const labels = personalTags(node);
+      const labels = editable ? personalTags(node) : [];
       if (node.reference_to) bottom.append(el('span', 'reference-badge', tr('引用')));
       if (labels.length) {
         card.classList.add('has-personal-labels');
@@ -2617,7 +2694,7 @@
         bottom.append(el('span', 'node-kind', tr`${shownChildren(rootId).length} 条研究主线`));
       } else if (!labels.length) {
         const badges = el('span', 'node-badges');
-        const tags = cardEvidenceTags(node);
+        const tags = cardEvidenceTags(node, labels);
         if (!tags.length) badges.append(el('span', 'node-kind', tr('研究主线')));
         tags.forEach(status => badges.append(badge(status)));
         bottom.append(badges);
@@ -2628,20 +2705,39 @@
       if (labels.length) { bottom.classList.add('node-work-bottom'); card.append(bottom); }
       else content.append(bottom);
       if (shownChildren(id).length) {
-        const open = isOpen(id, filtered);
+        const open = isExpanded(id);
         const toggle = button(open ? '−' : '+', 'node-toggle', event => {
           event.stopPropagation();
-          setBranchOpen(id, !isOpen(id, filterState()));
+          onToggle(id);
         });
-        toggle.dataset.nodeId = id;
+        if (editable) toggle.dataset.nodeId = id;
         toggle.setAttribute('aria-expanded', String(open));
         toggle.setAttribute('aria-label', `${open ? tr('收起') : tr('展开')}${node.title}`);
         card.append(toggle);
       }
-      $('graph-nodes').append(card);
+      layer.append(card);
     }
-    $('graph').style.width = `${graphWidth}px`;
-    $('graph').style.height = `${graphHeight}px`;
+    graph.style.width = `${graphWidth}px`;
+    graph.style.height = `${graphHeight}px`;
+    return {...layout,labelRows};
+  }
+  function renderGraph(changes) {
+    cancelNodeSort();
+    if (branchFocus && !validBranchFocus(branchFocus)) { pendingViewRestore = clearBranchFocus(true); renderFilters(); }
+    if (branchFocus && !inFocusedBranch(selected)) selected = branchFocus;
+    renderBranchFocus();
+    const {filtered, roots, visibleChildren} = visibleTree();
+    indexSearch(filtered, roots);
+    const counts = branchChangeCounts(changes);
+    const layout = renderMap({graph:$('graph'), layer:$('graph-nodes'), svg:$('graph-lines'),
+      direction:$('map-direction'), byId, rootId, startId:branchFocus || rootId, selected, layoutDirection, nodeSize,
+      roots:roots.map(node => node.id), visibleChildren, shownChildren, descendantCount, counts, filtered,
+      isExpanded:id => isOpen(id,filtered), onSelect:selectNodeFromClick,
+      onToggle:id => setBranchOpen(id,!isOpen(id,filterState())), summaryText:materialLinkText,
+      detailId:'detail-content', editable:true});
+    ({positions,graphWidth,graphHeight} = layout);
+    const {labelRows} = layout;
+    $('empty-state').hidden = positions.size > 0;
     $('match-count').textContent = filtered.active ? tr`${filtered.matches.size} 个匹配` : tr`${scopedNodeIds().size} 个节点`;
     updateTagToggle();
     const warnings = layoutWarnings.get(rootId) || [];
@@ -2660,46 +2756,106 @@
     }
     return counts;
   }
-  function applyZoom() {
-    const viewport = $('map-viewport');
-    // Half a viewport on every side lets even the outermost node be centered.
-    const paddingX = positions.size ? viewport.clientWidth / 2 : 0;
-    const paddingY = positions.size ? viewport.clientHeight / 2 : 0;
-    $('graph').style.transform = `scale(${zoom})`;
-    $('graph').style.left = `${paddingX}px`;
-    $('graph').style.top = `${paddingY}px`;
-    const preview = nodeSort?.projectedLayout;
-    const width = Math.max(graphWidth, preview?.graphWidth || 0);
-    const height = Math.max(graphHeight, preview?.graphHeight || 0);
-    $('graph-sizer').style.width = `${Math.max(viewport.clientWidth, width * zoom + paddingX * 2)}px`;
-    $('graph-sizer').style.height = `${Math.max(viewport.clientHeight, height * zoom + paddingY * 2)}px`;
-    $('zoom-label').textContent = `${Math.round(zoom * 100)}%`;
-    $('zoom-out').disabled = zoom <= minimumZoom();
-    $('zoom-in').disabled = zoom >= 1.4;
+  // Only the workspace camera schedules writes. The release tab owns a separate
+  // state object and removes the window listener when the example is replaced.
+  function createMapCamera({viewport, graph, sizer, minus, plus, label, fit}, state, changed = () => {}) {
+    function fitScale() {
+      return Math.max(.01,Math.min(1,(viewport.clientWidth-32)/state.graphWidth,(viewport.clientHeight-32)/state.graphHeight));
+    }
+    function minimumZoom() { return Math.min(.2,fitScale()); }
+    function applyZoom() {
+      const {positions, zoom, graphWidth, graphHeight, projectedLayout} = state;
+      // Half a viewport on every side lets even the outermost node be centered.
+      const paddingX = positions.size ? viewport.clientWidth/2 : 0;
+      const paddingY = positions.size ? viewport.clientHeight/2 : 0;
+      graph.style.transform = 'scale('+zoom+')';
+      graph.style.left = paddingX+'px';
+      graph.style.top = paddingY+'px';
+      const width = Math.max(graphWidth,projectedLayout?.graphWidth || 0);
+      const height = Math.max(graphHeight,projectedLayout?.graphHeight || 0);
+      sizer.style.width = Math.max(viewport.clientWidth,width*zoom+paddingX*2)+'px';
+      sizer.style.height = Math.max(viewport.clientHeight,height*zoom+paddingY*2)+'px';
+      label.textContent = Math.round(zoom*100)+'%';
+      minus.disabled = zoom <= minimumZoom();
+      plus.disabled = zoom >= 1.4;
+    }
+    function setZoom(next) {
+      const centerX = (viewport.scrollLeft+viewport.clientWidth/2-parseFloat(graph.style.left || 0))/state.zoom;
+      const centerY = (viewport.scrollTop+viewport.clientHeight/2-parseFloat(graph.style.top || 0))/state.zoom;
+      state.zoomMode = 'manual';
+      state.zoom = Math.max(minimumZoom(),Math.min(1.4,next));
+      applyZoom();
+      viewport.scrollLeft = Math.max(0,centerX*state.zoom+parseFloat(graph.style.left)-viewport.clientWidth/2);
+      viewport.scrollTop = Math.max(0,centerY*state.zoom+parseFloat(graph.style.top)-viewport.clientHeight/2);
+      changed();
+    }
+    function fitMap() {
+      state.zoomMode = 'fit';
+      state.zoom = fitScale();
+      applyZoom();
+      viewport.scrollLeft = state.positions.size ? state.graphWidth*state.zoom/2 : 0;
+      viewport.scrollTop = state.positions.size ? state.graphHeight*state.zoom/2 : 0;
+      changed();
+    }
+    function center(id,behavior = 'smooth') {
+      const position = state.positions.get(id);
+      if (!position) return;
+      const left = (position.x+position.width/2)*state.zoom+(parseFloat(graph.style.left)||0)-viewport.clientWidth/2;
+      const top = (position.y+position.height/2)*state.zoom+(parseFloat(graph.style.top)||0)-viewport.clientHeight/2;
+      viewport.scrollTo({left:Math.max(0,left),top:Math.max(0,top),behavior});
+    }
+    plus.addEventListener('click', () => setZoom(state.zoom+.1));
+    minus.addEventListener('click', () => setZoom(state.zoom-.1));
+    label.addEventListener('click', () => setZoom(1));
+    fit.addEventListener('click', fitMap);
+    let drag, suppressClick = false;
+    viewport.addEventListener('pointerdown', event => {
+      if (event.pointerType !== 'mouse' || event.button !== 0 || event.target.closest('button,a,input')) return;
+      event.preventDefault();
+      viewport.focus({preventScroll:true});
+      state.zoomMode = 'manual';
+      drag = {id:event.pointerId,x:event.clientX,y:event.clientY,left:viewport.scrollLeft,top:viewport.scrollTop};
+      viewport.setPointerCapture(event.pointerId);
+      viewport.classList.add('dragging');
+      document.body.classList.add('map-panning');
+    });
+    viewport.addEventListener('pointermove', event => {
+      if (!drag || drag.id !== event.pointerId) return;
+      event.preventDefault();
+      const dx = event.clientX-drag.x, dy = event.clientY-drag.y;
+      if (Math.abs(dx)+Math.abs(dy)>5) { suppressClick = true; state.zoomMode = 'manual'; }
+      viewport.scrollLeft = drag.left-dx;
+      viewport.scrollTop = drag.top-dy;
+    });
+    function stopDrag() {
+      if (!drag) return;
+      const pointerId = drag.id;
+      drag = null;
+      viewport.classList.remove('dragging');
+      document.body.classList.remove('map-panning');
+      if (viewport.hasPointerCapture(pointerId)) viewport.releasePointerCapture(pointerId);
+      setTimeout(() => { suppressClick = false; },0);
+    }
+    for (const type of ['pointerup','pointercancel','lostpointercapture']) viewport.addEventListener(type,stopDrag);
+    window.addEventListener('blur',stopDrag);
+    viewport.addEventListener('wheel', event => {
+      if (event.ctrlKey || event.metaKey) {
+        event.preventDefault();
+        setZoom(state.zoom + (event.deltaY < 0 ? .07 : -.07));
+      } else state.zoomMode = 'manual';
+    },{passive:false});
+    return {applyZoom, fitMap, setZoom, center, stopDrag,
+      get dragging() { return !!drag; }, get suppressClick() { return suppressClick; },
+      dispose() { stopDrag(); window.removeEventListener('blur',stopDrag); }};
   }
-  function setZoom(next) {
-    const viewport = $('map-viewport');
-    const centerX = (viewport.scrollLeft + viewport.clientWidth / 2 - parseFloat($('graph').style.left || 0)) / zoom;
-    const centerY = (viewport.scrollTop + viewport.clientHeight / 2 - parseFloat($('graph').style.top || 0)) / zoom;
-    zoomMode = 'manual'; zoom = Math.max(minimumZoom(), Math.min(1.4, next));
-    applyZoom();
-    viewport.scrollLeft = Math.max(0, centerX * zoom + parseFloat($('graph').style.left) - viewport.clientWidth / 2);
-    viewport.scrollTop = Math.max(0, centerY * zoom + parseFloat($('graph').style.top) - viewport.clientHeight / 2);
-    schedulePersist();
-  }
-  function fitScale() {
-    const viewport = $('map-viewport');
-    return Math.max(.01, Math.min(1, (viewport.clientWidth - 32) / graphWidth, (viewport.clientHeight - 32) / graphHeight));
-  }
-  function minimumZoom() { return Math.min(.2, fitScale()); }
-  function fitMap() {
-    const viewport = $('map-viewport');
-    zoomMode = 'fit'; zoom = fitScale();
-    applyZoom();
-    viewport.scrollLeft = positions.size ? graphWidth * zoom / 2 : 0;
-    viewport.scrollTop = positions.size ? graphHeight * zoom / 2 : 0;
-    schedulePersist();
-  }
+  const mapCamera = createMapCamera({viewport:$('map-viewport'),graph:$('graph'),sizer:$('graph-sizer'),
+    minus:$('zoom-out'),plus:$('zoom-in'),label:$('zoom-label'),fit:$('fit-map')}, {
+    get positions() { return positions; }, get projectedLayout() { return nodeSort?.projectedLayout; },
+    get graphWidth() { return graphWidth; }, get graphHeight() { return graphHeight; },
+    get zoom() { return zoom; }, set zoom(value) { zoom = value; },
+    set zoomMode(value) { zoomMode = value; }
+  }, schedulePersist);
+  const {applyZoom, setZoom, fitMap} = mapCamera;
   function locateSelected() {
     if (!positions.has(selected)) {
       clearFilters(); ancestors(selected).slice(0, -1).forEach(id => expanded.add(id)); renderGraph();
@@ -2849,6 +3005,7 @@
     if (!document.activeElement.matches('#personalization-open,#more-open')) $('map-viewport').focus({preventScroll: true});
   }
   function redrawNodeSize() {
+    whatsNew.refreshNodeStyle?.();
     if (!activeProject) return;
     renderGraph();
     if (zoomMode === 'fit') fitMap();
@@ -3001,12 +3158,7 @@
       $(`outline-node-${id}`)?.scrollIntoView({block: 'nearest'});
       return;
     }
-    const position = positions.get(id);
-    if (!position) return;
-    const viewport = $('map-viewport');
-    const leftOffset = parseFloat($('graph').style.left) || 0;
-    const topOffset = parseFloat($('graph').style.top) || 0;
-    viewport.scrollTo({left: Math.max(0, (position.x + position.width / 2) * zoom + leftOffset - viewport.clientWidth / 2), top: Math.max(0, (position.y + position.height / 2) * zoom + topOffset - viewport.clientHeight / 2), behavior});
+    mapCamera.center(id,behavior);
   }
   function directionalNode(id, key) {
     if (!positions.has(id)) return id;
@@ -3104,12 +3256,12 @@
   }
   function selectNodeFromClick(event) {
     // Keep the clicked control available until the browser resolves a possible double click.
-    if (suppressClick || performance.now() < orderClickUntil || event.detail > 1) return;
+    if (mapCamera.suppressClick || performance.now() < orderClickUntil || event.detail > 1) return;
     selectNode(event.currentTarget.dataset.nodeId, {pointerClick:event.detail > 0});
   }
   function toggleNodeOnDoubleClick(event) {
     const content = event.target.closest('.node-content,.outline-item');
-    if (!content || suppressClick || performance.now() < orderClickUntil) return;
+    if (!content || mapCamera.suppressClick || performance.now() < orderClickUntil) return;
     event.preventDefault(); clearTimeout(detailOpenTimer);
     const id = content.dataset.nodeId;
     if (!children.get(id).length) {
@@ -3133,7 +3285,7 @@
     if (!focus) {
       // Selection is immediate, but keep the clicked DOM and its position
       // stable until the browser has distinguished one click from two.
-      document.querySelectorAll('.tree-card').forEach(card => card.classList.toggle('selected', card.dataset.nodeId === id));
+      $('graph-nodes').querySelectorAll('.tree-card').forEach(card => card.classList.toggle('selected', card.dataset.nodeId === id));
       document.querySelectorAll('#graph-lines path').forEach(path => path.classList.toggle('selected-edge', path.dataset.nodeId === id));
     }
     syncOutlineSelection();
@@ -3189,7 +3341,7 @@
     },1680);
   }
   window.addEventListener('click',event=>{
-    if(recordMark&&!event.composedPath().some(n=>n.classList?.contains('record-jump-target')))clearRecordMark(true);
+    if(recordMark&&!event.composedPath().some(n=>n.matches?.('.record-jump-target,.dialogue-detail-pin,.dialogue-detail-action')))clearRecordMark(true);
   },true);
   function showNodeRecords(id, recordId = null, kind = 'request', unreadIds = null) {
     if(kind === 'note'){
@@ -3212,23 +3364,21 @@
     const records = $('node-ai-task-records');
     if (content.dataset.nodeId !== id || !records) return;
     openDetailAncestors(records, content);
-    const completed = records.querySelector(tr('[data-comment-group="已处理"]'));
-    if (completed) completed.open = true;
-    if(unreadIds?.size && completed){
-      const fresh=[...completed.querySelectorAll('.comment-record')].filter(card=>unreadIds.has(card.dataset.recordId));
+    if(unreadIds){
+      const fresh=[...records.querySelectorAll('[data-task-status="done"] .comment-record')].filter(card=>unreadIds.has(card.dataset.recordId));
       if(fresh.length){
-        for(const card of fresh)card.open=false;
+        for(const card of fresh){openDetailAncestors(card,content);card.open=false;}
         fresh[0].querySelector(':scope > summary').focus({preventScroll:true});
         content.scrollTop=detailTargetTop(content,fresh[0]);
         markRecordTarget(...fresh);
-        interactions.markOutputsRead(id);
+        interactions.markOutputsRead(id,new Set(fresh.map(card=>card.dataset.recordId)));
         schedulePersist();
-        return;
       }
+      return;
     }
     const record = recordId ? records.querySelector(`[data-record-id="${CSS.escape(recordId)}"]`) : null;
     if (record) {
-      record.closest('.comment-group').open = true;
+      openDetailAncestors(record,content);
       record.open = true;
     }
     (record?.querySelector(':scope > summary') || records).focus({preventScroll: true});
@@ -3413,7 +3563,17 @@
     if (codeUrl && location.protocol === 'file:') {
       let opening = false;
       const openTracked = async (event, editor) => {
-        if (event.defaultPrevented || !interactions?.store.ready || !interactions.store.overviewRoot) return;
+        if (event.defaultPrevented) return;
+        if (!interactions?.store.ready || !interactions.store.overviewRoot) {
+          const registered = data.projects.some(p=>p.state_path?.includes('/project-memory/') &&
+            [p.directory,...(p.previous_directories || [])].some(name=>
+              file.href.toLowerCase().startsWith(new URL('../'+encodeURIComponent(name)+'/',document.baseURI).href.toLowerCase())));
+          if (registered) {
+            event.preventDefault();
+            showToast(tr('请先连接当前舰桥根目录。'),{error:true});
+          }
+          return;
+        }
         event.preventDefault();
         if (opening) return;
         opening = true;
@@ -3502,11 +3662,18 @@
     if (grouped) refs.append(']');
     return refs;
   }
+  const detailRows = 'details[id], details[data-record-id], details[data-comment-group], #node-ai-task-records details[data-record-section]';
+  const detailKey = item => item.id ? 'id:'+item.id : item.dataset.recordId ? 'record:'+item.dataset.recordId :
+    item.dataset.recordSection ? 'section:'+item.dataset.recordSection : 'group:'+item.dataset.commentGroup;
+  const taskControls = ['summary','.dialogue-detail-pin','.agent-open-app','.comment-handoff','.comment-retry','.comment-edit','.comment-delete'];
   function captureDetailView(content, visibleFiles = null) {
     const top = content.scrollTop, left = content.scrollLeft;
-    const disclosures = () => [...content.querySelectorAll('details[id], details[data-record-id], details[data-comment-group]')];
-    const key = item => item.id ? `id:${item.id}` : item.dataset.recordId ? `record:${item.dataset.recordId}` : `group:${item.dataset.commentGroup}`;
-    const open = disclosures().map(item => [key(item), item.open]);
+    const open = new Map([...content.querySelectorAll(detailRows)].map(item => [detailKey(item), item.open]));
+    const pending = content.pendingTasks;
+    if (pending?.nodeId === content.dataset.nodeId) {
+      // A page can render before either the directory or the dialogue index is ready.
+      for (const [key, value] of pending.open) if (!open.has(key)) open.set(key, value);
+    }
     const cards = [...content.querySelectorAll('.source-item')];
     const excerpts = cards.filter(card => card.querySelector('.source-excerpt')).map(card => {
       const excerpt = card.querySelector('.source-excerpt');
@@ -3525,17 +3692,59 @@
     const focusSource = content.contains(focused) && focused.matches('.source-item') ? focused.id : null;
     const focusTaskRecords = content.contains(focused) && focused.id === 'node-ai-task-records';
     const focusTab = focused.closest('#detail-tabs') ? focused.id : null;
-    return {nodeId: content.dataset.nodeId, tab: content.dataset.detailTab, top, left, open, excerpts,
+    const tasks = content.querySelector('#node-ai-task-records');
+    let taskAnchor, taskFocus, revealedTasks;
+    if (tasks && content.dataset.detailTab === 'tasks') {
+      const owner = tasks.contains(focused) && focused.closest(detailRows+',.dialogue-empty');
+      const control = owner && taskControls.find(selector => focused.matches(selector));
+      if (control) taskFocus = {key:detailKey(owner),control};
+      else if (visibleFiles && owner && focused.dataset.searchKey && focused === searchTargets.get(currentHit?.key) &&
+               focused.querySelector('mark.search-current'))
+        taskFocus = {key:detailKey(owner),search:focused.dataset.searchKey};
+      const visible = item => {
+        const r = item?.getBoundingClientRect();
+        return r?.height && r.bottom > bounds.top && r.top < bounds.bottom;
+      };
+      const hit = tasks.querySelector('.search-current');
+      // During a redraw a receipt can move out of the provisional Other group.
+      // Carry only targets the reader has not subsequently collapsed.
+      if (visibleFiles) {
+        const targets = [...tasks.querySelectorAll('.record-jump-target'), hit?.closest('.comment-record'),
+          owner && focused.closest('.comment-record')];
+        revealedTasks = targets.filter(card => card && !card.parentElement.closest('details:not([open])')).map(detailKey);
+      }
+      const row = (control && visible(focused) && owner) || (visible(hit) && hit.closest('.comment-record')) ||
+        (top > 0 && [...tasks.querySelectorAll('.comment-record, .comment-group > summary')].find(visible)?.closest(detailRows));
+      if (!control && !hit && pending?.nodeId === content.dataset.nodeId && pending.taskAnchor) taskAnchor = pending.taskAnchor;
+      else if (row) taskAnchor = {key:detailKey(row),offset:row.getBoundingClientRect().top - bounds.top};
+    }
+    return {nodeId: content.dataset.nodeId, tab: content.dataset.detailTab, top, left, open:[...open], excerpts, taskAnchor, taskFocus, revealedTasks,
       anchorId: anchor?.id, anchorOffset, focusCard, focusSelector, focusSource, focusTaskRecords, focusTab};
   }
   function restoreDetailView(content, saved, restoreFocus = false) {
     const {tab, top, left, excerpts = [], anchorId, anchorOffset, focusCard, focusSelector, focusSource, focusTaskRecords, focusTab} = saved;
     selectDetailTab(tab || (anchorId || focusSource || focusCard ? 'materials' : focusTaskRecords ? 'tasks' : 'body'));
     const open = new Map(Array.isArray(saved.open) ? saved.open : []);
-    const disclosures = [...content.querySelectorAll('details[id], details[data-record-id], details[data-comment-group]')];
-    const key = item => item.id ? `id:${item.id}` : item.dataset.recordId ? `record:${item.dataset.recordId}` : `group:${item.dataset.commentGroup}`;
+    const rows = new Map([...content.querySelectorAll(detailRows)].map(item => [detailKey(item), item]));
+    const tasks = content.querySelector('#node-ai-task-records');
+    delete content.pendingTasks;
+    if (tasks && !tasks.dataset.loaded) {
+      const waiting = [...open].filter(([key]) => /^(group:(scope|conversation):|section:receipt-|record:)/.test(key) &&
+        (!rows.has(key) || tasks.contains(rows.get(key))));
+      if (waiting.length) content.pendingTasks = {nodeId:saved.nodeId,open:waiting,taskAnchor:saved.taskAnchor};
+    }
     // Restore disclosures before scroll offsets, otherwise the shorter layout clamps them.
-    disclosures.forEach(item => { if (open.has(key(item))) item.open = open.get(key(item)); });
+    for (const [key, item] of rows) {
+      if (!open.has(key) || item.open === open.get(key)) continue;
+      if (open.get(key) && item.dataset.recordId) item.restoringOpen = true;
+      item.open = open.get(key);
+    }
+    if (restoreFocus && tasks && tab === 'tasks') {
+      for (const key of saved.revealedTasks || []) {
+        const card = rows.get(key);
+        if (card && tasks.contains(card)) openDetailAncestors(card, content);
+      }
+    }
     excerpts.forEach(saved => {
       const excerpt = document.getElementById(saved.id)?.querySelector('.source-excerpt');
       if (excerpt) { excerpt.scrollTop = saved.top; excerpt.scrollLeft = saved.left; }
@@ -3544,72 +3753,34 @@
     const restoredAnchor = anchorId && document.getElementById(anchorId);
     // Notes above the source may grow or shrink during the same refresh.
     if (restoredAnchor?.getClientRects().length) content.scrollTop += restoredAnchor.getBoundingClientRect().top - content.getBoundingClientRect().top - anchorOffset;
+    if (tab === 'tasks' && tasks) {
+      // Empty project headings may gain their first task during a redraw.
+      for (const item of tasks.querySelectorAll('.dialogue-empty')) rows.set(detailKey(item),item);
+      const row = rows.get(saved.taskAnchor?.key);
+      if (row && tasks.contains(row) && row.getClientRects().length && Number.isFinite(saved.taskAnchor.offset))
+        content.scrollTop += row.getBoundingClientRect().top - content.getBoundingClientRect().top - saved.taskAnchor.offset;
+      const owner = rows.get(saved.taskFocus?.key);
+      const control = saved.taskFocus?.control;
+      if (restoreFocus && owner && tasks.contains(owner) && document.activeElement === document.body) {
+        if (taskControls.includes(control)) {
+          (owner.querySelector(control) || owner.querySelector('summary'))?.focus({preventScroll:true});
+        } else if (saved.taskFocus.search && saved.taskFocus.search === currentHit?.key) {
+          const target = searchTargets.get(currentHit.key);
+          if (target && owner.contains(target) && target.querySelector('mark.search-current')?.getClientRects().length) {
+            target.tabIndex = -1;
+            target.focus({preventScroll:true});
+          }
+        }
+      }
+    }
     if (restoreFocus && focusCard) document.getElementById(focusCard)?.querySelector(focusSelector)?.focus({preventScroll: true});
     if (restoreFocus && focusSource) document.getElementById(focusSource)?.focus({preventScroll: true});
     if (restoreFocus && focusTaskRecords) content.querySelector('#node-ai-task-records')?.focus({preventScroll: true});
     if (restoreFocus && focusTab) $(focusTab)?.focus({preventScroll: true});
   }
-  function renderDetail({preserveView = false, editValues = null, changePersonalFinding = null, counts = null} = {}) {
-    if (interactions?.keepDetail(selected) && !editValues) return;
-    const node = editValues ? {...byId.get(selected), ...editValues} : byId.get(selected);
-    const projectDirectory = data.projects.find(project => project.root_id === rootId)?.directory;
-    const proseField = (element, key) => searchField(editValues ? element : renderMaterialLinks(globalThis.ResearchImages.renderText(element, projectDirectory, projectByNode.get(node.id) || rootId), filesById), key);
-    const files = nodeSources(node).map((source, index) => ({...source, number: index + 1}));
-    const filesById = new Map(files.map(source => [source.id, source]));
-    const content = $('detail-content');
-    function personalField(element, key, placeholder) {
-      if (editValues) element.dataset.placeholder = placeholder;
-      return proseField(element, key);
-    }
-    const savedView = preserveView && content.dataset.nodeId === selected ? captureDetailView(content, filesById) : null;
-    const highlightedCitation = savedView && content.querySelector('.source-citation-target')?.id;
-    content.replaceChildren();
-    content.dataset.nodeId = selected;
-    const breadcrumbs = el('div', 'detail-breadcrumb');
-    const path = ancestors(selected);
-    if (path[0] !== rootId) {
-      breadcrumbs.append(button(byId.get(rootId).title, 'breadcrumb-button', () => jumpTo(rootId)), el('span', '', tr('/ 未归类')));
-      if (path.length > 1) breadcrumbs.append(el('span', '', '/'));
-    }
-    path.slice(0, -1).forEach((id, index) => {
-      if (index) breadcrumbs.append(el('span', '', '/'));
-      breadcrumbs.append(button(byId.get(id).title, 'breadcrumb-button', () => jumpTo(id)));
-    });
-    if (!breadcrumbs.childElementCount) breadcrumbs.append(el('span', '', tr('当前项目 / 脑图全貌')));
-    content.append(breadcrumbs, searchField(el('h2', 'detail-title', node.title), 'title'), proseField(el('p', 'detail-summary', node.intro ?? node.summary), node.intro != null ? 'intro' : 'summary'));
-    if (node.reference_to) {
-      const notice = el('div', 'reference-notice');
-      notice.append(el('span', 'reference-badge', tr('引用')), el('span', '', tr('与原节点共用内容、笔记和内容确认。')));
-      const locate = button(tr('定位原节点'), 'toolbar-button locate-original', () => jumpTo(node.reference_to));
-      locate.disabled = trashed.has(node.reference_to);
-      notice.append(locate, el('small', 'reference-path', ancestors(node.reference_to).map(id => byId.get(id).title).join(' / ')));
-      if (locate.disabled) notice.append(el('span', '', tr('原节点已在回收站，恢复后可定位；共用内容仍保留。')));
-      content.append(notice);
-    }
-    const changeCount = (counts || branchChangeCounts()).get(selected);
-    if (changeCount) content.append(button(tr`△ 此分支涉及 ${changeCount} 处变更，查看前后对照`, 'detail-review-notice', () => showReview({scopeId: node.id})));
-    const tags = el('div', 'detail-tags');
-    const labels = personalTags(node);
-    const workLabels = labels.filter(value => workTags.includes(value));
-    if (interactions) {
-      if (!labels.length) tags.append(interactions.workControl(node));
-      for (const label of workLabels) tags.append(interactions.workControl(node, label));
-      const extra = labels.filter(value => !workTags.includes(value));
-      if (extra.length) {
-        const group = el('span', 'detail-personal-tags');
-        group.append(el('span', 'evidence-type', tr('个人标签')));
-        extra.forEach(label => group.append(interactions.workControl(node, label)));
-        tags.append(group);
-      }
-    }
-    if ((!labels.length || node.status !== 'OVERVIEW') && !workLabels.includes(evidenceStatus(node.status))) tags.append(badge(evidenceStatus(node.status)));
-    tags.append(searchField(el('span', 'evidence-type', node._custom && !editValues && node.evidence_type === '用户创建的节点' ? tr(node.evidence_type) : node.evidence_type), 'evidence_type'));
-    content.append(tags);
-    const {body: bodyPanel, materials, tasks} = appendDetailTabs(content);
-    if (interactions) {
-      bodyPanel.append(interactions.notesSection(node));
-      tasks.append(interactions.taskSection(node));
-    }
+  // The official example supplies only text renderers and its own reference map.
+  function appendDetailBody(node, bodyPanel, {section, editValues, changePersonalFinding, proseField, personalField,
+      searchField, sourceReferences, filesById, renderProcessFlow}) {
     const points = node.findings.filter(finding => finding.section === 'points');
     const directions = node.findings.filter(finding => finding.section === 'direction');
     const history = node.findings.filter(finding => finding.section === 'history');
@@ -3737,6 +3908,70 @@
       explanation.append(findingList(notes));
       bodyPanel.append(explanation);
     }
+  }
+  function renderDetail({preserveView = false, editValues = null, changePersonalFinding = null, counts = null} = {}) {
+    if (interactions?.keepDetail(selected) && !editValues) return;
+    const node = editValues ? {...byId.get(selected), ...editValues} : byId.get(selected);
+    const projectDirectory = data.projects.find(project => project.root_id === rootId)?.directory;
+    const proseField = (element, key) => searchField(editValues ? element : renderMaterialLinks(globalThis.ResearchImages.renderText(element, projectDirectory, projectByNode.get(node.id) || rootId), filesById), key);
+    const files = nodeSources(node).map((source, index) => ({...source, number: index + 1}));
+    const filesById = new Map(files.map(source => [source.id, source]));
+    const content = $('detail-content');
+    function personalField(element, key, placeholder) {
+      if (editValues) element.dataset.placeholder = placeholder;
+      return proseField(element, key);
+    }
+    const savedView = preserveView && content.dataset.nodeId === selected ? captureDetailView(content, filesById) : null;
+    const highlightedCitation = savedView && content.querySelector('.source-citation-target')?.id;
+    content.replaceChildren();
+    content.dataset.nodeId = selected;
+    const breadcrumbs = el('div', 'detail-breadcrumb');
+    const path = ancestors(selected);
+    if (path[0] !== rootId) {
+      breadcrumbs.append(button(byId.get(rootId).title, 'breadcrumb-button', () => jumpTo(rootId)), el('span', '', tr('/ 未归类')));
+      if (path.length > 1) breadcrumbs.append(el('span', '', '/'));
+    }
+    path.slice(0, -1).forEach((id, index) => {
+      if (index) breadcrumbs.append(el('span', '', '/'));
+      breadcrumbs.append(button(byId.get(id).title, 'breadcrumb-button', () => jumpTo(id)));
+    });
+    if (!breadcrumbs.childElementCount) breadcrumbs.append(el('span', '', tr('当前项目 / 脑图全貌')));
+    content.append(breadcrumbs, searchField(el('h2', 'detail-title', node.title), 'title'), proseField(el('p', 'detail-summary', node.intro ?? node.summary), node.intro != null ? 'intro' : 'summary'));
+    if (node.reference_to) {
+      const notice = el('div', 'reference-notice');
+      notice.append(el('span', 'reference-badge', tr('引用')), el('span', '', tr('与原节点共用内容、笔记和内容确认。')));
+      const locate = button(tr('定位原节点'), 'toolbar-button locate-original', () => jumpTo(node.reference_to));
+      locate.disabled = trashed.has(node.reference_to);
+      notice.append(locate, el('small', 'reference-path', ancestors(node.reference_to).map(id => byId.get(id).title).join(' / ')));
+      if (locate.disabled) notice.append(el('span', '', tr('原节点已在回收站，恢复后可定位；共用内容仍保留。')));
+      content.append(notice);
+    }
+    const changeCount = (counts || branchChangeCounts()).get(selected);
+    if (changeCount) content.append(button(tr`△ 此分支涉及 ${changeCount} 处变更，查看前后对照`, 'detail-review-notice', () => showReview({scopeId: node.id})));
+    const tags = el('div', 'detail-tags');
+    const labels = personalTags(node);
+    const workLabels = labels.filter(value => workTags.includes(value));
+    if (interactions) {
+      if (!labels.length) tags.append(interactions.workControl(node));
+      for (const label of workLabels) tags.append(interactions.workControl(node, label));
+      const extra = labels.filter(value => !workTags.includes(value));
+      if (extra.length) {
+        const group = el('span', 'detail-personal-tags');
+        group.append(el('span', 'evidence-type', tr('个人标签')));
+        extra.forEach(label => group.append(interactions.workControl(node, label)));
+        tags.append(group);
+      }
+    }
+    if ((!labels.length || node.status !== 'OVERVIEW') && !workLabels.includes(evidenceStatus(node.status))) tags.append(badge(evidenceStatus(node.status)));
+    tags.append(searchField(el('span', 'evidence-type', node._custom && !editValues && node.evidence_type === '用户创建的节点' ? tr(node.evidence_type) : node.evidence_type), 'evidence_type'));
+    content.append(tags);
+    const {body: bodyPanel, materials, tasks} = appendDetailTabs(content);
+    if (interactions) {
+      bodyPanel.append(interactions.notesSection(node));
+      tasks.append(interactions.taskSection(node));
+    }
+    appendDetailBody(node, bodyPanel, {section, editValues, changePersonalFinding, proseField, personalField,
+      searchField, sourceReferences, filesById, renderProcessFlow});
     if (node.reference_links?.length) {
       const references = section(tr('参考链接'), 'detail-reference-links');
       for (const reference of node.reference_links) {
@@ -4084,8 +4319,8 @@
   }, true);
   window.addEventListener('blur', () => showKeyboardHelp(false));
   window.addEventListener('resize', () => { if (!$('keyboard-help-panel').hidden) showKeyboardHelp(true); });
-  $('brand-home').addEventListener('click', event => { event.preventDefault(); showProjects(); });
-  $('projects-home').addEventListener('click', showProjects);
+  $('brand-home').addEventListener('click', event => { event.preventDefault(); whatsNew.hide(); showProjects(); });
+  $('projects-home').addEventListener('click', () => { whatsNew.hide(); showProjects(); });
   $('exit-branch-focus').addEventListener('click', exitBranchFocus);
   $('expand-all').addEventListener('click', async event => {
     const project = rootId, focus = branchFocus;
@@ -4132,10 +4367,6 @@
     event.preventDefault();
     stepSearch(event.shiftKey || event.key === 'ArrowUp' ? -1 : 1);
   });
-  $('zoom-in').addEventListener('click', () => setZoom(zoom + .1));
-  $('zoom-out').addEventListener('click', () => setZoom(zoom - .1));
-  $('fit-map').addEventListener('click', fitMap);
-  $('zoom-label').addEventListener('click', () => setZoom(1));
   $('locate-selected').addEventListener('click', locateSelected);
   $('map-direction').addEventListener('click', () => {
     clearTimeout(detailOpenTimer);
@@ -4197,36 +4428,6 @@
     if (event.key === '/' && !['INPUT', 'TEXTAREA'].includes(document.activeElement.tagName)) { event.preventDefault(); $('search').focus(); }
     if (event.key === 'Escape') { $('detail-panel').classList.remove('mobile-open'); if (document.activeElement === $('search')) { clearFilters(); renderGraph(); fitMap(); } }
   });
-  let drag;
-  $('map-viewport').addEventListener('pointerdown', event => {
-    if (event.pointerType !== 'mouse' || event.button !== 0 || event.target.closest('button,a,input')) return;
-    event.preventDefault();
-    $('map-viewport').focus({preventScroll: true});
-    zoomMode = 'manual';
-    drag = {id:event.pointerId,x:event.clientX,y:event.clientY,left:$('map-viewport').scrollLeft,top:$('map-viewport').scrollTop};
-    $('map-viewport').setPointerCapture(event.pointerId); $('map-viewport').classList.add('dragging');
-    document.body.classList.add('map-panning');
-  });
-  $('map-viewport').addEventListener('pointermove', event => {
-    if (!drag || drag.id !== event.pointerId) return;
-    event.preventDefault();
-    const dx = event.clientX - drag.x, dy = event.clientY - drag.y;
-    if (Math.abs(dx) + Math.abs(dy) > 5) { suppressClick = true; zoomMode = 'manual'; }
-    $('map-viewport').scrollLeft = drag.left - dx; $('map-viewport').scrollTop = drag.top - dy;
-  });
-  const stopDrag = () => {
-    const pointerId = drag?.id;
-    drag = null;
-    $('map-viewport').classList.remove('dragging');
-    document.body.classList.remove('map-panning');
-    if (pointerId !== undefined && $('map-viewport').hasPointerCapture(pointerId)) $('map-viewport').releasePointerCapture(pointerId);
-    setTimeout(() => { suppressClick = false; }, 0);
-  };
-  $('map-viewport').addEventListener('pointerup', stopDrag);
-  $('map-viewport').addEventListener('pointercancel', stopDrag);
-  $('map-viewport').addEventListener('lostpointercapture', stopDrag);
-  window.addEventListener('blur', stopDrag);
-  $('map-viewport').addEventListener('wheel', event => { if (event.ctrlKey || event.metaKey) { event.preventDefault(); setZoom(zoom + (event.deltaY < 0 ? .07 : -.07)); } else zoomMode = 'manual'; }, {passive:false});
   function closeLegend(event) {
     if (event.key !== 'Escape' || $('legend-panel').hidden) return;
     event.stopPropagation();
@@ -4255,7 +4456,7 @@
     redrawDetail: (editValues, changePersonalFinding) => renderDetail({preserveView: true, editValues, changePersonalFinding}),
     jumpTo, showNodeRecords, showMaterials: () => selectDetailTab('materials'), focusBranch, copyNodeAddress, openNodeSize, applyStoredNodeStyle, notify: showToast, activeProject: () => activeProject, syncCustomNodes, syncNodeTrash,
     visibleBranch, isDeleted: id => trashed.has(id),
-    canRefreshPage: () => !nodeSort && !projectSort && !drag && !workspaceWrites && !applyingHistoryChange && !reader?.busy(),
+    canRefreshPage: () => !nodeSort && !projectSort && !mapCamera.dragging && !whatsNew.dragging && !workspaceWrites && !applyingHistoryChange && !reader?.busy(),
     refreshPage: projectId => { clearTimeout(persistTimer); persist(); if(projectId) localStorage.setItem(activeProjectKey,projectId); window.location.reload(); },
     onRevertComplete: request => writeWorkspace(workspace => {
       // Undo removes this observation; it never advances the user's baseline.

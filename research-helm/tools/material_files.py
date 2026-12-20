@@ -55,7 +55,7 @@ def identity(path):
     return None
 
 
-def by_id(hint, key):
+def by_id(hint, key, *, directory=False):
     """Query NTFS directly, then verify the returned path against both identifiers."""
     class Descriptor(ctypes.Structure):
         _fields_ = [('size', wintypes.DWORD), ('kind', ctypes.c_int), ('identifier', ctypes.c_ubyte * 16)]
@@ -79,7 +79,7 @@ def by_id(hint, key):
         descriptor.size = ctypes.sizeof(descriptor)
         descriptor.kind = 0 if number.bit_length() <= 64 else 2
         descriptor.identifier[:] = number.to_bytes(16, 'little')
-        file = lookup(volume, ctypes.byref(descriptor), 0x80, 7, None, 0)
+        file = lookup(volume, ctypes.byref(descriptor), 0x80, 7, None, 0x02000000 if directory else 0)
         if file == invalid:
             return None
         try:
@@ -87,7 +87,11 @@ def by_id(hint, key):
             length = final(file, buffer, len(buffer), 0)
             if 0 < length < len(buffer):
                 path = Path(buffer.value.removeprefix('\\\\?\\'))
-                if identity(path) == key:
+                if directory:
+                    info = path.lstat()
+                    if stat.S_ISDIR(info.st_mode) and f'{info.st_dev:x}:{info.st_ino:x}' == key:
+                        return path
+                elif identity(path) == key:
                     return path
         finally:
             close(file)
@@ -214,8 +218,16 @@ def register_workspace(root, data, workspace, edits):
                 path = local_path(root, entry['path'])
                 if path:
                     records['manual:' + entry['id']] = path
+    if __package__:
+        from . import project_locations
+    else:
+        import project_locations
+    moves = project_locations.aliases(data)
     with index(root) as registry:
         for ref, path in records.items():
+            # Keep any known ID. A rebuild cannot identify a file at a retired path.
+            if project_locations.previous_path(root, path, moves):
+                continue
             try:
                 registry.resolve(ref, path, tracking_only=ref not in verified)
             except OSError:
@@ -244,8 +256,15 @@ def process_requests(root, *, local=False):
             path = local_path(root, url)
             if not path:
                 raise ValueError('仅支持本地材料')
+            if __package__:
+                from .project_locations import guard_path
+            else:
+                from project_locations import guard_path
             with index(root) as registry:
-                href = registry.resolve(ref, path, tracking_only=True).as_uri()
+                guard_path(root, path, link=registry.data['links'].get(ref))
+                original = registry.resolve(ref, path, tracking_only=True)
+                guard_path(root, original)
+                href = original.as_uri()
             reply = {'ok': True, 'href': href}
         except (ValueError, OSError, KeyError, TypeError) as exc:
             reply = {'ok': False, 'error': str(exc)}

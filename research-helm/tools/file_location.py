@@ -138,12 +138,15 @@ def serve(root, ident, *, pick=False):
             return
         try:
             path = local_file(request['file_url'], must_exist=not tracked, folder=folder)
+            from project_locations import guard_path
             if tracked:
                 from material_files import index, valid_ref
                 if not valid_ref(request['ref']):
                     raise ValueError('无效的材料标识')
                 with index(root) as registry:
+                    guard_path(root, path, link=registry.data['links'].get(request['ref']))
                     path = registry.resolve(request['ref'], path, tracking_only=True)
+            guard_path(root, path, folder=folder)
             if folder:
                 # The explore verb opens the directory itself. Never run a file or a shell command.
                 os.startfile(str(path), 'explore')

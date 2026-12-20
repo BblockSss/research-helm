@@ -78,6 +78,8 @@
       case 'binary': return tr('此文件不是可预览的文本，请使用原有打开方式。');
       case 'encoding': return tr('无法可靠识别编码，请用 VS Code 选择编码。');
       case 'sensitive': return tr('文件可能包含密钥，已停止预览。请在本机核对。');
+      case 'old_project_path': return tr('材料位于项目原路径，无法核对原件。请在相关文件中重新选择当前文件或文件夹。');
+      case 'project': return tr('项目文件夹未通过核验。请右键项目标签，选择“重新定位项目文件夹”。');
       case 'denied': return tr('材料未获授权或已解除关联，请核对读取权限和材料列表。');
       case 'identity': return tr('无法核对原文件身份，已停止读取。请核对材料路径和关联。');
       case 'missing': return tr('找不到原文件，请检查文件位置。');
@@ -344,7 +346,7 @@
         w.loading=false; labels(w);
       }
     }
-    const revoked = code => ['denied','unregistered','identity'].includes(code);
+    const revoked = code => ['denied','unregistered','identity','project','old_project_path'].includes(code);
     async function check() {
       if (checking || document.hidden || !stack.length) return;
       checking=true;

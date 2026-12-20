@@ -93,6 +93,10 @@ def access(root, page, op, parts, data=b''):
     folder = op in ('dir', 'mkdir', 'list', 'records', 'rmdir')
     change = op in ('mkdir', 'create', 'write', 'remove', 'rmdir')
     is_page = parts == [page]
+    if parts == ['local','pending-project-location.json'] and op=='file':
+        # Only expose the existence of a recovery marker, never its contents.
+        safe_path(root, '/'.join(parts)).stat()
+        return [0, 0]
     if is_page:
         if op not in ('file', 'read', 'write'):
             raise PermissionError
@@ -294,6 +298,8 @@ class Bridge(ThreadingHTTPServer):
         if not materials_only:
             storage.startup(self.root)
             self.storage = storage.Service(self.root)
+            from project_locations import startup
+            startup(self.root)
         from material_reader import Reader
         self.reader = Reader(self.root)
         self.secret = secrets.token_hex(32)

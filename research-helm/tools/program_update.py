@@ -19,6 +19,7 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 from uuid import uuid4
 from zipfile import ZipFile
 
+import release_examples
 from file_lock import file_lock, overview_write_lock
 from workspace import LEGACY_MANIFEST, MANIFEST, program_python, read_workspace, release_path
 
@@ -154,6 +155,7 @@ def validate(meta):
     require(meta.get('language') in ('zh', 'en') if schema == 1 else 'language' not in meta,
             '程序清单格式与版本不匹配。')
     version(meta.get('version'))
+    require(type(meta.get('first_release', False)) is bool, '首发标记必须为布尔值。')
     require(isinstance(meta.get('repository'), str) and
             re.fullmatch(r'[a-zA-Z0-9_-]+/[a-zA-Z0-9_-][a-zA-Z0-9_.-]*', meta['repository']),
             '发布仓库配置无效。')
@@ -233,7 +235,7 @@ def runtime_identity(root, *, strict=False):
     return digest(raw)
 
 
-def prepare(root, repository, number, *, program_tree, private=False):
+def prepare(root, repository, number, *, program_tree, private=False, example_manifest=None, first_release=False):
     """The publisher supplies an independent, program-only tree, never a live workspace."""
     root, program_tree = root.resolve(), program_tree.resolve()
     for path in (root, program_tree):
@@ -255,6 +257,15 @@ def prepare(root, repository, number, *, program_tree, private=False):
                          private=private, version=number, files=files,
                          data_format_version=config.get('data_format_version', 1),
                          runtime_sha256=runtime_identity(root, strict=True)))
+    require(type(first_release) is bool, '首发标记必须为布尔值。')
+    if first_release:
+        require(example_manifest is not None, '首发仍需提供核准的双语示例，供下次升级比较。')
+        meta['first_release'] = True
+    if example_manifest is not None:
+        meta['official_examples'] = release_examples.publish(root, Path(example_manifest), meta, sys.modules[__name__])
+        require(len(encode(meta)) <= release_examples.MAX_META, '发布清单过大。')
+    elif config.get('scheme') == release_examples.SCHEME and (root/'data/projects.json').is_file():
+        raise ValueError('请提供独立核准的双语示例文件清单 --example-manifest。')
     if config_path.is_file() and 'data_format_version' not in config:
         write(config_path, encode(dict(config, data_format_version=1)))
     write(safe_path(root, MANIFEST), encode(meta))
@@ -320,7 +331,7 @@ def private_download(repo):
     prefix = f'https://api.github.com/repos/{repo}/releases'
     def download(url, limit):
         require(url in (prefix+'/latest', prefix+'?per_page=1') or
-                re.fullmatch(re.escape(prefix)+r'/assets/[1-9][0-9]*', url), '授权请求超出当前仓库。')
+                re.fullmatch(re.escape(prefix)+r'/(?:assets/[1-9][0-9]*|tags/v[0-9]{1,6}(?:\.[0-9]{1,6}){1,2})', url), '授权请求超出当前仓库。')
         try:
             return fetch(url, limit, token=token)
         except HTTPError as error:
@@ -463,6 +474,8 @@ def unpack(root, raw, old, target):
             return z.read(item)
         raw_meta = content(MANIFEST, 1024*1024)
         meta = validate(json.loads(raw_meta, object_pairs_hook=unique_keys))
+        if 'official_examples' in meta:
+            release_examples.validate(meta['official_examples'], meta)
         require(meta['schema_version'] == UNIFIED and meta['repository'] == old['repository']
                 and meta['version'] == target['version'] and version(meta['version']) > version(old['version']),
                 '更新包格式、版本或来源不匹配。')
@@ -710,7 +723,8 @@ def restore(root, journal):
 
 
 def check_idle(root):
-    require(not (root/'local/pending-project-trash.json').exists() and
+    require(not (root/'local/pending-project-location.json').exists() and
+            not (root/'local/pending-project-trash.json').exists() and
             not (root/'interactions/pending-branch-transfer.json').exists(), '请先完成未结束的项目操作。')
     for path in (root/'interactions/claims').glob('*.json'):
         require(read(path).get('status') != 'active', '请先结束当前任务再更新。')
@@ -849,6 +863,7 @@ def install(root, old, meta, payload, journal, progress):
         if migrating:
             destination.parent.mkdir()
             installed.rename(destination)
+        release_examples.bind(root, old, meta, sys.modules[__name__])
         write(destination, payload[MANIFEST])
         progress('正在用本地研究数据重建并校验网页…')
         candidate = backup/'next.html'
@@ -903,8 +918,15 @@ def compatible_cache(cached, old):
             and cached.get('private') is old.get('private', False))
 
 
-def stage(root, old, target, raw):
-    unpack(root, raw, old, target)
+def stage(root, old, target, raw, download=None):
+    meta, _ = unpack(root, raw, old, target)
+    if download and 'official_examples' in meta and not release_examples.available(root, old):
+        try:
+            baseline = release_examples.from_release(old, download, sys.modules[__name__])
+            write(safe_path(root, release_examples.cached_name(old)), encode(baseline))
+        except Exception:
+            # Missing history must not prevent a verified update or become a guessed diff.
+            pass
     marker = safe_path(root, CACHE)
     try:
         previous = read(marker)
@@ -988,7 +1010,7 @@ def process(root, request, download=None, progress=lambda message: None):
     progress('正在校验更新包…')
     with file_lock(root/'local/program-actions.lock', timeout=2):
         require(read(release_path(root))==old and not journal.exists(), '当前版本已变化，请重新检查更新。')
-        return stage(root, old, target, raw)
+        return stage(root, old, target, raw, download)
 
 
 def serve(root, ident, download=None):
@@ -1032,10 +1054,13 @@ if __name__ == '__main__':
     cli = argparse.ArgumentParser(description='为独立待发布副本生成程序清单，再构建网页并压缩。')
     cli.add_argument('directory', type=Path)
     cli.add_argument('--program-tree', type=Path, required=True, help='独立的纯程序目录，不含数据、网页、运行环境或发布清单')
+    cli.add_argument('--first-release', action='store_true', help='仅首个正式发布包使用，保留示例供后续升级比较')
+    cli.add_argument('--example-manifest', type=Path, help='独立核准的示例文件 SHA-256 清单')
     cli.add_argument('--repository', required=True)
     cli.add_argument('--version', required=True)
     cli.add_argument('--private', action='store_true', help='使用本机 GitHub 授权读取私有仓库的正式发布包')
     args = cli.parse_args()
-    prepare(args.directory.resolve(), args.repository, args.version, program_tree=args.program_tree, private=args.private)
+    prepare(args.directory.resolve(), args.repository, args.version, program_tree=args.program_tree, private=args.private,
+            example_manifest=args.example_manifest, first_release=args.first_release)
     print(asset_name(args.version))
 

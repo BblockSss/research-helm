@@ -21,9 +21,12 @@ import uuid
 from pathlib import Path
 
 import interaction_tasks as tasks
+import dialogues
+import dialogue_control
 import review_revert
 import project_create
 import material_files
+import project_locations
 from file_lock import file_lock, overview_write_lock
 from codex_runtime import resolve_codex_command
 from workspace import read_workspace, release_path
@@ -94,6 +97,7 @@ def disk_node_context(root, projects, nodes, request, *, require_publication=Tru
     """Resolve the selected node from disk, including its saved working copy."""
     directory_records = root / "interactions"
     project = projects[request["project_id"]]
+    project_locations.verify_context(root, project)
     if 'base_revision' in project:
         from node_view import read_node
         route = request.get('context', {}).get('path')
@@ -131,8 +135,12 @@ def disk_node_context(root, projects, nodes, request, *, require_publication=Tru
             base = root.parent if "generated_snapshot_path" in context else Path(context["project_directory"])
             for source in context["sources"]:
                 if source.get("path"):
-                    requested = (base / source["path"]).resolve()
+                    requested = Path(os.path.abspath(base / source["path"]))
+                    folder = source.get('kind') == 'folder'
+                    link = tracker.data['links'].get(material_files.tracking_ref(source))
+                    project_locations.guard_path(root, requested, folder=folder, link=link)
                     actual = tracker.resolve_known(source, requested)
+                    project_locations.guard_path(root, actual, folder=folder)
                     if actual != requested:
                         source["path"] = str(actual)
     else:
@@ -185,6 +193,9 @@ def prompt_node_view(view, *, editing=False):
     )
     if merged:
         node.pop('related_files', None)
+    elif related:
+        moved = {s['id']: s['local_path'] for s in linked if s.get('retired_path')}
+        node['related_files'] = [dict(item, path=moved[item['id']]) if item['id'] in moved else item for item in related]
 
     positions = {item['id']: i for i, item in enumerate(related)}
     materials = []
@@ -193,6 +204,8 @@ def prompt_node_view(view, *, editing=False):
         index = positions.get(ident) if source.get('role') != 'background' else None
         if editing:
             row = dict(source)
+            if row.pop('retired_path', False):
+                row['path'] = row['local_path']
             if index is not None:
                 row['related_index'] = index
         else:
@@ -203,7 +216,7 @@ def prompt_node_view(view, *, editing=False):
             if merged and index is not None:
                 detail = dict(related[index])
                 original = detail.pop('path', None)
-                if original and original != row['path']:
+                if original and original != row['path'] and not source.get('retired_path'):
                     row['original_path'] = original
                 row.update(detail)
         materials.append(row)
@@ -224,10 +237,14 @@ def html_input_signature(root):
     def watch_material(source, base):
         if source.get('kind') == 'folder':
             return  # Directory timestamps reflect changes to children, which are outside the citation.
-        requested = base / source["path"]
+        requested = base / project_locations.redirect(source["path"], project_locations.aliases(registry or {}))
         try:
-            material_paths.add(tracker.resolve_known(source, requested) if tracker else requested)
-        except OSError:
+            link = tracker.data['links'].get(material_files.tracking_ref(source)) if tracker else None
+            project_locations.guard_path(root, requested, link=link)
+            actual = tracker.resolve_known(source, requested) if tracker else requested
+            project_locations.guard_path(root, actual)
+            material_paths.add(actual)
+        except (ValueError, OSError):
             # A missing original in another project must not block the current task.
             # Leave it out of the signature until its identity can be resolved.
             pass
@@ -235,6 +252,10 @@ def html_input_signature(root):
     workspace = root.parent.resolve()
     entries = registry.get("projects", []) if isinstance(registry, dict) else []
     for entry in entries if isinstance(entries, list) else []:
+        try:
+            project_locations.check(root, entry)
+        except ValueError:
+            continue
         if isinstance(entry,dict) and entry.get("base_id"):
             import base_store
             catalog = base_store.folder(root,entry["base_id"]) / "catalog.json"
@@ -513,7 +534,11 @@ class WebAssistantSessions:
 
     def validate(self, request):
         service = self.service
-        if (request.keys() != self.fields or request["schema_version"] != 1 or
+        # Older pages must still match the global model. Only the explicit
+        # marker selects a listed model independently of the global setting.
+        override = request.get("model_override") is True
+        expected = self.fields | {"model_override"} if override else self.fields
+        if (request.keys() != expected or request["schema_version"] != 1 or
                 request["service_instance"] != service.instance or
                 not all(isinstance(request[key], str) and tasks.UUID.fullmatch(request[key])
                         for key in ("id", "page_id"))):
@@ -524,14 +549,19 @@ class WebAssistantSessions:
         settings_path = service.data / "agent-settings/global.json"
         settings = tasks.read(settings_path) if settings_path.exists() else {}
         cap = service.capabilities
-        model = settings.get("model") or cap.get("model")
-        if settings.get("model"):
+        if override and cap.get("web_assistant_model_selection") is not True:
+            raise ValueError()
+        model = request["model"] if override else settings.get("model") or cap.get("model")
+        if override or settings.get("model"):
             levels = next((m for m in cap.get("models", []) if m["model"] == model and not m.get("hidden")), {})
         else:
             levels = cap
         effort = request["effort"]
         if effort is None:
-            effort = settings.get("effort") or levels.get("default_effort")
+            inherited = settings.get("effort")
+            if override and inherited not in levels.get("efforts", []):
+                inherited = None
+            effort = inherited or levels.get("default_effort")
         reviewer = settings.get("approval_reviewer", "user")
         if (not cap.get("web_assistant") or not model or model != request["model"] or
                 not levels or (effort is not None and effort not in levels.get("efforts", [])) or
@@ -649,6 +679,8 @@ class WebAssistantSessions:
                         or result.get("approvalsReviewer", "user") != reviewer or result.get("approvalPolicy") != "on-request"
                         or result.get("model", model) != model):
                     raise ValueError()
+                if service.dialogues.db.file.exists() and service.dialogues.known(service.dialogues.db.snapshot(),ident.lower()):
+                    raise ValueError()
                 self.threads.add(ident.lower())
             client.thread_id = ident
             error = "guide_turn"
@@ -695,6 +727,8 @@ class Service:
         self.active = None
         self.worker = None
         self.parallel_workers = {}
+        self.lanes = {}
+        self.dialogues = dialogue_control.DialogueControl(self)
         self.web_assistants = WebAssistantSessions(self)
         self.guard = threading.RLock()
         self.load_publication()
@@ -764,8 +798,16 @@ class Service:
                                  "efforts": [e["reasoningEffort"] for e in (selected or {}).get("supportedReasoningEfforts", [])],
                                  "overview_editor": True, "review_revert": True, "project_create": True,
                                  "session_reset": True, "parallel_sessions": True,
-                                 "web_assistant": True, "web_assistant_clean_exit": True}
+                                 "web_assistant": True, "web_assistant_clean_exit": True,
+                                 "web_assistant_model_selection": True}
             self.capabilities.update(self.probe_reviewers(client))
+            try:
+                self.dialogues.init()
+                self.capabilities.update(dialogue_targets=True,dialogue_workspace=self.dialogues.db.workspace,local_targets=True,session_reset=False)
+            except (ValueError,OSError,KeyError,TypeError):
+                # Keep legacy/editor and assistant operations available. Never
+                # replace a damaged or mismatched local binding registry.
+                logging.exception("Dialogue bindings could not be verified")
             return self.capabilities
         finally:
             client.close()
@@ -809,12 +851,13 @@ class Service:
             raise ValueError("执行服务已重启，请重新点击处理；旧请求不会自动执行")
         role = agent_role(request)
         mode = request.get("session_mode", "project")
-        if mode not in ("project", "new") or (mode == "new" and role != "project"):
+        if mode not in ('project','new','target') or (mode != 'project' and role != 'project'):
             raise ValueError("任务的对话方式无效，请重新提交")
         project = request.get("project_id")
         node_id = request.get("node_id")
         if project not in self.projects or not isinstance(node_id, str):
             raise ValueError("项目或节点无效")
+        project_locations.verify_context(self.root, self.projects[project])
         cap = self.capabilities
         if request.get("model"):
             cap = next((m for m in cap.get("models", []) if m["model"] == request["model"]), None)
@@ -840,7 +883,7 @@ class Service:
         snapshots = request.get("requests")
         if not isinstance(snapshots, list) or not snapshots or len(snapshots) > 100:
             raise ValueError("本节点没有可执行的留言")
-        if mode == "new" and len(snapshots) != 1:
+        if mode in ("new","target") and len(snapshots) != 1:
             raise ValueError("独立新对话一次只能处理当前这一条留言")
         records, seen = [], set()
         def content_id(ident):
@@ -851,6 +894,8 @@ class Service:
                 raise ValueError("重复任务编号")
             seen.add(ident)
             record = tasks.current_request(self.data, ident, expected.get("revision"))
+            if ('routing' in record) != (mode == 'target') or record.get('routing') != expected.get('routing'):
+                raise dialogues.TargetError('stale')
             if agent_role(record) != role:
                 raise ValueError("留言与启动批次的任务角色不一致；优化任务必须使用独立编辑会话")
             if content_id(record.get("node_id")) != content_id(node_id) or record.get("project_id") != project:
@@ -904,7 +949,7 @@ For claim, receipt and handoff details, see "Handoff Procedure for Executors" in
     def background_guide(self, project, first):
         info = self.projects[project]
         state = info.get('state_path')
-        if state and 'base_revision' in info:
+        if state and ('base_revision' in info or Path(state).parts[0] == info.get('directory')):
             state = self.root.parent / state
         elif state:
             state = self.root.parent / info.get('directory', '') / state
@@ -1025,10 +1070,156 @@ Summarize the wording changes. There is no need to start the original research a
 {RECEIPT_PRESENTATION}
 """
 
+    def occupied_bindings(self):
+        return {lane[8:] for lanes in self.lanes.values() for lane in lanes if lane.startswith('binding:')}
+
+    def lane_keys(self, request):
+        """Reserve both the logical slot and its physical writer while a first
+        launch is resolving. An inherited project session uses the same lane."""
+        project = request.get('project_id')
+        if not isinstance(project,str):
+            return set()
+        if request.get('session_mode') == 'new':
+            return set()
+        if request.get('session_mode') != 'target':
+            key = self.session_key(project, request.get('agent_role'))
+            thread = self.registry.get(key)
+            keys = {'legacy:'+key} | ({'thread:'+thread} if isinstance(thread,str) else set())
+            if key == project:
+                keys.add('binding:'+dialogues.initial(project)['id'])
+            return keys
+        try:
+            target=request['requests'][0]['routing']['target']
+            if target.get('kind')=='once':
+                return set()
+            state=self.dialogues.init()
+            if dialogues.local_id(target.get('id')) and not any(b['id']==target['id'] for b in state['bindings']):
+                return {'binding:'+target['id']}
+            row=dialogues.by_key(state,target['id'])
+            lanes={'binding:'+row['id']}
+            if row['thread_id']:
+                lanes.add('thread:'+row['thread_id'])
+            if 'generation' in row:
+                lanes.add('legacy:'+project)
+            return lanes
+        except (ValueError,KeyError,IndexError,AttributeError,TypeError,OSError):
+            return set()  # preflight rejects invalid jobs before touching Codex
+
+    def legacy_binding(self,project):
+        # Old records never acquire a target retroactively. Their implicit
+        # session is exactly the original project slot, never its successor.
+        state = self.dialogues.init()
+        first = dialogues.initial(project)
+        row = dialogues.resolve(state,first,project,project,[project])
+        dialogues.require(self.dialogues.mutating != row['id'],'busy')
+        return row
+
+    def routed_settings(self,request,record):
+        require_target = dialogues.require
+        target = dialogues.route(record, self.dialogues.db.workspace)
+        require_target(target and self.capabilities.get('dialogue_targets') is True,'unsupported')
+        state = self.dialogues.init()
+        context = self.dialogues.context(request['project_id'],request['node_id'])
+        key=target.get('id')
+        if dialogues.local_id(key):
+            require_target(self.capabilities.get('local_targets') is True,'unsupported')
+            if not any(b['id']==key for b in state['bindings']):
+                op=state['operations'].get(key[6:])
+                if op:
+                    require_target('result' not in op and op.get('local',{}).get('id')==key,'removed')
+                pending=dialogues.pending(self.root,self.dialogues.db.workspace,key)
+                state=dict(state,bindings=[*state['bindings'],pending])
+        row = dialogues.resolve(state,target,*context)
+        if row:
+            require_target(self.dialogues.mutating != row['id'],'busy')
+        settings = tasks.read(self.data/'agent-settings/global.json') or {}
+        route = record['routing']
+        cap = self.capabilities
+        model = route['model'] or settings.get('model') or cap.get('model')
+        override = route['model'] or settings.get('model')
+        levels = (next((m for m in cap.get('models',[]) if m.get('model')==model and not m.get('hidden')),None)
+                  if override else cap)
+        require_target(levels,'model')
+        effort = route['effort'] or settings.get('effort')
+        if not route['effort'] and route['model'] and effort not in levels.get('efforts',[]):
+            effort = None
+        require_target(not effort or effort in levels.get('efforts',[]),'effort')
+        require_target(request.get('approval_reviewer','user') == settings.get('approval_reviewer','user'),'approval')
+        return row,model,effort or levels.get('default_effort')
+
+    def target_session(self,job,tick):
+        key = self.job_session_key(job)
+        with self.guard:
+            row = dialogues.by_key(self.dialogues.db.snapshot(),job['binding_id'])
+            dialogues.require(row['thread_id']==job['bound_thread'] and 'deleted_at' not in row,'stale')
+            thread = row['thread_id']
+            client = self.sessions.get(key)
+            if client and client.process.poll() is None:
+                dialogues.require(thread and client.thread_id == thread,'identity')
+                client.on_tick = tick
+                return client,False
+            if client:
+                self.sessions.pop(key,None)
+                client.close()
+        client=self.dialogues.connection(job['id'])
+        try:
+            client.on_tick=tick
+            tick()
+            params={'cwd':str(self.root),'sandbox':'workspace-write','approvalPolicy':'on-request',
+                    'approvalsReviewer':job['approval_reviewer']}
+            if job.get('model'):
+                params['model']=job['model']
+            if thread:
+                # A saved target never forks, even when the app owns its writer.
+                dialogue_control.resume(client,thread,params)
+            else:
+                dialogues.require('generation' in row and not row.get('invalid'),'unavailable')
+                response=client.rpc('thread/start',params)
+                thread=dialogue_control.verify_thread(response)['id']
+                dialogues.require(not response['thread'].get('turns'),'identity')
+                dialogues.require(response.get('approvalsReviewer','user')==params['approvalsReviewer'] and
+                                  response.get('approvalPolicy','on-request')=='on-request','approval')
+                title='Project Conversation 01' if job.get('ui_language')=='en' else '项目对话01'
+                with self.guard:
+                    def attach(state):
+                        current=dialogues.by_key(state,row['id'])
+                        dialogues.require(current==row and not self.dialogues.known(state,thread),'stale')
+                        current.update(thread_id=thread,empty=True,pending_name=title)
+                    self.dialogues.db.update(attach)
+                client.thread_id=thread
+                row['pending_name']=title
+            if row.get('pending_name'):
+                client.rpc('thread/name/set',dict(threadId=thread,name=row['pending_name']))
+                dialogues.require(dialogue_control.read_thread(client,thread)==('present',row['pending_name']),'not-persisted')
+                def named(state):
+                    current=dialogues.by_key(state,row['id'])
+                    current['name']=current.pop('pending_name')
+                self.dialogues.db.update(named)
+            # sessions.json remains a compatibility mirror, not a second
+            # routing table. A removed slot never resolves through this file.
+            if key == job['project_id']:
+                with self.guard:
+                    dialogues.require(self.registry.get(key) in (None,thread),'identity')
+                    if key not in self.registry:
+                        registry={**self.registry,key:thread}
+                        tasks.atomic_json(self.session_file,registry)
+                        self.registry=registry
+            tick()
+            with self.guard:
+                self.sessions[key]=client
+            return client,not job['bound_thread'] or bool(row.get('empty'))
+        except Exception:
+            client.close()
+            raise
+
     def session_key(self, project_id, role="project"):
         return f"{EDITOR_ROLE}:{project_id}" if role == EDITOR_ROLE else project_id
 
     def job_session_key(self, job):
+        if job.get("binding_id"):
+            if job.get("binding_id") == dialogues.initial(job['project_id'])['id']:
+                return job['project_id']
+            return 'target:' + job['binding_id']
         if job.get("session_mode") == "new":
             return f"new:{job['id']}"
         return self.session_key(job["project_id"], agent_role(job))
@@ -1040,6 +1231,8 @@ Summarize the wording changes. There is no need to start the original research a
         return (safe_read(self.data / "agent-controls" / f"{ident}.json") or {}).get("action") == "stop"
 
     def session(self, project_id, job, on_tick=None):
+        if job.get('binding_id'):
+            return self.target_session(job,on_tick or (lambda:None))
         role = agent_role(job)
         independent = job.get("session_mode") == "new"
         key = f"new:{job['id']}" if independent else self.session_key(project_id, role)
@@ -1076,6 +1269,8 @@ Summarize the wording changes. There is no need to start the original research a
                     if not re.search(rf"\bthread {re.escape(previous)} already has an active writer\b", str(error)):
                         raise
                     client.on_tick()
+                    if role != EDITOR_ROLE:
+                        raise dialogues.TargetError('busy') from error
                     result = client.rpc("thread/fork", {"threadId": previous, **params,
                         "excludeTurns": True, "deferGoalContinuation": True})
                     forked = True
@@ -1085,9 +1280,35 @@ Summarize the wording changes. There is no need to start the original research a
             if result.get("approvalsReviewer", "user") != reviewer:
                 raise RuntimeError("Codex 未采用所选审批方式，任务未启动；请检查本机设置")
             client.thread_id = result["thread"]["id"]
+            if previous and not forked:
+                dialogues.require(client.thread_id==previous,'identity')
+            dialogue_control.verify_thread(result,None if forked else previous)
+            dialogues.require(result.get('approvalPolicy','on-request')=='on-request','approval')
             if forked and (not client.thread_id or client.thread_id == previous):
                 raise RuntimeError("Codex 未建立独立接续会话，任务未启动；原会话保持")
             with self.guard:
+                if role==EDITOR_ROLE:
+                    state=self.dialogues.db.snapshot()
+                    if previous and not forked:
+                        # For an exact resume, the sole allowed matching mapping
+                        # is this editor's own slot.
+                        dialogues.require(not any(k!=key and v==client.thread_id for k,v in self.registry.items())
+                            and not any(row['thread_id']==client.thread_id for row in state['bindings'])
+                            and client.thread_id not in state['retired']
+                            and client.thread_id not in self.web_assistants.threads,'duplicate')
+                    else:
+                        dialogues.require(not self.dialogues.known(state,client.thread_id),'duplicate')
+                elif not previous:
+                    dialogs=self.dialogues
+                    def reserve(state):
+                        dialogues.require(not dialogs.known(state,client.thread_id) and
+                                          not result['thread'].get('turns'),'duplicate')
+                        if independent:
+                            state['retired'].append(client.thread_id)
+                    if independent:
+                        dialogs.db.update(reserve)
+                    else:
+                        reserve(dialogs.db.snapshot())
                 if not independent:
                     registry = {**self.registry, key: client.thread_id}
                     tasks.atomic_json(self.session_file, registry)
@@ -1174,6 +1395,8 @@ Summarize the wording changes. There is no need to start the original research a
 
     def save_outcome(self, job):
         """Keep a brief interruption receipt, never invent a successful AI result."""
+        if job.get('route_error') and not job.get('turn_attempted'):
+            return
         if job.get("status") not in {"blocked", "failed", "stopped"}:
             return
         owner = "atlas-" + job["id"]
@@ -1240,8 +1463,25 @@ Summarize the wording changes. There is no need to start the original research a
                 return
             reviewer = request.get("approval_reviewer", "user")
             role = agent_role(request)
+            if request.get('session_mode') == 'target':
+                row,model,effort=self.routed_settings(request,records[0])
+                if row and 'event' in row:
+                    row=self.dialogues.materialize(row,request,records[0])
+                    # A page may edit a task or change global settings while naming the thread.
+                    with self.guard:
+                        dialogues.require(self.preflight(request)==records,'stale')
+                        row,model,effort=self.routed_settings(request,records[0])
+                independent=row is None
+                request=dict(request,model=model,effort=effort,session_mode='new' if independent else 'target')
+                job.update(session_mode=request['session_mode'],ui_language=request.get('ui_language'))
+                if row:
+                    job.update(binding_id=row['id'],bound_thread=row['thread_id'])
+            elif role=='project' and not independent and (self.capabilities.get('dialogue_targets') or
+                    self.dialogues.db.file.exists() or self.dialogues.db.view.exists()):
+                row=self.legacy_binding(request['project_id'])
+                job.update(binding_id=row['id'],bound_thread=row['thread_id'],legacy_binding=True)
             before_publication = html_input_signature(self.root)
-            key = self.job_session_key(request)
+            key = self.job_session_key(job)
             connecting = "正在开启独立新对话" if independent else (
                 f"正在连接独立{WORKSPACE_LABEL}编辑会话" if role == EDITOR_ROLE else "正在连接项目会话")
             self.write_status(job, status="running", session_mode=request.get("session_mode", "project"), message=connecting,
@@ -1272,10 +1512,28 @@ Summarize the wording changes. There is no need to start the original research a
             self.write_status(job, model=request.get("model") or self.capabilities.get("model"), effort=effort)
             with self.guard:
                 self.load_publication()
+                project_locations.verify_context(self.root, self.projects[request["project_id"]])
+                if job.get('binding_id') or 'routing' in records[0]:
+                    if job.get('legacy_binding'):
+                        row=self.legacy_binding(request['project_id'])
+                    else:
+                        row,model,effort=self.routed_settings(request,records[0])
+                        dialogues.require((model,effort)==(request['model'],request['effort']),'stale')
+                    if row:
+                        dialogues.require(row['thread_id']==client.thread_id,'stale')
+                    else:
+                        dialogues.require(independent and client.thread_id in self.dialogues.db.snapshot()['retired'],'identity')
                 prompt = self.prompt(request, records, first, job=job)
+                if dialogues.local_id(job.get('binding_id')):
+                    self.dialogues.check_first_turn(job['binding_id'])
+            if job.get('binding_id') or 'routing' in records[0]:
+                job['turn_attempted']=True
+                self.write_status(job, turn_attempted=True)
             turn = client.turn(prompt, self.session_cwd(role), [str(self.root.parent)], effort, approval_reviewer=reviewer, **({"model": request.get("model") or self.capabilities.get("model")} if self.capabilities.get("models") else {}))
             if turn.get("status") != "completed":
                 raise RuntimeError(str(turn.get("error") or "Codex 本轮未完成"))
+            if job.get('binding_id'):
+                self.dialogues.db.update(lambda s:dialogues.by_key(s,job['binding_id']).pop('empty',None))
             tick()
             answer = answers.get(turn["id"]) if turn.get("id") else None
             done = []
@@ -1325,6 +1583,10 @@ Summarize the wording changes. There is no need to start the original research a
                 with self.guard:
                     self.sessions.pop(key, None)
                 client = None
+            if isinstance(error,dialogues.TargetError):
+                job['route_error']=error.reason
+            elif request.get('session_mode')=='target' and not job.get('turn_attempted'):
+                job['route_error']='unverified'
             self.write_status(job, status="failed", question=None, message=str(error))
         finally:
             if client:
@@ -1342,6 +1604,7 @@ Summarize the wording changes. There is no need to start the original research a
 
     def recover(self):
         self.web_assistants.recover()
+        self.dialogues.recover()
         # A crashed service must never replay work or steal a surviving claim.
         for path in (self.data / "agent-jobs").glob("*.json"):
             job = safe_read(path)
@@ -1351,28 +1614,45 @@ Summarize the wording changes. There is no need to start the original research a
                 self.save_outcome(job)
 
     def busy(self):
-        return bool(self.web_assistants.workers or (self.worker and self.worker.is_alive()) or
+        return bool(self.dialogues.worker or self.web_assistants.workers or (self.worker and self.worker.is_alive()) or
                     any(worker.is_alive() for worker in self.parallel_workers.values()))
 
     def scan(self):
         ordinary_busy = self.worker and self.worker.is_alive()
+        with self.guard:
+            self.parallel_workers = {i:w for i,w in self.parallel_workers.items() if w.is_alive()}
+            self.lanes = {i:v for i,v in self.lanes.items() if i in self.parallel_workers or i==self.active}
+            lanes = set().union(*self.lanes.values())
+        waiting=set()
         def request_ids(value):
             entries = value.get("requests", [])
             return {item["id"] for item in entries if isinstance(item, dict) and isinstance(item.get("id"), str)} if isinstance(entries, list) else set()
         running = [self.active, *self.parallel_workers]
         reserved = set().union(*(request_ids(safe_read(self.data / "agent-jobs" / f"{ident}.json") or {})
                                  for ident in running if ident))
-        for path in sorted((self.data / "agent-requests").glob("*.json"), key=lambda p: p.stat().st_mtime):
+        # Native directory writes can share a timestamp. Preserve the order
+        # of launches from the same click even on low-resolution filesystems.
+        def arrival(path):
+            tick=path.stat().st_mtime_ns
+            row=safe_read(path) or {}
+            if not isinstance(row,dict):
+                return tick,'',0
+            order=row.get('dispatch_order')
+            return tick,str(row.get('created_at','')),order if type(order) is int else 0
+        for path in sorted((self.data / "agent-requests").glob("*.json"), key=arrival):
             if not ID.fullmatch(path.stem) or (self.data / "agent-jobs" / path.name).exists():
                 continue
             request = safe_read(path)
-            if not request or request.get("id") != path.stem:
+            if not isinstance(request,dict) or request.get("id") != path.stem:
                 continue
-            independent = request.get("session_mode") == "new"
+            independent = request.get("session_mode") in ('new','target')
             ids = request_ids(request)
             expired = request.get("service_instance") != self.instance
             duplicate = not expired and bool(ids & reserved)
-            if not expired and not duplicate and not independent and ordinary_busy and not self.cancelled(request["id"]):
+            keys = self.lane_keys(request) if not expired else set()
+            capacity = len(self.parallel_workers) >= 4 if independent else ordinary_busy
+            if not expired and not duplicate and (capacity or keys & (lanes | waiting)) and not self.cancelled(request["id"]):
+                waiting.update(keys)
                 reserved.update(ids)
                 continue
             job = {"schema_version": 1, "id": request["id"], "project_id": request.get("project_id"),
@@ -1394,6 +1674,9 @@ Summarize the wording changes. There is no need to start the original research a
                 continue
             reserved.update(ids)
             self.write_status(job, message="等待执行")
+            with self.guard:
+                self.lanes[job['id']]=keys
+            lanes.update(keys)
             worker = threading.Thread(target=self.execute, args=(request, job), daemon=True)
             if independent:
                 self.parallel_workers[job["id"]] = worker
@@ -1440,6 +1723,8 @@ Summarize the wording changes. There is no need to start the original research a
                 if previous_result.get("request_sha256") != tasks.digest(request):
                     raise ValueError("新对话请求已变化，未重复执行")
                 return previous_result
+            if self.capabilities.get('dialogue_targets') or self.dialogues.db.file.exists():
+                raise ValueError("请在 AI 任务中选择目标对话，原对话保持不变")
             if (request.get("schema_version") != 1 or request.get("kind") != "session-reset"
                     or request.get("agent_role") != "project"):
                 raise ValueError("新对话请求格式无效")
@@ -1471,6 +1756,7 @@ Summarize the wording changes. There is no need to start the original research a
 
     def process_session_reset(self):
         self.web_assistants.flush()
+        self.dialogues.flush()
         for path in sorted((self.data / "session-requests").glob("*.json")):
             if not ID.fullmatch(path.stem):
                 continue
@@ -1481,6 +1767,9 @@ Summarize the wording changes. There is no need to start the original research a
             if not request:
                 continue  # A browser may have created the file but not closed its write yet.
             if not isinstance(request, dict):
+                continue
+            if request.get("kind") == "dialogue":
+                self.dialogues.accept(path,request,output)
                 continue
             if request.get("kind") == "web-assistant":
                 self.web_assistants.accept(path, request, output)
