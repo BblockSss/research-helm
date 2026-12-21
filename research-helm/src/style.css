@@ -594,7 +594,7 @@ html[data-theme=dark] .node-drop-lines path.selected-edge{stroke:#a2cfc8}
 .review-field-changed{border-left:3px solid var(--line);border-radius:4px}
 .review-field .process-steps{margin:0}
 .review-field .process-step{background:var(--paper)}
-.node-context-menu .copy-node-address{padding-right:40px}
+.node-context-menu .context-separator{height:1px;background:var(--line);margin:3px 6px}.node-context-menu .context-menu-item:disabled{color:var(--muted);opacity:.65;cursor:default}
 .copy-node-address::after{pointer-events:none}
 .address-arrow{position:absolute;inset:2px 0 2px auto;width:36px;border-left:1px solid var(--line);border-radius:0 5px 5px 0}
 .address-arrow:hover{background:color-mix(in srgb,var(--purple) 12%,transparent)}

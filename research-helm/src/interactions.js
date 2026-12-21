@@ -1,7 +1,7 @@
 (() => {
   'use strict';
   const {workspaceScheme} = document.documentElement.dataset;
-  function create({data, nodes, ownerOf, onChange, jumpTo, showNodeRecords, showMaterials, focusBranch, copyNodeAddress, nodeAddress, taskReview, notify, activeProject, syncCustomNodes, syncNodeTrash, visibleBranch, isDeleted, refreshPage, canRefreshPage, openNodeSize, applyStoredNodeStyle, revealTopbar, references, onRevertComplete, redrawDetail, publishedRelatedFiles, historyEntries, recordChange, markChangeUndone, undoChange, redoChange, initialWorkspace, syncWorkspace, embeddedWorkspace}) {
+  function create({data, nodes, ownerOf, onChange, jumpTo, showNodeRecords, showMaterials, focusBranch, copyNodeAddress, nodeAddress, taskReview, notify, activeProject, syncCustomNodes, syncNodeTrash, visibleBranch, nodeSources, previewActive, isDeleted, refreshPage, canRefreshPage, openNodeSize, applyStoredNodeStyle, revealTopbar, references, onRevertComplete, redrawDetail, publishedRelatedFiles, historyEntries, recordChange, markChangeUndone, undoChange, redoChange, initialWorkspace, syncWorkspace, embeddedWorkspace}) {
     const el = (tag, className, text) => { const e = document.createElement(tag); if (className) e.className = className; if (text !== undefined) e.textContent = text; return e; };
     const button = (text, className, action) => { const b = el('button', className, text); b.type = 'button'; b.addEventListener('click', action); return b; };
     const store = new globalThis.ResearchInteractionStore(refreshUI, notify, initialWorkspace);
@@ -46,8 +46,11 @@
     aiMenu.setAttribute('role', 'menu'); aiMenu.setAttribute('aria-label', tr('AI任务'));
     const effortMenu = el('div', 'context-submenu'); effortMenu.id = 'node-task-effort-menu'; effortMenu.hidden = true;
     effortMenu.setAttribute('role', 'menu'); effortMenu.tabIndex = -1;
+    const pasteMenu=el('div','context-submenu'); pasteMenu.id='node-paste-menu'; pasteMenu.hidden=true;
+    pasteMenu.setAttribute('role','menu'); pasteMenu.setAttribute('aria-label',tr('粘贴'));
+    let pasteTrigger=null, pasting=false;
     const addressMenu = el('div', 'context-submenu'); addressMenu.id = 'node-address-menu'; addressMenu.hidden = true;
-    addressMenu.setAttribute('role', 'menu'); addressMenu.setAttribute('aria-label', tr('关联已复制的地址'));
+    addressMenu.setAttribute('role', 'menu'); addressMenu.setAttribute('aria-label', tr('关联已复制节点'));
     const addressKey = JSON.stringify(['helm-addresses', document.documentElement.dataset.workspaceId, location.pathname]);
     let addressTrigger = null, copiedIds = [];
     try {
@@ -121,7 +124,7 @@
       const focused = document.activeElement;
       return !document.hidden && menu.hidden && !document.querySelector('dialog[open]') &&
         !focused?.matches('input,textarea,select') && !focused?.isContentEditable &&
-        !dirty && !saving && !store.htmlSync && !rename.busy() && !nodeEditor.busy() && !nodeCreator.busy() &&
+        !dirty && !saving && !pasting && !store.htmlSync && !rename.busy() && !nodeEditor.busy() && !nodeCreator.busy() &&
         !changingProject && !projectCreator.busy() && !nodeTrash.busy() && !workStatus.busy() &&
         runner.canReloadPublication() && canRefreshPage();
     }
@@ -172,7 +175,7 @@
     topbar.prepend(topbar.querySelector('#todo-open'), topbar.querySelector('.agent-open'), topButton, editsButton, topbar.querySelector('#open-node-trash'));
 
     const updateNotice = ResearchProgramUpdate.create({build:data.build,store,refreshPage,notify,ready:()=>!dirty && !saving &&
-      !changingProject && !rename.busy() && !nodeEditor.busy() && !nodeCreator.busy() && !nodeTrash.busy() &&
+      !changingProject && !pasting && !rename.busy() && !nodeEditor.busy() && !nodeCreator.busy() && !nodeTrash.busy() &&
       !projectCreator.busy() && !workStatus.busy() && runner.canReloadPublication() && canRefreshPage()});
 
     const connectionArea = el('div', 'connection-area');
@@ -1212,7 +1215,7 @@
       const recent = el('div', 'change-history'); recent.dataset.historyAge = 'recent';
       const older = el('div', 'change-history'); older.dataset.historyAge = 'older';
       const cutoff = Date.now() - 24 * 60 * 60 * 1000;
-      const labels = {research:tr('研究更新'),'base-confirm':tr('确认变更'),layout: tr('调整节点结构'), transfer: tr('跨项目移动'), 'project-trash':tr('移除项目'), trash: tr('移入回收站'), edit: tr('修改节点详情'), review: tr('确认变更'), 'task-delete': tr('删除 AI 任务'), 'saved-edit': tr('已有详情修改')};
+      const labels = {research:tr('研究更新'),'base-confirm':tr('确认变更'),layout: tr('调整节点结构'), paste:tr('粘贴节点'), transfer: tr('跨项目移动'), 'project-trash':tr('移除项目'), trash: tr('移入回收站'), edit: tr('修改节点详情'), review: tr('确认变更'), 'task-delete': tr('删除 AI 任务'), 'saved-edit': tr('已有详情修改')};
       const fieldNames = new Map(ResearchReview.fields.map(([key, label]) => [key, label]));
       fieldNames.set('@exists',tr('节点'));
       const visible = records.filter(row => !historyProject || row.project === historyProject || (row.kind === 'transfer' && row.data.source === historyProject))
@@ -1232,7 +1235,7 @@
         const project = nodes.get(row.project)?.title || archived.get(row.project)?.title || row.project;
         const stamp = Date.parse(row.date);
         const time = Number.isFinite(stamp) ? new Date(stamp).toLocaleString('zh-CN', {hour12: false}) : tr('时间未知');
-        const description = row.kind === 'research' ? row.fields.map(f => fieldNames.get(f) || f).join('、') : row.description;
+        const description = row.kind==='paste' ? tr(row.description) : row.kind === 'research' ? row.fields.map(f => fieldNames.get(f) || f).join('、') : row.description;
         if (description) item.append(el('p', 'history-entry-description', description));
         item.append(el('p', 'comment-help history-entry-meta', [row.title, project, row.undone && tr('已撤销')].filter(Boolean).join(' · ')));
         const footer = el('div', 'history-entry-footer');
@@ -1259,7 +1262,7 @@
               if (manager.open && managerScope?.kind === 'edits') fillManager();
             }
           });
-          if (row.kind === 'project-trash' || row.kind === 'research' || row.kind === 'task-delete' || row.kind === 'base-confirm' && !row.data.review_node && !row.data.review_all) action.disabled = label === tr('撤销') ? Boolean(row.undone) : !row.undone;
+          if (row.kind === 'paste' || row.kind === 'project-trash' || row.kind === 'research' || row.kind === 'task-delete' || row.kind === 'base-confirm' && !row.data.review_node && !row.data.review_all) action.disabled = label === tr('撤销') ? Boolean(row.undone) : !row.undone;
           if (historyActionPending) action.disabled = true;
           action.setAttribute('aria-label', `${label}${labels[row.kind]} ${row.title}`);
           actions.append(action);
@@ -1346,7 +1349,12 @@
       if (restore) addressTrigger?.focus({preventScroll: true});
       addressTrigger = null; addressMenu.replaceChildren();
     }
-    function closeSubmenus() { closeEffortMenu(); closeAiMenu(); closeAddressMenu(); }
+    function closePasteMenu(restore=false) {
+      pasteMenu.hidden=true; pasteTrigger?.setAttribute('aria-expanded','false');
+      if (restore) pasteTrigger?.focus({preventScroll:true});
+      pasteTrigger=null; pasteMenu.replaceChildren();
+    }
+    function closeSubmenus() { closeEffortMenu(); closeAiMenu(); closeAddressMenu(); closePasteMenu(); }
     function closeMenu(restore = false) {
       closeSubmenus(); menu.hidden = true;
       delete menu.dataset.relatedFiles;
@@ -1399,7 +1407,7 @@
       trigger.setAttribute('aria-expanded', 'true');
       const back = menuItem(addressMenu, tr('‹ 返回'), () => closeAddressMenu(true), 'context-submenu-back');
       back.hidden = true;
-      addressMenu.append(el('div', 'address-menu-title', tr('关联已复制的地址')));
+      addressMenu.append(el('div', 'address-menu-title', tr('关联已复制节点')));
       const entries = copiedIds.map(id => ({id, path: nodeAddress(id).map(part => part.title).join(' / ')}))
         .filter(entry => entry.path);
       const paths = new Set(), ambiguous = new Set();
@@ -1434,7 +1442,7 @@
       if (focus) (first || back).focus();
     }
     function openAiMenu(nodeId, trigger, focus = false) {
-      closeAddressMenu();
+      closeAddressMenu(); closePasteMenu();
       if (!aiMenu.hidden) {
         if (focus) { closeEffortMenu(); aiMenu.querySelector('.context-menu-item').focus({preventScroll: true}); }
         return;
@@ -1581,7 +1589,7 @@
       effortMenu.append(el('p', 'effort-heading', tr('推理强度')), choices);
     }
     async function openEffortMenu(nodeId, trigger, focus = false, press = null) {
-      closeAddressMenu();
+      closeAddressMenu(); closePasteMenu();
       if (!effortMenu.hidden && effortTrigger === trigger) {
         if (focus) (effortMenu.querySelector('.context-menu-item') || effortMenu).focus({preventScroll: true});
         return;
@@ -1706,49 +1714,153 @@
       rename.open({target: () => document.querySelector(selector), title: nodes.get(id).title,
         label: tr('重命名'), save: nodeEditor.prepareRename(id)});
     }
+    // The latest copied entry drives paste. The address history still includes only
+    // successful clipboard copies (including the manual fallback).
+    const pasteKey=addressKey+':source';
+    let copiedNode=copiedIds[0], copySequence=0;
+    try {
+      const saved=sessionStorage.getItem(pasteKey);
+      if (ResearchNodeEditor.validNodeId(saved)) copiedNode=saved;
+    } catch (_) {}
+    function copyEntry(id) {
+      if (!nodes.has(id) || isDeleted(id) || previewActive()) return;
+      const seq=++copySequence;
+      copiedNode=id;
+      try { sessionStorage.setItem(pasteKey,id); } catch (_) {}
+      copyNodeAddress(id,value=>{ if (seq===copySequence) rememberAddress(value); });
+    }
+    // A blank-map destination is the project itself with no creation parent.
+    // Keep it distinct from the selected node, even if that node still has focus.
+    const canPasteAt=(target,project)=>target===null
+      ? nodes.has(project) && ownerOf(project)===project && !isDeleted(project)
+      : canCreateChild(target,project);
+    const pasteBlocked=()=>pasting || previewActive() || nodeEditor.busy() || rename.busy() || changingProject || dirty || saving;
+    async function applyPaste(entry,redo,request=null) {
+      if (pasteBlocked())
+        throw Error(tr('请先完成当前操作。'));
+      pasting=true;
+      const project=activeProject();
+      try {
+        if (!store.ready) await store.connect();
+        const result=await store.pasteNodes({
+          entry,redo,request,nodes,ownerOf,references,isDeleted,visibleBranch,canPasteAt,nodeSources,
+          data, runner, publication:()=>loadedPublication,
+          check:()=>!previewActive() && !nodeEditor.busy() && !rename.busy() && !changingProject && !dirty && !saving &&
+            (!request || (activeProject()===project && canPasteAt(request.target,request.project) &&
+              (request.target!==null || request.project===project)))
+        });
+        if (!previewActive() && activeProject()===project && result.project===project && !nodeEditor.busy() && !rename.busy()) {
+          if (!entry || redo) jumpTo(result.nodeId);
+          else if (nodes.has(result.data.parent)) jumpTo(result.data.parent);
+        }
+      } finally { pasting=false; }
+    }
+    async function pasteEntry(target,branch,source=copiedNode,canvasProject=null) {
+      if (pasting || previewActive()) return;
+      try {
+        if (!source || !nodes.has(source) || isDeleted(source)) throw Error(tr('请先复制一个可用节点。'));
+        const project=target===null ? canvasProject : ownerOf(target), origin=ownerOf(source);
+        if (target===null && (!project || project!==activeProject())) throw Error(tr('节点或记录已变化，请核对后重试。'));
+        if (!canPasteAt(target,project)) throw Error(tr('此处不能粘贴子节点。'));
+        await applyPaste(null,false,{target,source,project,origin,branch});
+        notify(tr('粘贴完成。可撤销本次粘贴。'));
+      } catch (error) {
+        notify(error.name==='AbortError' ? tr('已取消粘贴。') : tr('未能完成粘贴。')+error.message,{error:true});
+      }
+    }
+    function openPasteMenu(target,trigger,focus,canvasProject) {
+      closeSubmenus();
+      if (trigger.disabled || pasteBlocked()) return;
+      pasteTrigger=trigger;
+      trigger.setAttribute('aria-expanded','true');
+      const back=menuItem(pasteMenu,tr('‹ 返回'),()=>closePasteMenu(true),'context-submenu-back');
+      back.hidden=true;
+      const source=copiedNode,count=source ? visibleBranch(source).length : 0;
+      const add=(label,branch)=>{
+        const item=menuItem(pasteMenu,label,()=>{closeMenu(true);pasteEntry(target,branch,source,canvasProject);});
+        item.dataset.paste=branch?'branch':'node';
+        return item;
+      };
+      const first=count && add(tr('节点'),false);
+      if (count>1) add(tr`分支（共 ${count} 个节点）`,true);
+      if (!count) pasteMenu.append(el('p','context-submenu-state',tr('请先复制一个可用节点。')));
+      pasteMenu.hidden=false;
+      const adjacent=placeSubmenu(pasteMenu,trigger);
+      if (!adjacent && !focus) {closePasteMenu(); return;}
+      if (!adjacent || !first) {
+        back.hidden=false; placeSubmenu(pasteMenu,trigger);
+      }
+      if (focus) (first || back).focus();
+    }
+    function clipboardKey(event,id) {
+      if (!event.ctrlKey || event.altKey || event.metaKey || event.defaultPrevented || event.isComposing ||
+          event.keyCode===229 || previewActive() || !menu.hidden || document.querySelector('dialog[open]') ||
+          event.target.closest('input,textarea,select,[contenteditable]') || !window.getSelection()?.isCollapsed ||
+          nodeEditor.busy() || rename.busy() || !id || !nodes.has(id) || isDeleted(id) || ownerOf(id)!==activeProject()) return;
+      const key=event.key.toLowerCase();
+      if (key!=='v' && !(key==='c' && !event.shiftKey)) return;
+      event.preventDefault(); event.stopPropagation();
+      if (event.repeat) return;
+      if (key==='c') copyEntry(id); else pasteEntry(id,event.shiftKey);
+    }
+    window.addEventListener('beforeunload',event=>{
+      if (pasting) {event.preventDefault(); event.returnValue='';}
+    });
     function openMenu(nodeId, x, y, focusTarget, keyboard = false) {
       closeMenu(); menu.replaceChildren();
       menu.append(el('div', 'context-node-title', nodeId ? nodes.get(nodeId).title : tr('地图空白处')));
+      const canvasProject=!nodeId && focusTarget?.id==='map-viewport' ? activeProject() : null;
+      const pasteAction=[tr('粘贴'),event=>openPasteMenu(nodeId,event.currentTarget,true,canvasProject)];
       const actions = nodeId ? [
         [tr('重命名'), () => { closeMenu(); startRename(nodeId, focusTarget); }],
         [tr('编辑'), () => { closeMenu(); nodeEditor.open(nodeId); }],
-        [tr('设置工作标记'), () => { closeMenu(true); workStatus.open(nodeId); }],
+        [tr('设置标签'), () => { closeMenu(true); workStatus.open(nodeId); }],
         [tr('添加笔记'), () => openEditor(nodeId, 'note')],
-        [tr('AI任务'), event => openAiMenu(nodeId, event.currentTarget, true)]
+        null, [tr('AI任务'), event => openAiMenu(nodeId, event.currentTarget, true)]
       ] : [
         [tr('刷新'), () => { closeMenu(); refreshPage(); }],
         [tr('新建节点'), () => { closeMenu(); nodeCreator.open(activeProject()); }],
-        ...(focusTarget?.id === 'map-viewport' ? [[tr('AI网页助手'), event => openEffortMenu(null, event.currentTarget, true, event)]] : []),
+        ...(canvasProject ? [pasteAction,[tr('AI网页助手'), event => openEffortMenu(null, event.currentTarget, true, event)]] : []),
         [tr('节点样式'), () => { closeMenu(); openNodeSize(); }]
       ];
       if (nodeId) actions.push([tr('优化节点详情'), event => openEffortMenu(nodeId, event.currentTarget, true, event)]);
-      if (nodeId) actions.push([tr('聚焦此分支'), () => { closeMenu(); focusBranch(nodeId); }]);
+      if (nodeId) actions.push(null,[tr('聚焦此分支'), () => { closeMenu(); focusBranch(nodeId); }]);
       if (nodeId && canCreateChild(nodeId)) actions.push([tr('新建子分支'), () => { closeMenu(); nodeCreator.open(ownerOf(nodeId), nodeId); }]);
-      if (nodeId) actions.push([tr('复制节点地址'), event => {
-        if (event.target.closest('.address-arrow')) { openAddressMenu(nodeId, event.currentTarget, true); return; }
-        closeMenu(true); copyNodeAddress(nodeId, rememberAddress);
-      }]);
-      if (nodeId && nodeTrash.canDelete(nodeId)) actions.push([tr('删除'), () => {
-        closeMenu(); deleteMapNode(nodeId, focusTarget);
-      }]);
-      for (const [text, action] of actions) {
+      if (nodeId) {
+        actions.push([tr('复制'), () => { closeMenu(true); copyEntry(nodeId); }]);
+        if (canCreateChild(nodeId)) actions.push(pasteAction);
+        actions.push([tr('关联已复制节点'), event => openAddressMenu(nodeId,event.currentTarget,true)]);
+        if (nodeTrash.canDelete(nodeId)) actions.push(null,[tr('删除'), () => {
+          closeMenu(); deleteMapNode(nodeId, focusTarget);
+        }]);
+      }
+      let separate=false;
+      for (const actionRow of actions) {
+        if (!actionRow) { separate=true; continue; }
+        if (separate && menu.querySelector('[role=menuitem]')) {
+          const line=el('div','context-separator'); line.setAttribute('role','separator'); menu.append(line);
+        }
+        separate=false;
+        const [text,action]=actionRow;
         const item = menuItem(menu, text, action);
         if (text === tr('重命名') && focusTarget.closest('.project-card')) appendProjectLocator(nodeId);
         if (!nodeId && text === tr('刷新')) item.dataset.assistantRefresh = '';
         if (text === tr('AI任务')) bindSubmenu(item, aiMenu, item => openAiMenu(nodeId, item));
-        else if (text === tr('复制节点地址')) {
-          item.classList.add('copy-node-address');
-          item.setAttribute('aria-description',tr('按向右键展开「关联已复制的地址」'));
-          const arrow = el('span','address-arrow');
-          arrow.title = tr('关联已复制的地址'); arrow.setAttribute('aria-hidden','true');
-          item.append(arrow);
+        else if (text===tr('复制')) {
+          item.classList.add('copy-node-address'); item.title=tr('复制节点地址'); onMenuHover(item,closeSubmenus);
+        } else if (text===tr('粘贴')) {
+          item.classList.add('paste-node'); item.disabled=!copiedNode || pasteBlocked();
+          bindSubmenu(item,pasteMenu,trigger=>openPasteMenu(nodeId,trigger,false,canvasProject));
+        } else if (text===tr('关联已复制节点')) {
+          item.classList.add('link-copied-node');
           bindSubmenu(item, addressMenu, trigger => openAddressMenu(nodeId, trigger));
         } else if (text === tr('优化节点详情') || text === tr('AI网页助手')) {
           item.dataset.agentAction = nodeId ? 'optimize' : 'web-assistant';
           bindSubmenu(item, effortMenu, item => openEffortMenu(nodeId, item));
         } else onMenuHover(item, closeSubmenus);
       }
-      menu.append(aiMenu, effortMenu, addressMenu);
+      menu.append(aiMenu, effortMenu, addressMenu, pasteMenu);
+      menu.scrollTop=0;
       placeMenu(nodeId ? tr('节点操作') : tr('地图操作'), x, y, focusTarget, keyboard);
     }
     async function changeProjectState(project, restore, anchor, history) {
@@ -1964,11 +2076,12 @@
           ? ':is([role=menuitem],[role=menuitemradio]):not(:disabled):not([hidden])'
           : ':scope > [role=menuitem]:not(:disabled):not([hidden])')], index = items.indexOf(focused);
         if (event.key === 'ArrowRight' && focused.classList.contains('context-submenu-trigger')) {
-          event.preventDefault(); (focused.querySelector('.address-arrow') || focused).click();
+          event.preventDefault(); focused.click();
         }
         if (event.key === 'ArrowLeft' && activeMenu !== menu) {
           event.preventDefault();
           if (activeMenu === addressMenu) closeAddressMenu(true);
+          else if (activeMenu === pasteMenu) closePasteMenu(true);
           else if (activeMenu === effortMenu) closeEffortMenu(true);
           else closeAiMenu(true);
         }
@@ -2049,7 +2162,7 @@
     if (embeddedWork.length) workStatus.apply();
     references.sync();
     store.refreshPage = refreshPage;
-    const storage = ResearchStorage.create({store, data, nodes, notify, busy: () => dirty || saving || changingProject ||
+    const storage = ResearchStorage.create({store, data, nodes, notify, busy: () => dirty || saving || pasting || changingProject ||
       rename.busy() || nodeEditor.busy() || nodeCreator.busy() || nodeTrash.busy() || projectCreator.busy() || workStatus.busy()});
     store.restoring = store.restore();
     store.restoring.then(storage.hint).catch(() => {});
@@ -2087,7 +2200,7 @@
         const record = nodeEditor.recordFor(id);
         return record ? `interactions/node-edits/${record.node_id}.json` : undefined;
       },
-      applyRecordedEdit: nodeEditor.applyRecordedEdit, applyTaskDeletion, restoreTrashedEntry: nodeTrash.restoreEntry, redoTrashEntry: nodeTrash.redoEntry,
+      applyPaste, clipboardKey, applyRecordedEdit: nodeEditor.applyRecordedEdit, applyTaskDeletion, restoreTrashedEntry: nodeTrash.restoreEntry, redoTrashEntry: nodeTrash.redoEntry,
       updateWorkspace: change => store.updateWorkspace(change),
       refreshHistory: () => { if (manager.open && managerScope?.kind === 'edits') fillManager(); },
       applyProjectTrash: (row,redo)=>changeProjectState(row.project,!redo,null,row),

@@ -102,7 +102,7 @@ def ancestry(root, project, node, nodes):
         require(re.fullmatch(r'user-[A-Za-z0-9-]{8,80}',key), 'unavailable')
         obj = tasks.read(logs/'custom-nodes'/(key+'.json'))
         require(obj and obj.get('project_id') == project, 'unavailable')
-        return {'parent':obj.get('parent_id')}
+        return {'parent':obj.get('parent_id'), **({'reference_to':obj['reference_to']} if obj.get('paste_id') and obj.get('reference_to') else {})}
     canonical = item(node).get('reference_to',node)
     key, path = canonical, []
     while key is not None:

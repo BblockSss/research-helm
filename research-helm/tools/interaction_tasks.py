@@ -70,9 +70,18 @@ def validate_request(record, ident, *, history=False):
         route(record, None, history=history)
 
 
+def pending_paste(directory, record):
+    if not record.get('paste_id'):
+        return False
+    journal = read(directory/'pending-branch-transfer.json') or {}
+    return journal.get('kind') == 'node-paste' and journal.get('id') == record['paste_id']
+
+
 def current_request(directory, ident, revision=None):
     record = read(request_path(directory, ident))
     validate_request(record, ident)
+    if pending_paste(directory, record):
+        raise ValueError("Paste in progress. Reconnect and verify the saved task before processing it.")
     if record.get("deleted") or (revision is not None and record["revision"] != revision):
         raise ValueError("Request was withdrawn or edited; reread it before proceeding")
     return record
@@ -135,7 +144,7 @@ def pending(directory: Path, project: str | None = None, include_done=False):
     for path in sorted((directory / "requests").glob("*.json")):
         record = read(path)
         validate_request(record, path.stem, history=True)
-        if record.get("project_id") in archived or record.get("deleted") or (project and record.get("project_id") != project):
+        if pending_paste(directory, record) or record.get("project_id") in archived or record.get("deleted") or (project and record.get("project_id") != project):
             continue
         result = read(directory / "results" / f"{record['id']}.r{record['revision']}.json")
         if result and (result.get("request_id") != record["id"] or result.get("request_revision") != record["revision"] or result.get("status") not in {"working", "blocked", "done"}):

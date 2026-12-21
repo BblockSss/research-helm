@@ -6,6 +6,11 @@
     return record?.schema_version === 1 && record.kind === 'custom-node' && validId(record.node_id) &&
       name === `${record.node_id}.json` && typeof record.project_id === 'string' &&
       (record.parent_id == null || (typeof record.parent_id === 'string' && /^[a-z0-9][a-z0-9-]{0,119}$/i.test(record.parent_id) && record.parent_id !== record.node_id)) &&
+      (!record.paste_id || (Number.isSafeInteger(record.paste_order) && record.paste_order>=0 &&
+        (record.reference_to ? validId(record.reference_to) && record.reference_to!==record.node_id :
+          Array.isArray(record.source_ids) && record.source_ids.every(id=>typeof id==='string') &&
+          Array.isArray(record.source_links) && record.source_links.every(x=>x && typeof x.id==='string' && typeof x.path==='string') &&
+          Object.keys(ResearchNodeEditor.snapshot(record)).every(k=>ResearchNodeEditor.validValue(k,record[k]))))) &&
       typeof record.title === 'string' && !!record.title.trim() && record.title.length <= 120 &&
       typeof record.intro === 'string' && record.intro.length <= 4000 &&
       Number.isInteger(record.revision) && record.revision > 0 &&
@@ -17,7 +22,10 @@
       status: null, evidence_type: '用户创建的节点', status_note: '用户自行记录的想法；未设置研究状态。',
       question: '', findings: [], next_actions: [], boundaries: [], source_ids: [], related_ids: [],
       last_reviewed: null, source_date: null, _custom: true, _createdAt: record.created_at,
-      _customBase: {title: record.title, intro: record.intro}};
+      _customBase: {title: record.title, intro: record.intro},
+      ...(record.paste_id && (record.reference_to ? {reference_to:record.reference_to} :
+        {...ResearchNodeEditor.snapshot(record),status:record.status,source_ids:record.source_ids,
+          source_links:record.source_links,pasted:true}))};
   }
   function create({store, projectTitle, parentTitle, canCreateChild, depthNotice, notify, afterCreate, restoreFocus}) {
     const el = (tag, cls, text) => { const e = document.createElement(tag); e.className = cls; if (text !== undefined) e.textContent = text; return e; };

@@ -10,7 +10,7 @@ Agents maintaining this project should read [AGENTS](AGENTS.md) first. For AI ta
 | --- | --- |
 | Read and Search | [Switch Project](#switching-projects) · [Mind Map and Outline](#mind-map-and-outline) · [Search and Filter](#search-and-filters) · [Related Node](#related-nodes) · [Read Materials](#reading-materials-in-floating-windows) · [Map Shortcuts](#map-shortcuts) |
 | Adjust display | [Personalization](#personalization) · [Node style](#node-styles) · [Detail width](#node-details-width) · [Focused branch](#focusing-on-a-branch) |
-| Content organization | [Create project](#creating-a-project) · [Create node](#creating-an-independent-node) · [Move branch](#moving-branches) · [Work status](#work-markers) |
+| Content organization | [Create project](#creating-a-project) · [Create node](#creating-an-independent-node) · [Move branch](#moving-branches) · [Copy and paste](#copying-and-pasting-nodes) · [Set tags](#work-markers) |
 | Writing and Research | [Edit Node Details](#editing-node-details) · [Cite Materials](#citing-materials-in-text) · [Manage Related Files](#adding-and-managing-related-files) |
 | Notes & AI | [Write Note](#writing-notes) · [Submit Task](#running-ai-tasks-from-a-node) · [View Answer](#viewing-notes-and-answers) · [Resume After Interruption](#resuming-and-deleting-tasks) |
 | Verify and Restore | [Confirm Changes](#reviewing-content-changes-automatically) · [Edit History](#change-history) · [Trash](#removing-projects-deleting-nodes-and-restoring-items) |
@@ -188,7 +188,7 @@ The "Fit Map" in the bottom-right corner adjusts the expanded nodes to fit the c
 ### Working with Large Projects
 
 - **Expand All** will clear the current filter. When expanding displays 2,000 or more nodes, the webpage will prompt you before continuing. Canceling will preserve the search, filter, and expansion states. You may first [focus the current branch](#focusing-on-a-branch), expanding only that branch.
-- When creating a sub-branch or moving a node, count from the root node starting at layer 1. A warning will appear when deepening beyond layer 400; the maximum allowed depth is 500 layers. When moving a whole branch, the folded sub-nodes are also included. If the limit is exceeded, please select a position closer to the root node. Existing deep branches can still be moved upward or reorganized at the same level.
+- The root counts as level 1. Creating, moving or pasting a branch counts all descendants, including collapsed ones. Research Helm warns at level 400 and blocks depths over 500. Choose a parent closer to the root if needed. You can still move a deep branch up or reorder it at the same level.
 - **Web Synchronization under Auto-Connection** uses the size of the entire POST body, including the application header and the HTML file. When reaching 100 MiB, a first notification is issued for the same browser and webpage path; thereafter, the connection status can be viewed. It is recommended to place lengthy texts in research materials, keeping summaries and citations within nodes. Cleaning notes or task result records typically does not reduce webpage size.
 - Stop this web page transfer when exceeding 128 MiB, and retain the original web page. If you are prompted that node records have been preserved, do not re-enter them. First, back up your workspace and verify the latest record to ensure it has been saved to disk. Then, you can run `.\runtime\python\python.exe -B -X utf8 build.py` in the Research Helm directory to rebuild the web page. Rebuilding does not lift the transfer limit. Alternatively, you can directly open the web page, manually connect to the directory, and use browser authorization for read and write access.
 
@@ -200,9 +200,11 @@ Press `]` to expand the current node or `[` to collapse it. The corresponding fu
 
 **R** opens [AI task history](#viewing-notes-and-answers) for the focused or selected node and marks its current unread answers as read. Expand the project group to see its conversations.
 
+**Ctrl+C** copies the selected node and its text path. **Ctrl+V** pastes a single node as a child of the selection. **Ctrl+Shift+V** pastes the whole branch there. These shortcuts work in the map and outline. See [Copying and Pasting Nodes](#copying-and-pasting-nodes).
+
 **Ctrl+↑ / ↓** zoom in or out on the mind map by 10% per action. **Shift+Enter** toggle full-screen web view. **Esc** first close the floating detail panel, then exit full-screen web view.
 
-**Ctrl+Z** undoes the most recent node structure adjustment in a mind map or outline. **Ctrl+Shift+Z** redoes the previously undone structure adjustment. After making a new structure adjustment, the redo history for the current project will be cleared. When the cursor is in a text box, text editing undo and redo follows browser rules. "Change History" supports step-by-step undo and redo of saved operations. Records that cannot be restored will be explained in the window.
+**Ctrl+Z** undoes the most recent structural change, including a paste, in a mind map or outline. **Ctrl+Shift+Z** redoes the previously undone structure adjustment. After making a new structure adjustment, the current project’s earlier structural changes are no longer available through the redo shortcut. When the cursor is in a text box, text editing undo and redo follows browser rules. "Change History" supports step-by-step undo and redo of saved operations. Records that cannot be restored will be explained in the window.
 
 **Delete** Passes the current focused node to the existing Trash confirmation window; after confirmation, the node and its child nodes are moved to the Trash and can be restored. The root node of a project cannot be deleted. These map shortcuts are not triggered in input fields, detail editing, popups, or menus. Other modifier-key combinations retain their original functionality.
 
@@ -211,7 +213,7 @@ Press `]` to expand the current node or `[` to collapse it. The corresponding fu
 On the "Overview" tab in Node Details, find "Related Nodes" and click the title with ↗ to navigate. Entries marked "Switch Map" will switch to the target project. If the target is already in Trash, clicking it will open Trash; after restoring, you can view it. When no association exists, click the **Edit** button at the top of the details to see an empty field.
 
 - **Add**. Click the **+** next to a column, or right-click the column and select **Add related node**. Search by name, path, or ID, verify the project and hierarchy, then click the target. Current nodes, already associated targets, and their reference entry points will not be duplicated.
-- **Add from copied address.** First, copy the address of the target node, then right-click the node you want to associate, and select the target from [Link to a Copied Node](#copying-a-node-address).
+- **Link to a Copied Node.** Choose **Copy** on the target, then right-click the node where you want the link. Choose [Link to a Copied Node](#copying-a-node-address) and select the target.
 - **Remove**. Right-click the target entry and select **Unlink**. Only removes the link in the current direction. The target node, body, note, task, and material are all preserved.
 - **Save**. Direct additions or deletions during reading will trigger a save. When editing or having unsaved drafts, the associated content will be saved together with the main text. On first save, follow the prompts to link to the directory. The saved state can be restored using the **Undo** button at the top of the details panel.
 
@@ -233,7 +235,7 @@ Changes in the body are uniformly generated by the program into a diff of additi
 
 Right-click on blank areas of the map to select **Refresh**, which directly reloads the local HTML. Before refreshing, save the current project, selected node, filters, zoom level, and canvas position. When directly modifying the project release summary outside of Research Helm, run the build first, then refresh the page. AI tasks submitted through Research Helm follow the automatic update process described below.
 
-Right-click in the map's blank area, select **New Node**. Only fill in the title; the description can remain blank. No parent node needs to be selected. After saving, the view automatically positions on the new node, which initially has no connections. You can drag it to an existing node in the current or another project to categorize it, or accept other nodes as its children.
+Right-click a blank area of the map and choose **New Node**. Enter a title and, optionally, a description. To start from an existing node or branch, choose [Paste](#copying-and-pasting-nodes) instead. The new node or branch has no parent. You can drag it under a node in this project or another project, or add children to it.
 
 Right-click on a node and select **New Subbranch**, fill in the title and optional description, save it, and it will automatically become a sub-node of that node and expand to locate it. Supported for project root, regular nodes, and user-created nodes; reference entry points remain at leaf nodes. The new window directly displays which node it belongs to, eliminating the need to select a parent node again.
 
@@ -291,7 +293,7 @@ When editing the text, click the text you want to modify and place the cursor at
 
 1. Click **Edit** at the top of the node details, place the cursor after the text where you want to indicate the source, and click **Add a Citation**. If a text segment is selected, the reference will be placed at the end of the selection.
 2. Check one or more materials of this node in the popup, then click **Insert Citation**. Single selection displays as `[2]`; multiple selections are grouped into one, for example `[1, 3, 5]`. The numbering corresponds to entries in the "Materials" tab. When the same material is referenced multiple times within this node, the same number is reused.
-3. Click outside the node details to save. When reading, click any number in the citation to jump to the “Materials” tab and highlight the corresponding entry.
+3. Click a blank area outside Node Details or press Ctrl+S to save. When reading, click any number in the citation to jump to the “Materials” tab and highlight the corresponding entry.
 
 When materials are missing, click **Add Material** (file or URL) or **Add Folder** in the same reference popup. Research Helm switches to the “Materials” tab, expands a new entry, and places the cursor in the path field. After filling in the path or selecting a file or folder, click **Back to Materials**. Previously selected materials are retained, allowing you to continue selecting new materials before clicking **Insert Citation**.
 
@@ -322,7 +324,7 @@ Right-click an entry and select **Unlink File**. In reading mode the change take
 
 ### Saving and Undoing Node Edits
 
-Clicking outside the detail area normally saves the current edits. The click is used only to save, so it cannot activate a button or switch nodes at the same time. Working in a floating reader leaves the draft open and unsaved. For narrow screens or full-screen web views, the floating detail panel is first saved successfully before being collapsed. Switching paragraphs, selecting characters, or dragging selections within the box does not trigger a save. Clicking "Edit" again or pressing Ctrl+S also saves the changes. A connection is automatically established when the project is opened via “SetupOrRepair.cmd”. A new version is created only if editing occurs and changes are made. Pressing Esc ends the current text field; pressing Esc again discards the entire unsaved draft.
+To save, click a blank area outside Node Details. The click is used only to save, so it cannot activate a button or switch nodes at the same time. Working in a floating reader or opening the copy or paste controls leaves the draft open. Finish editing before you paste. For narrow screens or full-screen web views, the floating detail panel is first saved successfully before being collapsed. Switching paragraphs, selecting characters, or dragging selections within the box does not trigger a save. You can also select **Edit** again or press Ctrl+S to save. A connection is automatically established when the project is opened via “SetupOrRepair.cmd”. A new version is created only if editing occurs and changes are made. Pressing Esc ends the current text field; pressing Esc again discards the entire unsaved draft.
 
 When you open the page locally and connect to the Research Helm root folder, Research Helm first saves node details and structure, project tab order, work status, confirmations and Trash status in their respective local files. It then syncs them to `helm.html`. You can keep working during the sync. If the HTML update fails, your saved node files remain intact. Reconnect to the folder or rebuild the page to bring the HTML file up to date.
 
@@ -367,7 +369,7 @@ On first use, double-click **SetupOrRepair.cmd**. Thereafter, simply open the HT
 
 ## Change History
 
-Open **Change History** to review node edits, research updates, confirmations and changes to the map structure across projects. Use the project filter to narrow the list. The most recent changes appear under **Last 24 hours**. Check the affected fields and any conflicts before using **Undo** or **Redo**. An older operation must never overwrite a later edit. Undoing a confirmation returns the change to pending review.
+Open **Change History** to review node edits, research updates, confirmations, pastes and other changes to the map structure across projects. Use the project filter to narrow the list. The most recent changes appear under **Last 24 hours**. Check the affected fields and any conflicts before using **Undo** or **Redo**. An older operation must never overwrite a later edit. Undoing a confirmation returns the change to pending review.
 
 Expand **Earlier Records** to see older changes. Check the node, project and timestamp on each card before undoing a change.
 
@@ -383,13 +385,27 @@ Click **Back to Map** to restore the originally selected node, expansion state, 
 
 ## Copying a Node Address
 
-Right-click a node or project card, select **Copy Node Address**, copy the full hierarchical path, for example `Research Project Template / Research Example / Question 2 / Exploration 1`. The path follows the current displayed title and hierarchy, starting from the project even when focusing on a branch; unclassified nodes are displayed as `Project / Uncategorized / Node`, and the reference node copies the path of the current entry point. Here, you copy a convenient textual path for pasting; no connection to the Research Helm directory is required. When the browser does not allow automatic copying, the address is displayed and selected, and you can manually copy it with Ctrl+C.
+Right-click a map node, outline entry or project card and choose **Copy**. Research Helm remembers the entry in this tab and copies its current text path to the clipboard. The path starts at the project, even in a focused branch. It uses the displayed titles and hierarchy, including the selected entry for a reference and **Uncategorized** for a standalone node. Copying needs no folder connection. If automatic copying fails, press Ctrl+C on the selected text in **Copy Node Address**.
 
-**Associate the copied address**
+**Link to a Copied Node**
 
-For example, to add a link from B's body to A, right-click A and click **Copy Node Address**. Then right-click B, hover over or click the right arrow next to **Copy Node Address**, and select A in **Link to a Copied Node**. This adds only B → A, no further search needed. On narrow screens, click the arrow. When using keyboard, keep focus on the copy command, press Enter to copy, press → to expand, press ↑ or ↓ to select a node, press Enter to add, press ← to return.
+To add a one-way link from B to A, choose **Copy** on A. Right-click B, open **Link to a Copied Node** and select A. This adds A to B’s [Related Nodes](#related-nodes) without creating a copy. With the menu item focused, press → to open the list, ↑ or ↓ to select, Enter to add or ← to return.
 
-Nodes and current paths are listed in order of most recently copied. Replicating the same entry again will move it to the top. The list only records nodes actively copied by Research Helm within this tab and does not read from the system clipboard. Nodes in the Trash are not displayed, and a node or its associated target (including shared body entries) cannot be selected. Save method see [related node](#related-nodes). If you are editing another node, complete that edit first.
+The list shows successfully copied entries from this tab, most recent first, with their current paths. Copying an entry again moves it to the top. Entries in Trash are hidden. The same node and existing links, including equivalent references, are unavailable.
+
+## Copying and Pasting Nodes
+
+Choose **Copy** on the source, then open the destination in the same browser tab. You can switch projects. **Paste** uses the latest copied entry and its saved content at the time of pasting. It does not read text from the system clipboard. Connect the Research Helm folder when prompted.
+
+- **As a child.** Right-click the destination node in the map or outline. Choose **Paste → Node** to copy just the source. If it has children, choose **Paste → Branch** to copy the entire branch. The count includes the source and descendants hidden by folding or filters. Entries in Trash are excluded. Reference nodes cannot accept children.
+- **Without a parent.** Right-click a blank area of the map and choose **Paste → Node** or **Paste → Branch**. The copy starts a standalone tree in the current project, even if another node is selected. A copied branch keeps its internal hierarchy. The outline background has no paste command.
+- **With the keyboard.** Select the source and press Ctrl+C. Select the destination and press Ctrl+V for one node or Ctrl+Shift+V for the branch. Both paste shortcuts create children. Keep focus on the selected entry or its map or outline. Moving focus to another row with Tab alone does not select it. Finish editing or renaming first. Node shortcuts are inactive while text is selected or a menu or dialog is open.
+
+**What comes with the copy.** New nodes have their own IDs. They keep saved details, notes, material links and personal tags other than WORKING, TODO and OPEN. Check the destination project before pasting a branch that contains private notes. Eligible pending ordinary AI questions become new, unsent tasks. Queued, running, claimed, answered and generated tasks are excluded. Copies inherit no answers, conversation settings, execution state or confirmation history. Pasting never starts AI.
+
+**Links and references.** Related Node links within a copied branch point to the new nodes. Other links keep their original targets. If a reference and its original are copied together, the new reference shares the new original’s content. A reference copied without its original becomes an independent node with a link back to the original. Across projects, material links still point to the original files. Changing a copied manual file link leaves the original link intact.
+
+**Undo and recovery.** Each paste is one entry in the destination project’s [Change History](#change-history). Undo removes the whole copy. Redo restores it as pasted, even if the source has since changed. Later edits, links or task activity can block undo or redo to protect those records. After an interruption, reconnect and check the destination before trying again.
 
 ## TODO List
 
@@ -397,7 +413,7 @@ The **TODO list** in the top-right corner aggregates all nodes explicitly marked
 
 ## Work Markers
 
-Right-click a node and select **Set Work Status**, or click the work status in Node Details. Choose **WORKING** (work in progress), **TODO** (action item), **OPEN** (open question) or **Clear Status**. The selection is saved immediately and the dialog closes. Nodes already marked as WORKING, TODO, or OPEN can be directly modified by clicking the tag in the map or details view. This functionality applies to both project root nodes and custom nodes.
+Right-click a node and choose **Set Tags**, or click the work status in Node Details. Both open the **Set Work Status** dialog. Choose **WORKING** (work in progress), **TODO** (action item), **OPEN** (open question) or **Clear Status**. The selection is saved immediately and the dialog closes. Nodes already marked as WORKING, TODO, or OPEN can be directly modified by clicking the tag in the map or details view. This functionality applies to both project root nodes and custom nodes.
 
 Click **More** to expand all options in the tag description. Select multiple tags at once, then click **Save Tags**. The standard style displays tags that fit within the node width; the rest are folded into “+N” and can be expanded to view and modify. Node details show all tags. Tags such as VERIFIED selected here are saved as personal tags, while project evidence status remains separately displayed in the details. Quick settings or removal of assignments only replace the WORKING, TODO, OPEN group; other personal tags can be cleared in the “More” section.
 
@@ -405,7 +421,7 @@ Saving updates node borders, project tab colors, search results, filters and cop
 
 Work schedule is saved in `interactions/work-status/<NODE_ID>.json`, connected to the shared Research Helm directory; it is restored upon refresh or regenerating HTML. Scientific evidence status, research body, and structure confirmation remain unchanged. If save fails, the window is retained; if other windows have been modified, click "Reload Saved Version" first.
 
-**Cancel scheduling** explicitly preserves unmarked selections; **Use project scheduling** restores the value following project releases. If a project release schedule later conflicts with individual selections, it will display as "Pending review," preserving the individual selection until it is reselected or project scheduling is used.
+**Clear Status** clears the work assignment. **Use Project Status** restores the project’s setting. If a project release schedule later conflicts with individual selections, it will display as "Pending review," preserving the individual selection until it is reselected or project scheduling is used.
 
 ## Notes and AI Tasks
 

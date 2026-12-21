@@ -163,6 +163,28 @@ def access(root, page, op, parts, data=b''):
     return True
 
 
+def remove_paste(root, parts, row):
+    """Only remove a pristine record of the open paste, under the storage lock."""
+    folders = {'note': ['data','notes'], 'request': ['interactions','requests'],
+               'custom-node': ['interactions','custom-nodes'], 'work-status': ['interactions','work-status']}
+    ident = row.get('id') if row.get('kind') in ('note','request') else row.get('node_id')
+    if (not isinstance(ident, str) or not re.fullmatch(r'(?:user-)?[a-f0-9-]{36}', ident)
+            or len(parts)!=3 or parts[:2]!=folders.get(row.get('kind')) or parts[2]!=ident+'.json'
+            or row.get('revision')!=1 or row.get('schema_version')!=1
+            or not re.fullmatch(r'user-[0-9a-f-]{36}', row.get('node_id',''))):
+        raise PermissionError
+    with storage.locks(root):
+        plan=json.loads(safe_path(root,'interactions/pending-branch-transfer.json').read_bytes())
+        if (plan.get('kind')!='node-paste' or not row.get('paste_id') or plan.get('id')!=row['paste_id']
+                or row not in plan['records'] or safe_path(root,storage.PENDING).exists()):
+            raise PermissionError
+        path=safe_path(root,'/'.join(parts))
+        if json.loads(path.read_bytes())!=row:
+            raise PermissionError
+        path.unlink()
+    return True
+
+
 class Handler(BaseHTTPRequestHandler):
     protocol_version = 'HTTP/1.1'
     timeout = 15
@@ -209,6 +231,10 @@ class Handler(BaseHTTPRequestHandler):
             if op == 'basic' and parts == [] and not data:
                 from basic_service import ensure
                 result = ensure(server.root)
+            elif op == 'paste-ready' and parts == [] and not data:
+                result = True
+            elif op == 'paste-remove':
+                result = remove_paste(server.root, parts, json.loads(data))
             elif op in MATERIAL_OPS:
                 if parts != [] or len(data) > (16*1024*1024 if op == 'material-prepare' else 4096):
                     raise PermissionError

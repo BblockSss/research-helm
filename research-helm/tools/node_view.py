@@ -82,6 +82,34 @@ def material_path(root, source):
     return str((root.parent / path).resolve())
 
 
+def linked_materials(root, source, files, registry, project, materials, moves):
+    """Resolve a pasted citation in its own catalog. Never infer ownership from a name."""
+    catalogs = {project: materials}
+    for link in source.get('source_links', []):
+        owner = link['project']
+        if owner not in catalogs:
+            if (not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9-]{0,119}', owner)
+                    or not any(row.get('base_id') == owner for row in registry['projects'])):
+                raise ValueError('原材料所属项目不可用，请核对引用')
+            project_locations.verify_project(root, owner, registry)
+            directory = base_store.folder(root, owner)
+            pointer = files.read(directory/'current.json')
+            base, head = base_store.current(root, owner)
+            if pointer != head:
+                raise ValueError('原材料版本正在更新')
+            catalog = files.read(directory/'catalog.json')
+            ledger = files.read(root/'interactions/project-updates'/(owner+'.json')) or {}
+            _, catalogs[owner] = project_updates.publication(
+                base['nodes'], base_store.active_sources(catalog, base),
+                base.get('reviewed_inputs', {}), ledger.get('changes', []))
+        item = catalogs[owner].get(link['id'])
+        if (not item or item.get('manual')
+                or (item.get('tracking_id') or item['id']) != link['tracking']
+                or project_locations.redirect(item['path'], moves) != project_locations.redirect(link['path'], moves)):
+            raise ValueError('原材料关联已变化，请核对引用')
+        yield item['id'], item
+
+
 def read_once(root, project, requested, clicked, files, for_edit, *, for_preview=False):
     directory = base_store.folder(root, project)
     pointer = files.read(directory / 'current.json')
@@ -107,8 +135,15 @@ def read_once(root, project, requested, clicked, files, for_edit, *, for_preview
             return None
         custom = files.read(records/'custom-nodes'/(ident+'.json'))
         if custom and custom.get('project_id') == project:
-            return {'id':ident, 'parent':custom.get('parent_id'), 'title':custom['title'],
-                    'intro':custom.get('intro',''), 'summary':custom.get('intro',''), 'origin':'user'}
+            value = {'id':ident, 'parent':custom.get('parent_id'), 'title':custom['title'],
+                     'intro':custom.get('intro',''), 'summary':custom.get('intro',''), 'origin':'user'}
+            if custom.get('paste_id'):
+                for field in ('reference_to','summary','question','progress','findings','personal_findings',
+                              'next_actions','personal_next_step','boundaries','process_flow','reference_links',
+                              'related_ids','related_files','source_ids','source_links','status_note','status','evidence_type'):
+                    if field in custom:
+                        value[field] = custom[field]
+            return value
 
     def edit_for(ident):
         path = records/'node-edits'/(ident+'.json')
@@ -148,6 +183,10 @@ def read_once(root, project, requested, clicked, files, for_edit, *, for_preview
     ids = list(source.get('source_ids', []))
     for item in [*source.get('findings', []), *source.get('next_actions', [])]:
         ids.extend(item.get('source_ids', []))
+    if 'source_links' in source:
+        materials = dict(linked_materials(root, source, files, registry, project, materials, moves))
+        if not set(ids).issubset(materials):
+            raise ValueError('原材料缺失，请核对引用')
     sources = [materials[key] for key in dict.fromkeys(ids) if key in materials]
     related = {s['id']:s for s in sources if s.get('role') != 'background'}
     current_files = effective.get('related_files', [
@@ -167,7 +206,7 @@ def read_once(root, project, requested, clicked, files, for_edit, *, for_preview
         if conflict:
             conflicts.append(field)
     effective['related_files'] = current_files
-    if source_id not in published:
+    if source_id not in published and 'source_links' not in source:
         effective['summary'] = effective['intro']
     effective_sources = [({**f,'manual':True} if 'path' in f else {**related[f['id']], **f})
                          for f in current_files if 'path' in f or f['id'] in related]
@@ -185,6 +224,9 @@ def read_once(root, project, requested, clicked, files, for_edit, *, for_preview
             link = tracker.data['links'].get(material_files.tracking_ref(s)) if tracker else None
             if project_locations.guard_path(root, requested, folder=folder, link=link):
                 s['retired_path'] = True
+            if ('source_links' in source and link and
+                    link.get('requested') != os.path.normcase(os.path.abspath(requested))):
+                raise ValueError('原材料路径或绑定已更改，请重新核对')
             actual = tracker.resolve_known(s, requested) if tracker else requested
             project_locations.guard_path(root, actual, folder=folder)
             address = str(actual if folder else actual.resolve())

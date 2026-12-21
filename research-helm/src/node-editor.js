@@ -250,12 +250,12 @@
       for (const [id,node] of nodes) {
         if(node.reference_to)continue;
         if (!bases.has(id)) bases.set(id,baseSnapshot(node));
-        if(node._custom)bases.set(id,{...bases.get(id),...node._customBase,summary:node._customBase.intro});
+        if(node._custom && !node.pasted)bases.set(id,{...bases.get(id),...node._customBase,summary:node._customBase.intro});
         const resolved=resolve(bases.get(id),recordFor(id));
         const signature=JSON.stringify([recordFor(id)?.revision,resolved.conflicts]);
         if(!equal(snapshot(node),resolved.value)||node._editState!==signature)changed=true;
         Object.assign(node,clone(resolved.value),{_editState:signature});
-        if(node._custom)node.summary=resolved.value.intro;
+        if(node._custom && !node.pasted)node.summary=resolved.value.intro;
       }
       return changed;
     }
@@ -724,6 +724,33 @@
         activate(section.querySelector(`[data-edit-path="${path}"]`), path);
       }
     }
+    // A pasted manual link initially shares the original file binding. Give
+    // only the edited side a fresh binding on path change or explicit rebind.
+    // Work on saved values, not the draft, so a failed save remains editable.
+    function independentFiles(state,values) {
+      const selected=picks.get(state), ids=new Map();
+      for (const file of values.related_files) {
+        if (!manualFile(file) || file.kind==='folder') continue;
+        const old=state.initial.related_files.find(r=>r.id===file.id);
+        const choice=selected?.get(file.id);
+        if (!old || (file.path===old.path && !(choice?.replace && choice.path===file.path))) continue;
+        for (const other of nodes.values()) {
+          if (other.reference_to || other.id===state.id || !(other.pasted || nodes.get(state.id)?.pasted)) continue;
+          if (other.related_files?.some(r=>r.id===file.id)) {ids.set(file.id,newFile().id);break;}
+        }
+      }
+      if (!ids.size) return selected;
+      const tickets=new Map();
+      for (const [key,value] of selected || []) tickets.set(ids.get(key)||key,value);
+      const rewrite=value=>ResearchBranchTransfer.rewrite(value,ids,new Map());
+      for (const key of fields) {
+        if (key==='related_files') values[key]=values[key].map(r=>ids.has(r.id)?{...r,id:ids.get(r.id)}:r);
+        else if (richField.test(key) || ['personal_findings','boundaries','process_flow'].includes(key)) values[key]=rewrite(values[key]);
+        else if (key==='findings' || key==='next_actions') values[key]=values[key].map(r=>({...r,text:rewrite(r.text),
+          ...(r.title ? {title:rewrite(r.title)} : {})}));
+      }
+      return tickets;
+    }
     const failedNotices=new WeakMap();
     async function save(origin = null) {
       if(saving || pickingFiles)return false;
@@ -740,10 +767,11 @@
         return false;
       };
       const values={...editedValues(state),related_files:relatedFilesForSave(state.values.related_files,state.initial.related_files)};
+      const selections=independentFiles(state,values);
       const changed=fields.filter(k=>!equal(values[k],state.initial[k]));
       const rebindOnly=!changed.length&&!state.accepted.length;
       const reselected=values.related_files.some(f=>{
-        const choice=picks.get(state)?.get(f.id);
+        const choice=selections?.get(f.id);
         return choice?.replace && choice.path===f.path;
       });
       if(rebindOnly&&!reselected){const id=draft.id;draft=null;clearDraft(id);panel.classList.remove('inline-editing');refresh();return true;}
@@ -760,7 +788,8 @@
       saving=true;edit.disabled=true;undo.disabled=true;feedback(tr('正在保存…'),'saving');panel.classList.add('inline-saving');
       let committed = false;
       try{
-        const {record: saved, refreshFailed} = await store.saveNodeEdit(record,state.expected,(saved)=>recordEdit(state.id,state.record,saved),picks.get(state),rebindOnly);
+        if (selections!==picks.get(state)) picks.get(state)?.clear();
+        const {record: saved, refreshFailed} = await store.saveNodeEdit(record,state.expected,(saved)=>recordEdit(state.id,state.record,saved),selections,rebindOnly);
         committed = true;
         // A quick retry can finish before the previous seven-second error expires.
         const notice=document.querySelector('.action-notice[data-state="error"]');
@@ -808,7 +837,7 @@
     const consume=e=>{e.preventDefault();e.stopImmediatePropagation();};
     const relatedMenu = '#node-context-menu:is([data-related-files],[data-related-nodes])';
     document.addEventListener('pointerdown',event=>{
-      outside=null;if(!draft||event.button!==0||!event.isPrimary||panel.contains(event.target)||insert.contains(event.target)||event.target.closest('#material-readers,#personalization,#more-open,#node-address-menu,.copy-node-address')||event.target.closest(relatedMenu)||document.querySelector('dialog[open]'))return;
+      outside=null;if(!draft||event.button!==0||!event.isPrimary||panel.contains(event.target)||insert.contains(event.target)||event.target.closest('#material-readers,#personalization,#more-open,#node-address-menu,.copy-node-address,#node-paste-menu,.paste-node')||event.target.closest(relatedMenu)||document.querySelector('dialog[open]'))return;
       outside={x:event.clientX,y:event.clientY};consume(event);
     },true);
     document.addEventListener('click',event=>{
@@ -834,5 +863,5 @@
     }
     return {refreshLanguage,rebase:(id,node)=>bases.set(id,baseSnapshot(node)),apply,open,prepareRename,mount,legacyHistory,changeRelatedNode,relatedBlock,changeRelatedFiles,applyRecordedEdit,busy:()=>saving||!!draft,save,recordFor,keepDetail:id=>!!draft&&draft.entryId===id,editing:()=>!!draft};
   }
-  globalThis.ResearchNodeEditor={create,effectiveEdits,editMark,pendingEdit,valid,validNodeId,resolve,snapshot,relatedFileHref};
+  globalThis.ResearchNodeEditor={create,effectiveEdits,editMark,pendingEdit,valid,validValue,validNodeId,resolve,snapshot,relatedFileHref};
 })();

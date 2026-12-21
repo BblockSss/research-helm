@@ -182,7 +182,7 @@
       "findings": [
         {
           "title": "Add tags",
-          "text": "Right-click a node and select Set Work Status. Choose a tag to save it immediately. To add several tags, select More, check the tags you want and select Save Tags.",
+          "text": "Right-click a node and select Set Tags. Choose a tag to save it immediately. To add several tags, select More, check the tags you want and select Save Tags.",
           "source_ids": [],
           "section": "points",
           "status": null
@@ -1017,7 +1017,7 @@
       "role": "related",
       "document_date": "2026-12-15",
       "reviewed_at": "2026-12-15",
-      "recorded_sha256": "3cbd2bfa14674ae294a7dced2dabd697e4d848e1d8195a0642d4fea8fa73b496"
+      "recorded_sha256": "ee19f4f47b4a0cd9ba1efb1a0505d34bd5895a9fb0ece05a46deefeb0988cde4"
     }
   ]
 }

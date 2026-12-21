@@ -117,7 +117,8 @@
       if (ancestor.id !== catalog.project.root_id || n.related_ids?.some(id => !nodes.has(id) && catalog.external_nodes?.includes(id) !== true))
         throw Error(tr('请一并确认相关节点，当前选择会留下失效的节点关联。'));
       const sourceIds = [...(n.source_ids || []), ...[...(n.findings || []), ...(n.next_actions || [])].flatMap(x=>x.source_ids || [])];
-      if (sourceIds.some(id=>!sources.has(id))) throw Error(tr('请一并确认所引用的资料。'));
+      if (sourceIds.some(id=>!sources.has(id) && !n.source_links?.some(link=>link.id===id &&
+          catalog.external_sources?.some(item=>item.id===id && (item.tracking_id || id)===link.tracking && item.path===link.path)))) throw Error(tr('请一并确认所引用的资料。'));
     }
   }
   // Apply only published research to the confirmed snapshot. Personal editing is
@@ -210,6 +211,7 @@
           return [...publication(peers.filter(n=>ids.has(n.id)),[],p).tree.values()];
         });
       }
+      catalog.external_sources=page.sources;
       catalog.external_nodes=peers.map(n=>n.id).concat((page.project_trash || []).flatMap(row=>row.members));
       const nextIds=new Set(checked.nodes.map(n=>n.id));
       if (catalog.external_nodes.some(id=>nextIds.has(id))) throw Error(tr('其他项目已在使用该节点 ID。'));

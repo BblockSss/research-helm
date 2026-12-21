@@ -169,6 +169,12 @@
         if (!response || typeof response !== 'object') throw Error(tr('请重新运行 SetupOrRepair.cmd，连接新版目录服务。'));
         return response;
       }
+      async pasteReady() {
+        try {return await call('paste-ready',[]);} catch (_) {return false;}
+      }
+      removePaste(name,record) {
+        return call('paste-remove',[...this.parts,name],JSON.stringify(record));
+      }
       compareWrite(name, expected, text) {
         return call('compare-write', [...this.parts, name], JSON.stringify({expected, text}));
       }

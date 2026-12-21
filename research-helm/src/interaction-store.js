@@ -788,9 +788,47 @@
       if (!this.overviewRoot) return false;
       const plan = await readJSON(this.directory,'pending-branch-transfer.json');
       if (!plan) return false;
+      if (plan.kind==='node-paste') {
+        await this.pasteNodes(null);
+        return false;
+      }
       await this.transferBranch(null);
       this.refreshPage(plan.destination);
       return true;
+    }
+    async pasteNodes(context) {
+      const root=this.overviewRoot, directory=this.directory;
+      if (!this.ready || !root) throw Error(tr('请先连接当前舰桥根目录。'));
+      const commit=async()=>{
+        await this.loading;
+        await this.htmlSync;
+        if (context) await this.refresh();
+        this.transferring=true;
+        try {
+          return await withOverviewWrite(root,async reservedAt=>{
+            if (directory!==this.directory || root!==this.overviewRoot) throw Error(tr('连接目录已更换，请重新操作。'));
+            const io={read:readJSON,write:(dir,name,value,expected)=>writeJSON(dir,name,value,reservedAt,expected),
+              publish:()=>writeOverview(root,directory,reservedAt)};
+            if (context) return ResearchNodePaste.run(this,context,io);
+            const pending=await readJSON(directory,'pending-branch-transfer.json');
+            if (pending?.kind==='node-paste') await ResearchNodePaste.recover(this,io,pending);
+          });
+        } catch(error) {
+          if (await readJSON(directory,'pending-branch-transfer.json').catch(()=>true)) {
+            this.ready=false;
+            throw Error(tr('操作中断，请重新连接目录核对粘贴结果。'));
+          }
+          throw error;
+        } finally {this.transferring=false;}
+      };
+      const entry=await (navigator.locks ? navigator.locks.request('atlas-task-submit',()=>
+        navigator.locks.request('atlas-branch-transfer',()=>navigator.locks.request('atlas-workbench-state',commit))) : commit());
+      if (context) {
+        this.workspaceWrites++;
+        try {await this.refresh();}
+        catch (_) {this.ready=false;throw Error(tr('操作已保存，重新连接目录后查看。请勿重复粘贴。'));}
+      }
+      return entry;
     }
     async transferBranch(context) {
       const root = this.overviewRoot, directory = this.directory;
@@ -823,6 +861,7 @@
       this.loading = (async () => {
         this.warnings = [];
         const workspaceWrites = this.workspaceWrites;
+        if (await readJSON(this.directory,'pending-branch-transfer.json')) return;
         let workbench = workspaceState(await readJSON(this.directory, workspaceFile));
         const records = [];
         this.confirmationHistory = [];
@@ -867,7 +906,9 @@
         const customNodes = await this.readFolder('custom-nodes', globalThis.ResearchCustomNodes.valid);
         const nodeTrash = await this.readFolder('trash', globalThis.ResearchNodeTrash.valid);
         const workStatuses = await this.readFolder('work-status', globalThis.ResearchWorkStatus.valid);
+        if (await readJSON(this.directory,'pending-branch-transfer.json')) return;
         if (workspaceWrites !== this.workspaceWrites) workbench = this.workbench;
+        this.pasteReadIssue = this.warnings.some(w=>/^(custom-nodes|work-status|node-edits|requests|trash|notes|results|claims)\//.test(w));
         const changed = !same(researchHistory, this.researchHistory) || !same(workbench, this.workbench) || !same(records, this.records) || !same(results, this.results) || !same(claims, this.claims) || !same(nodeEdits, this.nodeEdits) || !same(customNodes, this.customNodes) || !same(nodeTrash, this.nodeTrash) || !same(workStatuses, this.workStatuses);
         this.researchHistory = researchHistory;
         this.workbench = workbench;

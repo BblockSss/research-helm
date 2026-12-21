@@ -127,7 +127,7 @@
   }
   function syncCustomNodes(records) {
     const projectIds = new Set(projects.map(project => project.root_id));
-    const accepted = records.filter(record => projectIds.has(record.project_id) && !publishedById.has(record.node_id)).sort((a, b) => a.created_at.localeCompare(b.created_at) || a.node_id.localeCompare(b.node_id));
+    const accepted = records.filter(record => projectIds.has(record.project_id) && !publishedById.has(record.node_id)).sort((a, b) => a.created_at.localeCompare(b.created_at) || (a.paste_id ?? '').localeCompare(b.paste_id ?? '') || (a.paste_order||0)-(b.paste_order||0) || a.node_id.localeCompare(b.node_id));
     const signature = JSON.stringify(accepted);
     if (signature === customSignature) return false;
     customSignature = signature;
@@ -142,6 +142,13 @@
     // the workbench layout. Invalid/missing parents leave a usable tree.
     const bases = new Map([...publishedNodes, ...customBases.values()].map(node => [node.id, node]));
     for (const node of customBases.values()) {
+      if (node.reference_to) {
+        const original=bases.get(node.reference_to);
+        if (!original || original.reference_to || projectByNode.get(original.id)!==projectByNode.get(node.id)) {
+          delete node.reference_to;
+          delete byId.get(node.id).reference_to;
+        }
+      }
       const parent = bases.get(node.parent);
       if (!parent || parent.reference_to || projectByNode.get(parent.id) !== projectByNode.get(node.id)) node.parent = null;
     }
@@ -209,7 +216,7 @@
       const {value} = ResearchNodeEditor.resolve(before,edit);
       const merged = {...node};
       for (const field of fields) merged[field] = value[field];
-      if (!published.tree.has(nodeId)) merged.summary = merged.intro;
+      if (!published.tree.has(nodeId) && !node.pasted) merged.summary = merged.intro;
       tree.set(nodeId,merged);
       personal.set(nodeId,edit);
     }
@@ -2242,7 +2249,7 @@
   function historyEntries() {
     try { return fileWorkspace?.history ?? changeHistory.list(); } catch (_) { return []; }
   }
-  const structuralChange = (row,project) => (row.kind === 'layout' && row.project === project) ||
+  const structuralChange = (row,project) => (['layout','paste'].includes(row.kind) && row.project === project) ||
     (row.kind === 'transfer' && [row.project,row.data.source].includes(project));
   function latestLayoutChange() {
     return historyEntries().find(row => !row.undone && structuralChange(row,activeProject));
@@ -2341,6 +2348,7 @@
       let recorded = true;
       switch (entry.kind) {
         case 'project-trash': return await interactions.applyProjectTrash(entry,redo);
+        case 'paste': await interactions.applyPaste(entry,redo); break;
         case 'transfer': return await transferBranch(entry.nodeId,null,{entry,redo});
         case 'layout': await applyLayoutHistory(entry, {redo, ordered}); break;
         case 'review':
@@ -3181,6 +3189,14 @@
       .filter(target => positions.has(target));
     return siblings[siblings.indexOf(id) + (key === previousKey ? -1 : 1)] || id;
   }
+  for (const viewport of [$('map-viewport'),$('outline-viewport')]) viewport.addEventListener('keydown', event => {
+    const control=event.target.closest('.node-content,.outline-item');
+    if (nodeSort || projectSort || (!control && event.target!==viewport)) return;
+    const id=control?.dataset.nodeId || selected;
+    if (id!==selected) return;
+    if (!control && !viewport.querySelector('[data-node-id="'+CSS.escape(id)+'"]')) return;
+    interactions.clipboardKey(event,id);
+  });
   $('map-viewport').addEventListener('keydown', event => {
     const branchKey = [']', '】'].includes(event.key) ? 'expand' : ['[', '【'].includes(event.key) ? 'collapse' : null;
     const zoomKey = event.ctrlKey && ['ArrowUp', 'ArrowDown'].includes(event.key);
@@ -3491,7 +3507,13 @@
     }
   }
   function publishedSources(node) {
-    return [...new Set([...node.source_ids, ...node.findings.flatMap(item => item.source_ids), ...node.next_actions.flatMap(item => item.source_ids)])].map(id => sources.get(id)).filter(Boolean);
+    return [...new Set([...node.source_ids, ...node.findings.flatMap(item => item.source_ids), ...node.next_actions.flatMap(item => item.source_ids)])].map(id => {
+      const file=sources.get(id);
+      if (!node.source_links) return file;
+      const saved=node.source_links.find(link=>link.id===id);
+      return file && saved && (file.tracking_id || id)===saved.tracking &&
+        AtlasVersions.currentLocation(data,saved).path===file.path ? file : null;
+    }).filter(Boolean);
   }
   function publishedRelatedFiles(node) {
     return publishedSources(node).filter(source => source.role !== 'background').map(({id, title, description = '', kind}) =>
@@ -4455,7 +4477,7 @@
     revealTopbar: () => { if (document.body.classList.contains('map-fullscreen')) setMapFullscreen(false); },
     redrawDetail: (editValues, changePersonalFinding) => renderDetail({preserveView: true, editValues, changePersonalFinding}),
     jumpTo, showNodeRecords, showMaterials: () => selectDetailTab('materials'), focusBranch, copyNodeAddress, openNodeSize, applyStoredNodeStyle, notify: showToast, activeProject: () => activeProject, syncCustomNodes, syncNodeTrash,
-    visibleBranch, isDeleted: id => trashed.has(id),
+    visibleBranch, nodeSources, previewActive:()=>whatsNew.active, isDeleted: id => trashed.has(id),
     canRefreshPage: () => !nodeSort && !projectSort && !mapCamera.dragging && !whatsNew.dragging && !workspaceWrites && !applyingHistoryChange && !reader?.busy(),
     refreshPage: projectId => { clearTimeout(persistTimer); persist(); if(projectId) localStorage.setItem(activeProjectKey,projectId); window.location.reload(); },
     onRevertComplete: request => writeWorkspace(workspace => {

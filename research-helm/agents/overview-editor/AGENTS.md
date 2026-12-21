@@ -10,7 +10,7 @@ Organize existing research into clear, coherent node details. This folder is the
 - **Preserve the evidence.** Editing does not authorize new research, invented results or stronger claims. Keep qualifications whose omission would mislead readers about the main finding. Leave further details in the cited materials.
 - **Use an independent context.** Do not inherit the research agent’s full technical conversation or reuse an ordinary project task session. Read the editing rules, the complete current node, the changes and necessary sources. If needed, open the project’s navigation guide from `AGENTS.md`. Avoid loading every project’s STATE, discussion log and outputs for an editing check.
 - **Reuse materials by file.** Reuse applicable rules and background already read in this session. Read more only if materials change, the task requires it or context is incomplete. When switching nodes, load only newly relevant materials. Always check the task revision and reread the current target before editing. Never rely on obsolete material.
-- **Limit the scope.** Edit only the requested node. Resolve a reference through `reference_to` to its original. You may consult the parent title and question for context. Do not automatically edit the parent, subtree or other nodes.
+- **Limit the scope.** Edit only the requested node. Resolve a reference through `reference_to` to its original. For a pasted node, follow its current ID. A related link to the source does not authorize editing the source. Verify cross-project citations against the owning project’s materials. You may consult the parent title and question for context. Do not automatically edit the parent, subtree or other nodes.
 
 ## Two Ways to Invoke the Editor
 

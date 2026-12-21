@@ -219,6 +219,8 @@
         if (file.kind !== 'file' || !/^[a-z0-9-]+\.json$/i.test(file.name)) continue;
         const row = await read(dir,file.name);
         if (!row || row.project_id !== source) continue;
+        if (folder==='custom-nodes' && row.reference_to && ids.has(row.node_id)!==ids.has(row.reference_to))
+          throw Error(tr('这条分支会把引用节点和原节点分到不同项目，请先将它们放入同一分支。'));
         if (folder === 'custom-nodes' && ids.has(row.parent_id) && !Object.hasOwn(parents,row.node_id))
           throw Error(tr('分支新增了节点，请刷新后重试。'));
         if (!ids.has(row.node_id) && !(folder === 'custom-nodes' && ids.has(row.parent_id))) continue;
@@ -282,7 +284,7 @@
         : ResearchChangeHistory.markUndone(next.history,matches,{redoOrder});
     } else {
       next.history = next.history.map(row=>{
-        if (!row.redoOrder || !['transfer','layout'].includes(row.kind) ||
+        if (!row.redoOrder || !['transfer','layout','paste'].includes(row.kind) ||
             ![row.project,row.kind === 'transfer' && row.data.source].some(id=>id===source || id===destination)) return row;
         const {redoOrder,...rest} = row;
         return rest;
@@ -301,5 +303,5 @@
     await write(store.directory,pending,plan);
     await finish(store,plan,io);
   }
-  globalThis.ResearchBranchTransfer = {transfer,recover};
+  globalThis.ResearchBranchTransfer = {transfer,recover,rewrite};
 })();
