@@ -12,6 +12,22 @@
   const workspaceFile = 'workbench-state.json';
   const validId = value => typeof value === 'string' && /^[a-z0-9-]{8,80}$/i.test(value);
   const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+  async function sha256(bytes) {
+    const hash = new Uint8Array(await crypto.subtle.digest('SHA-256',bytes));
+    return Array.from(hash,b=>b.toString(16).padStart(2,'0')).join('');
+  }
+  function taskImagePath(path) {
+    if (typeof path !== 'string') return false;
+    const [data,images,project,file,...rest] = path.split('/');
+    return !rest.length && data==='data' && images==='images' && ResearchNodeEditor.validNodeId(project) &&
+      /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}\.(?:png|jpe?g)$/.test(file);
+  }
+  function taskImagePaths(body) {
+    return typeof body === 'string' ? [...new Set(ResearchReceiptMarkdown.noteImages(body,true)
+      .map(parts=>parts.join('/')).filter(taskImagePath))] : [];
+  }
+  const validImageEntry = item => taskImagePath(item?.path) && typeof item.sha256==='string' &&
+    /^[a-f0-9]{64}$/.test(item.sha256) && Object.keys(item).length===2;
   const mapping = value => value && typeof value === 'object' && !Array.isArray(value);
   function workspaceState(value) {
     if (value === null) return null;
@@ -639,6 +655,53 @@
         } catch (_) { /* Permission loss can prevent cleanup of the attempted copy. */ }
         throw error;
       }
+      // Only the writer of this new UUID can offer rollback. A replaced or
+      // modified file must survive even if the subsequent record write fails.
+      return async () => {
+        const current = await directory.getFileHandle(filename);
+        if (!await handle.isSameEntry(current)) return;
+        const actual = await current.getFile();
+        if (actual.size !== file.size) return;
+        const bytes = new Uint8Array(await actual.arrayBuffer());
+        const expected = new Uint8Array(await file.arrayBuffer());
+        if (bytes.every((byte,i) => byte === expected[i])) await directory.removeEntry(filename);
+      };
+    }
+    // Some decoders recover partial pictures. The task runner requires a complete file.
+    static completeTaskImage(name, bytes) {
+      const png = ResearchImages.extension(name)==='png';
+      const head = png ? [137,80,78,71,13,10,26,10] : [255,216,255];
+      const tail = png ? [0,0,0,0,73,69,78,68,174,66,96,130] : [255,217];
+      return head.every((b,i)=>bytes[i]===b) && tail.every((b,i)=>bytes[bytes.length-tail.length+i]===b);
+    }
+    async checkTaskImages(record) {
+      const list = record.task_images;
+      if (list === undefined) return [];
+      if (!Array.isArray(list)) return [tr('任务附图记录无效。')];
+      const paths = taskImagePaths(record.body), errors = [];
+      const root = this.overviewRoot;
+      let last = -1;
+      for (const item of list) {
+        const index = paths.indexOf(item?.path);
+        const name = typeof item?.path==='string' && item.path.split('/').pop() || tr('任务附图记录无效。');
+        if (!validImageEntry(item) || index <= last) { errors.push(name); continue; }
+        last = index;
+        try {
+          const handle = await ResearchImages.imageHandle(root, item.path.split('/'));
+          const file = await handle.getFile(), bytes = new Uint8Array(await file.arrayBuffer());
+          if (root !== this.overviewRoot || !Store.completeTaskImage(name,bytes) || await sha256(bytes) !== item.sha256) {
+            errors.push(name);
+            continue;
+          }
+          const url = URL.createObjectURL(new Blob([bytes], {type:ResearchImages.mime(name)}));
+          try {
+            const img = new Image();
+            img.src = url;
+            await img.decode();
+          } finally { URL.revokeObjectURL(url); }
+        } catch (_) { errors.push(name); }
+      }
+      return errors;
     }
     async folder(kind, create = false) {
       if (!this.ready) throw new Error(tr`请先连接${tr.brand()}目录。`);
@@ -670,8 +733,7 @@
         if (!change) return items.map(item=>item.id);
         // One file per stable key. Writes to unrelated pins never replace each other.
         const id=change.id, bytes=new TextEncoder().encode(JSON.stringify([workspace,id]));
-        const hash=new Uint8Array(await crypto.subtle.digest('SHA-256',bytes));
-        const filename='dialogue-pin-'+Array.from(hash,b=>b.toString(16).padStart(2,'0')).join('')+'.json';
+        const filename='dialogue-pin-'+await sha256(bytes)+'.json';
         if (items.some(item=>item.id===id)===change.enabled) return;
         const order=change.enabled ? Math.max(Date.now(),(items.at(-1)?.order || 0)+1) : 0;
         const value={schema_version:1,workspace_id:workspace,id,order};
@@ -1128,7 +1190,7 @@
       if (existing && !same(existing, request)) throw new Error(tr('新对话请求已变化，未覆盖'));
       if (!existing) await writeJSON(folder, name, request);
     }
-    async save(record, expected = null, {preserveRevision = false, rememberTarget = false} = {}) {
+    async save(record, expected = null, {preserveRevision = false, rememberTarget = false, noteImages} = {}) {
       if (!this.ready) await this.connect();
       if (!validId(record.id)) throw new Error(tr('记录编号无效。'));
       const commit = async () => {
@@ -1149,7 +1211,49 @@
         const directory = this.directory;
         const remember = rememberTarget && !preserveRevision && record.kind === 'request' && next.routing;
         if (remember) ResearchDialogues.stamp(next);
-        await writeJSON(folder, `${record.id}.json`, next, null, previous);
+        const name = record.id + '.json';
+        const rollback = [];
+        try {
+          if (noteImages) {
+            const task = record.kind === 'request';
+            const paths = task ? taskImagePaths(next.body) : ResearchReceiptMarkdown.noteImages(next.body).map(parts => parts.join('/'));
+            const added = [];
+            for (const [filename, {file, project}] of noteImages) {
+              if (!paths.some(path => path.endsWith('/' + filename))) continue;
+              const path = [ResearchImages.assetDirectory, project, filename].join('/');
+              if (!file || !paths.includes(path))
+                throw Error(tr('草稿图片不可用，请删除该图片标记后重新插入。'));
+              if (task) {
+                const bytes = new Uint8Array(await file.arrayBuffer());
+                if (!Store.completeTaskImage(filename,bytes))
+                  throw Error(tr('草稿图片不可用，请删除该图片标记后重新插入。'));
+                added.push({path,sha256:await sha256(bytes)});
+              }
+              rollback.push(await this.copyImage(file, project, filename, this.overviewRoot));
+            }
+            if (task) {
+              // A typed URL cannot grant ownership or turn an unrelated file into an attachment.
+              const current = previous?.task_images ?? [], owned = previous?.owned_images ?? [];
+              if (![current,owned].every(list=>Array.isArray(list) && list.every(validImageEntry)))
+                throw Error(tr('任务附图记录无效。'));
+              const known = new Map([...current,...added].map(entry=>[entry.path,entry]));
+              const active = paths.map(path=>known.get(path)).filter(Boolean);
+              if (active.length) next.task_images = active;
+              else delete next.task_images;
+              if (owned.length || added.length) next.owned_images = [...owned,...added];
+              else delete next.owned_images;
+            }
+          }
+          await writeJSON(folder, name, next, null, previous);
+        } catch (error) {
+          if (!rollback.length) throw error;
+          // A dropped acknowledgement does not imply that the record failed.
+          const observed = await readJSON(folder, name);
+          if (!same(observed, next)) {
+            if (same(observed, previous)) await Promise.allSettled(rollback.map(remove => remove()));
+            throw error;
+          }
+        }
         if (remember) await ResearchDialogues.remember(this,next,directory).catch(() => {});
         await this.refresh();
         return next;
@@ -1333,7 +1437,8 @@
       this.onSnapshotCommit?.(project,committed,publication);
       return committed;
     }
-    async saveNodeEdit(record, expected = null, eventFor = null, picks = null, rebindOnly = false) {
+    async saveNodeEdit(record, expected = null, eventFor = null, picks = null, rebindOnly = false, checkLink = null) {
+      if (checkLink && !this.ready) throw Error('Reconnect the workspace before linking.');
       if (!this.ready) await this.connect();
       if (!globalThis.ResearchNodeEditor.validNodeId(record.node_id)) throw new Error(tr('节点编号无效。'));
       const root = this.overviewRoot, directory = this.directory;
@@ -1344,6 +1449,7 @@
         await globalThis.ResearchImages.ensureNodeImages(root, record.project_id, next.changes);
         const changedFiles = (next.changes.related_files || []).filter(file=>file.kind!=='folder' && file.path &&
           (picks?.get(file.id)?.replace || !expected?.changes?.related_files?.some(old=>old.id===file.id && old.path===file.path && old.kind===file.kind)));
+        if (checkLink && changedFiles.length) throw Error('Review material changes separately before linking.');
         const tracked=[], previews=[];
         if (root && overviewPage.protocol==='file:') {
           for (const file of changedFiles) {
@@ -1362,6 +1468,7 @@
             revision:next.revision,files:previews});
         }
         const persist = async (reservedAt = null) => {
+          if (checkLink) await checkLink();
           const name = `${record.node_id}.json`;
           const previous = await readJSON(folder, name);
           if (!same(previous, expected)) throw new Error(tr('节点修改已在其他窗口更新，请先重新读取已保存版本'));

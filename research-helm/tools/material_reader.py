@@ -1,4 +1,5 @@
 """Preview only active references. A proposed path never authorizes a read."""
+import base64
 import codecs
 import ctypes
 import hashlib
@@ -18,11 +19,69 @@ import project_updates
 import project_locations
 
 LIMIT = 2 * 1024 * 1024
+IMAGE_LIMIT = 32 * 1024 * 1024
+IMAGE_MIMES = {
+    '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp',
+    '.svg': 'image/svg+xml', '.gif': 'image/gif', '.avif': 'image/avif',
+    '.bmp': 'image/bmp', '.ico': 'image/x-icon',
+}
 MARKDOWN = {'.md', '.markdown', '.mkdown', '.mdown', '.mdwn', '.mkdn', '.mkd', '.rmd', '.qmd', '.mdx'}
 
 
 class Unreadable(Exception):
     pass
+
+
+def svg_image(raw):
+    # Validate the document without building a tree or resolving entities.
+    import pyexpat
+    parser = pyexpat.ParserCreate(namespace_separator=' ')
+    root = None
+
+    def start(name, attrs):
+        nonlocal root
+        if root is None:
+            root = name
+        if name.rsplit(' ', 1)[-1].lower() == 'script' or any(k.lower().startswith('on') for k in attrs):
+            raise Unreadable('image_type')
+
+    def reject(*args):
+        raise Unreadable('image_type')
+
+    parser.StartElementHandler = start
+    parser.EntityDeclHandler = parser.ExternalEntityRefHandler = reject
+    try:
+        parser.Parse(raw, True)
+    except (pyexpat.ExpatError, ValueError, LookupError):
+        return False
+    return root in ('svg', 'http://www.w3.org/2000/svg svg')
+
+
+def matches_image(raw, mime):
+    # The browser performs the final decode in image context. Never serve an
+    # arbitrary linked document based on a user-supplied name or MIME type.
+    if mime == 'image/svg+xml':
+        return svg_image(raw)
+    if len(raw) < 16:
+        return False
+    if mime == 'image/png':
+        return raw.startswith(b'\x89PNG\r\n\x1a\n\0\0\0\rIHDR') and b'IDAT' in raw and b'IEND' in raw
+    if mime == 'image/jpeg':
+        return raw.startswith(b'\xff\xd8\xff') and b'\xff\xda' in raw and b'\xff\xd9' in raw
+    if mime == 'image/webp':
+        return raw.startswith(b'RIFF') and raw[8:12] == b'WEBP' and raw[12:16] in (b'VP8 ', b'VP8L', b'VP8X')
+    if mime == 'image/gif':
+        return raw.startswith((b'GIF87a', b'GIF89a')) and raw.find(b'\x2c', 13) >= 0 and raw.find(b'\x3b', 13) >= 0
+    if mime == 'image/avif':
+        size = int.from_bytes(raw[:4], 'big')
+        return (raw[4:8] == b'ftyp' and 16 <= size <= len(raw) and
+                any(raw[i:i+4] in (b'avif', b'avis') for i in range(8, size, 4) if i != 12))
+    if mime == 'image/bmp':
+        return raw.startswith(b'BM') and 26 <= int.from_bytes(raw[10:14], 'little') < len(raw)
+    if mime == 'image/x-icon':
+        count = int.from_bytes(raw[4:6], 'little')
+        return raw.startswith(b'\0\0\1\0') and count > 0 and 6 + 16 * count < len(raw)
+    return False
 
 
 def decode(raw):
@@ -443,7 +502,7 @@ class Reader:
             if not isinstance(request, dict) or set(request) != {'project','node','ref','mode'}:
                 raise PermissionError
             mode = request['mode']
-            if mode not in ('read', 'stat'):
+            if mode not in ('read', 'stat', 'image'):
                 raise PermissionError
             try:
                 path, key, digest = self.resolve(request['project'], request['node'], request['ref'])
@@ -454,7 +513,12 @@ class Reader:
                 if str(error) in (project_locations.INVALID, project_locations.RECOVER):
                     raise Unreadable('project')
                 raise
-            if path.suffix.lower() == '.pdf':
+            image = mode == 'image'
+            if image:
+                mime = IMAGE_MIMES.get(path.suffix.lower())
+                if not mime:
+                    raise Unreadable('image_type')
+            elif path.suffix.lower() == '.pdf':
                 raise Unreadable('binary')
             # Verify the actual open handle as well as the directory entry.
             with path.open('rb') as handle:
@@ -464,14 +528,26 @@ class Reader:
                 result = dict(id=hashlib.sha256(key.encode()).hexdigest(), stamp=stamp(info), href=path.as_uri())
                 if mode == 'stat':
                     return result
-                if info.st_size > LIMIT:
-                    raise Unreadable('size')
-                raw = handle.read(LIMIT + 1)
+                if image and info.st_nlink != 1:
+                    raise Unreadable('identity')
+                limit = IMAGE_LIMIT if image else LIMIT
+                if info.st_size > limit:
+                    raise Unreadable('image_size' if image else 'size')
+                raw = handle.read(info.st_size + 1)
                 if len(raw) != info.st_size or stamp(os.fstat(handle.fileno())) != stamp(info):
                     raise Unreadable('busy')
             if digest and (key, digest) not in self.verified:
                 if hashlib.sha256(raw).hexdigest() != digest:
                     raise Unreadable('identity')
+            if image:
+                if not matches_image(raw, mime):
+                    raise Unreadable('image_type')
+                if mime == 'image/svg+xml':
+                    # Textual illustrations retain the document reader's key guard.
+                    guard_key(path, decode(raw)[0])
+                if digest:
+                    self.verified.add((key, digest))
+                return dict(result, mime=mime, image=base64.b64encode(raw).decode('ascii'))
             text, encoding = decode(raw)
             guard_key(path, text)
             if digest:

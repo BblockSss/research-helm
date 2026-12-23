@@ -11,16 +11,38 @@
     let index = 0;
     function describe(element) {
       if (!ids.has(element)) ids.set(element, 'control-' + ++index);
-      const context = element.closest('[data-record-id],[data-node-id],[data-project-id],[data-source-id]');
+      const owner = element.closest('[data-record-id],[data-node-id],[data-project-id],[data-source-id]');
+      const context = {...owner?.dataset};
+      const node = element.closest('[data-assistant-node]')?.dataset.assistantNode;
+      if (node) context.nodeId = node;
+      // Supply only visible control identities, never text fields, drafts or
+      // session credentials. Names alone cannot disambiguate identical rows.
+      const row = element.closest('.dialogue-row,.dialogue-menu,.dialogue-toggle');
+      const group = element.closest('.dialogue-group');
+      if (row?.dataset.binding) {
+        context.binding = row.dataset.binding;
+        context.scope = row.dataset.kind || 'once';
+      } else if (group) context.scope = group.dataset.scope;
+      if (element.dataset.addressId) context.addressId = element.dataset.addressId;
+      if (element.dataset.paste) context.paste = element.dataset.paste;
+      if (element.matches('.work-status-choice')) context.tag = element.dataset.value;
+      if (element.matches('.work-status-checkbox input')) context.tag = element.value;
+      const action = element.dataset.assistantAction || [...element.classList].find(name => /^(?:dialogue-(?:toggle|choose|pin|more|expand|add)|work-status-(?:choice|more-toggle|save-tags)|copy-node-address|link-copied-node|paste-node|address-choice)$/.test(name));
+      if (action) context.action = action;
       const labelledBy = element.getAttribute('aria-labelledby')?.split(/\s+/).map(id => document.getElementById(id)?.textContent).filter(Boolean).join(' ');
-      const label = element.getAttribute('aria-label') || labelledBy ||
-        element.labels?.[0]?.textContent || element.getAttribute('title') ||
-        element.getAttribute('placeholder') || element.textContent || element.id;
+      // Summary and context labels otherwise contain the private preview or
+      // the entire note. Its action buttons keep their normal labels.
+      const privateNote = element.matches('.note-record,.note-record>summary') || element.closest('[data-match-key^="note-"]');
+      const label = privateNote ? 'Note' : element.getAttribute('aria-label') || labelledBy ||
+        element.labels?.[0]?.textContent || element.getAttribute('title') || element.getAttribute('placeholder') ||
+        (element.querySelector('[data-note-snippet]') ? element.querySelector('.node-title,.outline-title')?.textContent : element.textContent) ||
+        element.id;
       const input = element.matches('input,textarea,select,[contenteditable=true]');
       return {
         id: ids.get(element), element_id: element.id || undefined,
         label: label.trim().replace(/\s+/g, ' ').slice(0, 170),
-        context: context ? {...context.dataset} : undefined,
+        context: Object.keys(context).length ? context : undefined,
+        checked: element.matches('input[type=checkbox],input[type=radio]') ? element.checked : undefined,
         kind: input ? element.type || 'text' : element.getAttribute('role') || element.localName,
         disabled: element.matches(':disabled,[aria-disabled=true]'),
         selected: element.getAttribute('aria-pressed') ?? element.getAttribute('aria-selected') ?? undefined,
@@ -34,7 +56,7 @@
     function available(selector) {
       const modal = document.activeElement?.closest('dialog:modal') || [...document.querySelectorAll('dialog:modal')].at(-1);
       return [...document.querySelectorAll(selector)].filter(element => (
-        (!modal || modal.contains(element)) && !element.closest('[inert],[hidden],#storage-dialog,[data-web-assistant-launch],#web-assistant-launch,#material-readers,.material-name,#content-image-preview') &&
+        (!modal || modal.contains(element)) && !element.closest('[inert],[hidden],#storage-dialog,[data-web-assistant-launch],#web-assistant-launch,#material-readers,.material-name,#content-image-preview,#comment-preview,.note-record .comment-record-body') &&
         element.getClientRects().length && getComputedStyle(element).visibility === 'visible'
       ));
     }
@@ -142,7 +164,8 @@
             refreshControl = element;
             return {status: 'refresh_requested', page, request_id: request.id};
           };
-          response = {ok: true, result: await actions[request.action](args, prepareRefresh)};
+          const current = () => store.ready && store.directory === directory && request.expires > Date.now();
+          response = {ok: true, result: await actions[request.action](args, prepareRefresh, current)};
         } catch (error) {
           response = {ok: false, error: error.message || String(error)};
         }

@@ -58,11 +58,16 @@
 
   const materialKey = 'helm.materials:' + location.pathname;
   let session, connecting;
+  const imageReaders = new WeakSet(), justLaunched = new WeakSet();
+  let imageReader, openingImageReader;
   try { session = forSession(sessionStorage.getItem(materialKey),materialKey); } catch (_) {}
   async function available(root) {
     try {
       const info=await root?.material('info',{},AbortSignal.timeout(1800));
-      return info?.version===1 && info.workspace===document.documentElement.dataset.workspaceId;
+      if (info?.version!==1 || info.workspace!==document.documentElement.dataset.workspaceId) return false;
+      if (info.image===true) imageReaders.add(root);
+      else imageReaders.delete(root);
+      return true;
     } catch (_) { return false; }
   }
   async function connect(store, interactive) {
@@ -82,15 +87,34 @@
     const fresh = await limited('materials',AbortSignal.timeout(13000));
     const entry = await fresh.open(AbortSignal.timeout(1800));
     if (!await available(entry)) throw 'offline';
+    justLaunched.add(entry);
     fresh.remember();
     session = fresh;
     return entry;
   }
-  globalThis.ResearchMaterialConnect = (store, interactive=false) => {
+  // A running directory bridge can predate image support. Only an explicit
+  // image activation may open another limited session. Keep picker tickets,
+  // text windows and the saved directory connection on their original service.
+  async function imageConnection(root, interactive) {
+    if (imageReaders.has(root)) return root;
+    if (imageReader && await available(imageReader) && imageReaders.has(imageReader)) return imageReader;
+    if (!interactive || justLaunched.has(root)) throw 'image_service';
+    if (!openingImageReader) openingImageReader = (async () => {
+      try {
+        const fresh = await limited('materials', AbortSignal.timeout(13000));
+        const entry = await fresh.open(AbortSignal.timeout(1800));
+        if (await available(entry) && imageReaders.has(entry)) return imageReader = entry;
+      } catch (_) { /* Report the missing capability, not a file access denial. */ }
+      throw 'image_service';
+    })().finally(()=>{ openingImageReader=null; });
+    return openingImageReader;
+  }
+  globalThis.ResearchMaterialConnect = (store, interactive=false, mode) => {
     // Timers and automatic restoration must never trigger a protocol prompt.
-    if (connecting) return connecting;
-    if (!interactive) return connect(store,false);
-    return connecting=connect(store,true).finally(()=>{connecting=null;});
+    const connection = connecting || (interactive
+      ? connecting=connect(store,true).finally(()=>{connecting=null;})
+      : connect(store,false));
+    return mode==='image' ? connection.then(root=>imageConnection(root,interactive)) : connection;
   };
 
   function forSession(credentials, storageKey=key) {

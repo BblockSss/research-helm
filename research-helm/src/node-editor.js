@@ -204,8 +204,10 @@
     const controls=el('div','inline-edit-controls');
     const edit=button(tr('编辑'),'toolbar-button edit-node',event=>draft?save(globalThis.ResearchDismiss.anchor(event)):open(selected));
     const undo=button(tr('撤销'),'toolbar-button undo-node-edit',undoLast);
-    edit.title=tr('编辑节点正文；点击详情外自动保存');undo.title=tr('撤销上一次保存的个人编辑');
-    controls.append(edit,undo);panel.querySelector('.detail-top').append(controls);
+    const cancelAdd=button(tr('取消'),'toolbar-button cancel-material-add',discard);
+    cancelAdd.hidden=true;
+    undo.title=tr('撤销上一次保存的个人编辑');
+    controls.append(edit,undo,cancelAdd);panel.querySelector('.detail-top').append(controls);
     const banner=el('div','inline-edit-banner');banner.hidden=true;
     const status=el('p','inline-edit-status');status.id='node-edit-state';status.setAttribute('role','status');
     const recovery=el('div','inline-edit-recovery');
@@ -224,6 +226,18 @@
     }
     const draftKey=id=>`atlas-node-inline-draft:${ownerOf(id)}:${id}`;
     const oldDraftKey=id=>`atlas-node-draft:${ownerOf(id)}:${id}`;
+    const appendKey=id=>`atlas-node-material-draft:${ownerOf(id)}:${id}`;
+    const additions=state=>state.values.related_files.slice(state.initial.related_files.length);
+    const canRemoveFile=id=>!draft?.appendOnly || additions(draft).some(file=>file.id===id);
+    const appendHint=()=>tr('只保存本次新增的材料。也可按 Ctrl+S 或点击详情外保存。');
+    function updateControls() {
+      const adding=!!draft?.appendOnly;
+      edit.textContent=adding?tr('保存'):tr('编辑');
+      edit.title=adding?appendHint():tr('编辑节点正文；点击详情外自动保存');
+      undo.hidden=insertHint.hidden=insertBar.hidden=adding;
+      cancelAdd.hidden=!adding;
+      cancelAdd.disabled=saving;
+    }
     function feedback(message,state='editing') {banner.hidden=false;status.textContent=message;status.dataset.state=state;recovery.hidden=state!=='error';}
     function savedFeedback(message, refreshFailed) {
       feedback(refreshFailed ? tr`${message}记录刷新失败，请稍后刷新。` : message, refreshFailed ? 'error' : 'saved');
@@ -234,16 +248,26 @@
         personal_findings: state.values.personal_findings.filter(hasFindingText),
         personal_next_step: state.values.personal_next_step.trim() ? state.values.personal_next_step : ''};
     }
-    function dirty() {return draft && (!equal(editedValues(draft),draft.initial)||draft.accepted.length>0);}
+    function dirty() {
+      if(draft?.appendOnly)return additions(draft).some(file=>file.path.trim()||file.title.trim()||file.description.trim());
+      return draft && (!equal(editedValues(draft),draft.initial)||draft.accepted.length>0);
+    }
+    function editHint() {
+      return draft.appendOnly ? appendHint() : dirty()?tr('尚未保存；点击详情外自动保存。'):tr('点击文字即可修改；点击详情外结束编辑。');
+    }
     function remember() {
       if (!draft) return;
-      try {sessionStorage.setItem(draftKey(draft.id),JSON.stringify(draft));draft.cached=true;}catch(_){draft.cached=false;}
+      try {
+        if (draft.appendOnly) sessionStorage.setItem(appendKey(draft.id),JSON.stringify({files:additions(draft),expected:draft.expected}));
+        else sessionStorage.setItem(draftKey(draft.id),JSON.stringify(draft));
+        draft.cached=true;
+      }catch(_){draft.cached=false;}
       if (!draft.cached) {
         feedback(tr('草稿暂存失败，请先保存。'), 'error');
         recovery.hidden = true;
         return;
       }
-      feedback(dirty()?tr('尚未保存；点击详情外自动保存。'):tr('点击文字即可修改；点击详情外结束编辑。'));
+      feedback(editHint());
     }
     function apply() {
       let changed=false;
@@ -265,14 +289,37 @@
       const id=identity(selected),record=recordFor(id),conflicts=resolve(bases.get(id),record).conflicts;
       edit.disabled=saving;undo.disabled=saving||!!draft||!record?.previous;
       edit.setAttribute('aria-pressed',String(!!draft));
+      updateControls();
       if(draft)return;
       banner.hidden=true;
       if(conflicts.length)feedback(tr`项目正文已更新：${conflicts.map(k=>tr(labels[k])).join('、')}。保留了你的修改，点击编辑核对。`,'conflict');
       else if(hasCachedDraft(id))feedback(tr('有未保存的草稿，点击编辑继续。'),'draft');
     }
     function entries() {return [...content.querySelectorAll('[data-search-key],.status-note')].map(e=>[e,pathFor(e.dataset.searchKey||(e.classList.contains('status-note')?'status_note':''))]).filter(([,p])=>p);}
-    function hasCachedDraft(id){try{return sessionStorage.getItem(draftKey(id))||sessionStorage.getItem(oldDraftKey(id));}catch(_){return false;}}
-    function clearDraft(id){try{sessionStorage.removeItem(draftKey(id));sessionStorage.removeItem(oldDraftKey(id));}catch(_){ /* Successful file writes are not reversed by a cache failure. */ }}
+    function cachedAdditions(id) {
+      try {return JSON.parse(sessionStorage.getItem(appendKey(id)));} catch(_) {return null;}
+    }
+    function hasCachedDraft(id){try{return sessionStorage.getItem(draftKey(id))||sessionStorage.getItem(oldDraftKey(id))||sessionStorage.getItem(appendKey(id));}catch(_){return false;}}
+    function clearDraft(state,saved=null) {
+      const id=state.id;
+      try {
+        if (!state.appendOnly) {
+          sessionStorage.removeItem(draftKey(id));sessionStorage.removeItem(oldDraftKey(id));
+          return;
+        }
+        sessionStorage.removeItem(appendKey(id));
+        if (!saved) return;
+        // A full draft may predate this separate addition. Advance only our own
+        // exact revision. Its unsaved fields merge with the saved list on open.
+        for (const key of [draftKey(id),oldDraftKey(id)]) {
+          const cached=JSON.parse(sessionStorage.getItem(key));
+          if (!cached || !equal(cached.expected,state.expected)) continue;
+          cached.expected=saved;
+          if (key===draftKey(id)) cached.record=saved;
+          sessionStorage.setItem(key,JSON.stringify(cached));
+        }
+      } catch(_) { /* A cache failure must not reverse a successful write. */ }
+    }
     function fieldLabel(path) {
       const [key,,part] = path.split('.');
       if (key === 'related_files') {
@@ -289,12 +336,16 @@
     }
     function paint() {
       if(!draft)return;
-      redraw(draft.values, changePersonalFinding);
+      const append=draft.appendOnly ? {files:draft.values.related_files,start:draft.initial.related_files.length} : null;
+      if (append) redraw(null,null,append);
+      else redraw(draft.values,changePersonalFinding);
       panel.classList.add('inline-editing');edit.setAttribute('aria-pressed','true');undo.disabled=true;
       for(const [element,path] of entries()) {
+        if (append && (!path.startsWith('related_files.') || Number(path.split('.')[1]) < append.start)) continue;
         const value=get(draft.values,path);if(typeof value!=='string')continue;
         showField(element,path);element.classList.add('inline-editable');element.dataset.editPath=path;
         element.tabIndex=0;element.setAttribute('role','button');element.setAttribute('aria-label',tr`编辑${fieldLabel(path)}`);
+        if (richField.test(path)) insert.prepareDrop(element, y=>activateForDrop(element,path,y));
         element.onclick=event=>{
           event.preventDefault();event.stopPropagation();
           const chip = event.target.closest('[data-citation]');
@@ -306,7 +357,7 @@
       }
       for (const card of content.querySelectorAll('#detail-sources .source-card')) {
         const index = draft.values.related_files.findIndex(file => file.id === card.dataset.sourceId);
-        if (index < 0 || !manualFile(draft.values.related_files[index])) continue;
+        if (index < 0 || (append && index < append.start) || !manualFile(draft.values.related_files[index])) continue;
         const folder = draft.values.related_files[index].kind === 'folder';
         const control = button(folder ? tr('选择文件夹') : tr('选择文件'), 'toolbar-button material-pick', event => {
           if (event.isTrusted) pickFiles(draft, card.dataset.sourceId, control, folder);
@@ -320,6 +371,7 @@
           button(tr('返回材料选择'), 'toolbar-button material-return', resumeCitation));
       }
       content.querySelector('.inline-conflicts')?.remove();
+      if (append) return;
       const conflicts=[...new Set([...resolve(draft.base,draft.record).conflicts,...(draft.staleFields||[])])].filter(k=>!draft.accepted.includes(k));
       if(conflicts.length){
         const group=el('div','inline-conflicts');
@@ -340,6 +392,7 @@
     }
     // Rebuild translated headings around the same live textarea (selection and undo included).
     function refreshLanguage() {
+      updateControls();
       if (!draft || saving) return;
       const current = activeBox, top = content.scrollTop;
       paint();
@@ -357,14 +410,32 @@
           current.box.querySelectorAll('label').forEach((item,i) => item.textContent = i ? tr('链接地址') : tr('链接名称'));
         }
       }
-      if (status.dataset.state === 'editing') status.textContent = dirty() ?
-        tr('尚未保存；点击详情外自动保存。') : tr('点击文字即可修改；点击详情外结束编辑。');
+      if (status.dataset.state === 'editing') status.textContent = editHint();
       content.scrollTop = top;
     }
     function finishBox() {
       if(!activeBox)return;
       const {element,path,box}=activeBox;activeBox=null;
       element.hidden=false;showField(element,path);box.remove();
+    }
+    function activateForDrop(element,path,y) {
+      if (!draft || draft.appendOnly || saving || pickingFiles || returnToCitation?.state===draft) return;
+      const top=element.getBoundingClientRect().top;
+      activate(element,path);
+      const surface=activeBox.box.querySelector('.inline-text-input:not([hidden])');
+      // Keep the same row under the pointer when switching fields. In a long
+      // paragraph the editor may have its own scrollbar as well as the panel's.
+      const box=surface.getBoundingClientRect();
+      const anchor=Math.max(top,y-box.height+12);
+      content.scrollTop+=box.top-anchor;
+      surface.scrollTop=anchor-top;
+      // At the top of the panel a tall previous editor can collapse farther
+      // than we can scroll back. Keep that space only until the drag ends.
+      const gap=anchor-surface.getBoundingClientRect().top;
+      if (gap<=1) return {surface};
+      const holder=activeBox.box;
+      holder.style.paddingTop=gap+'px';
+      return {surface,restore:()=>holder.style.removeProperty('padding-top')};
     }
     function activate(element,path) {
       if(!draft||saving)return;
@@ -412,7 +483,7 @@
         activate(group.querySelector(`[data-edit-path="${path}"]`), path);
       } else group.querySelector('.add-personal-finding').focus();
     }
-    async function open(entryId, {fromDetail = false} = {}) {
+    async function open(entryId, {fromDetail = false, appendOnly = false} = {}) {
       if (store.restoring && !store.loadedDirectory) await store.restoring;
       if (store.ready && store.directory !== store.loadedDirectory) await store.refresh();
       if(saving||!nodes.has(entryId))return;
@@ -430,9 +501,22 @@
       returnToCitation = null;
       if (!fromDetail) jumpTo(entryId);
       const id=identity(entryId),base=clone(bases.get(id)),record=clone(recordFor(id)),current=resolve(base,record).value;
+      draft={id,entryId,base,record,expected:clone(direct(id)),initial:clone(current),values:clone(current),accepted:[]};
+      const pending=cachedAdditions(id);
+      if (appendOnly || pending?.files?.length) {
+        draft.appendOnly=true;
+        if (pending?.files?.length) {
+          draft.expected=pending.expected;
+          draft.values.related_files.push(...pending.files);
+        }
+        if (!appendOnly) {
+          paint(); remember();
+          focusFilePath(draft.values.related_files.length-1);
+        }
+        return;
+      }
       let cached;
       try{cached=JSON.parse(sessionStorage.getItem(draftKey(id))||'null');}catch(_){}
-      draft={id,entryId,base,record,expected:clone(direct(id)),initial:clone(current),values:clone(current),accepted:[]};
       const optionalDraftFields = ['related_ids', 'related_files', 'personal_findings', 'personal_next_step'];
       if(cached?.id===id&&cached.values&&cached.base&&cached.initial&&Array.isArray(cached.accepted)&&fields.every(k=>optionalDraftFields.includes(k)||Object.hasOwn(cached.values,k))){
         draft={...cached,entryId,base,staleFields:cached.staleFields||[]};
@@ -668,8 +752,33 @@
       const links = draft?.entryId === entryId ? draft.values.related_ids : nodes.get(entryId).related_ids;
       return links.some(id => identity(id) === identity(target)) ? tr('已关联') : '';
     }
+    // Use the same saved relationship field and edit history as a quick link.
+    // Do not materialize, submit or discard an editor draft for a remote action.
+    async function linkSaved(entryId,target,check) {
+      const id=identity(entryId);
+      if (draft || saving || hasCachedDraft(id) || relatedBlock(entryId,target))
+        throw Error('Finish editing before linking these nodes.');
+      const published=bases.get(id), current=recordFor(id);
+      const state=published && resolve(published,current);
+      if (!state || state.conflicts.includes('related_ids') || !equal(state.value.related_ids,nodes.get(id).related_ids))
+        throw Error('Review the saved related nodes before linking.');
+      const base={...published,...current?.base,related_ids:published.related_ids};
+      const changes={...current?.changes,related_ids:[...state.value.related_ids,target]};
+      if (equal(changes.related_ids,base.related_ids)) delete changes.related_ids;
+      saving=true;
+      try {
+        const {record}=await store.saveNodeEdit(editRecord(id,base,changes,current),direct(id),
+          saved=>recordEdit(id,current,saved),null,false,check);
+        await store.flushEditHistory();
+        refresh();
+        return record.revision;
+      } finally { saving=false; }
+    }
     async function changeRelatedNode(entryId, removeId = null, copiedId = null) {
       if (saving || picker.onclose || !nodes.has(entryId) || isDeleted(entryId)) return;
+      if (draft?.appendOnly || (!draft && cachedAdditions(identity(entryId))?.files?.length)) {
+        notify(tr('请先保存或取消添加材料。')); return;
+      }
       if (draft && draft.entryId !== entryId) {
         notify(tr('请先完成当前节点的编辑，再为其他节点添加关联。')); return;
       }
@@ -686,7 +795,7 @@
       if (!target || selected !== entryId || saving || draft !== state) return;
       const quick = !draft && !hasCachedDraft(identity(entryId));
       if (!draft) await open(entryId, {fromDetail: true});
-      if (draft?.entryId !== entryId || selected !== entryId || saving) return;
+      if (draft?.entryId !== entryId || draft.appendOnly || selected !== entryId || saving) return;
       const ids = draft.values.related_ids;
       if (adding) {
         if (relatedBlock(entryId, target)) {
@@ -702,27 +811,43 @@
       document.getElementById('detail-related').open = true;
       if (quick) await save();
     }
+    function focusFilePath(index) {
+      if (content.dataset.detailTab!=='materials') document.getElementById('detail-tab-materials').click();
+      const path = `related_files.${index}.path`;
+      const element = content.querySelector(`#detail-sources [data-edit-path="${path}"]`);
+      if (!element) return;
+      activate(element,path);
+      // The editor places the caret without scrolling. Reveal the new row,
+      // prioritizing its input in a panel shorter than the row itself.
+      element.closest('.source-card').scrollIntoView({block:'nearest'});
+      activeBox?.box.scrollIntoView({block:'nearest'});
+    }
     async function changeRelatedFiles(entryId, removeId = null, folder = false) {
-      if (saving || selected !== entryId) return;
+      if (saving || pickingFiles || selected !== entryId) return;
       if (!draft && removeId !== null) return removeRelatedFile(entryId, removeId);
-      if (!draft) await open(entryId, {fromDetail: true});
-      if (draft?.entryId !== entryId) return;
-      finishBox();
+      if (!draft) await open(entryId, {fromDetail: true, appendOnly:true});
+      if (saving || draft?.entryId !== entryId || selected !== entryId) return;
       const files = draft.values.related_files;
       const index = removeId === null ? files.length : files.findIndex(file => file.id === removeId);
-      if (index === -1) return;
+      if (index === -1 || (draft.appendOnly && index < draft.initial.related_files.length)) return;
+      finishBox();
       if (removeId === null) {
-        if (files.length >= 1000) { feedback(tr('本节点的相关文件已达上限。'), 'error'); return; }
+        if (files.length >= 1000) {
+          if (draft.appendOnly && !additions(draft).length) draft=null;
+          else paint();
+          notify(tr('本节点的相关文件已达上限。'),{error:true}); return;
+        }
         files.push(newFile('', folder));
       }
-      else files.splice(index, 1);
-      paint(); remember();
-      const section = document.getElementById('detail-sources');
-      if (removeId !== null) section.focus({preventScroll: true});
       else {
-        const path = `related_files.${index}.path`;
-        activate(section.querySelector(`[data-edit-path="${path}"]`), path);
+        files.splice(index, 1);
+        if (draft.appendOnly && !additions(draft).length) {
+          clearDraft(draft); draft=null; panel.classList.remove('inline-editing'); refresh(); return;
+        }
       }
+      paint(); remember();
+      if (removeId !== null) document.getElementById('detail-sources').focus({preventScroll: true});
+      else focusFilePath(index);
     }
     // A pasted manual link initially shares the original file binding. Give
     // only the edited side a fresh binding on path change or explicit rebind.
@@ -766,26 +891,34 @@
         }
         return false;
       };
-      const values={...editedValues(state),related_files:relatedFilesForSave(state.values.related_files,state.initial.related_files)};
-      const selections=independentFiles(state,values);
+      const extra=state.appendOnly ? relatedFilesForSave(additions(state),[]) : null;
+      const values=extra ? {...state.initial,related_files:[...state.initial.related_files,...extra]}
+        : {...editedValues(state),related_files:relatedFilesForSave(state.values.related_files,state.initial.related_files)};
+      const selections=extra ? picks.get(state) : independentFiles(state,values);
       const changed=fields.filter(k=>!equal(values[k],state.initial[k]));
       const rebindOnly=!changed.length&&!state.accepted.length;
       const reselected=values.related_files.some(f=>{
         const choice=selections?.get(f.id);
         return choice?.replace && choice.path===f.path;
       });
-      if(rebindOnly&&!reselected){const id=draft.id;draft=null;clearDraft(id);panel.classList.remove('inline-editing');refresh();return true;}
+      if(rebindOnly&&!reselected){clearDraft(state);draft=null;panel.classList.remove('inline-editing');refresh();return true;}
       if(changed.includes('related_files')&&!validValue('related_files',values.related_files))return saveError(tr('尚未保存：请核对材料名称和路径。文件夹只能填本机路径，普通文件也可填 HTTP(S) 地址。'));
       if(changed.some(k=>!validValue(k,values[k])))return saveError(tr('尚未保存：标题不能为空，链接需为有效的 HTTP(S) 地址；文字不能超过输入框限制。'));
       const conflicts=[...resolve(state.base,state.record).conflicts,...(state.staleFields||[])];
-      if(changed.some(k=>conflicts.includes(k)&&!state.accepted.includes(k)))return saveError(tr('尚未保存：请先核对有冲突的栏目，再选择采用项目内容或保留自己的内容。'));
+      if(!extra && changed.some(k=>conflicts.includes(k)&&!state.accepted.includes(k)))return saveError(tr('尚未保存：请先核对有冲突的栏目，再选择采用项目内容或保留自己的内容。'));
       const base={...clone(state.base),...clone(state.record?.base||{})},changes=clone(state.record?.changes||{});
       for(const field of new Set([...changed,...state.accepted])){
+        // Preserve the original list and its comparison base, including unresolved
+        // project changes. Only the new IDs belong to this operation.
+        if(extra && field==='related_files' && changes.related_files) {
+          changes.related_files.push(...extra);
+          continue;
+        }
         base[field]=clone(state.base[field]);
         if(equal(values[field],base[field]))delete changes[field];else changes[field]=clone(values[field]);
       }
       const record=editRecord(state.id,base,changes,state.record);
-      saving=true;edit.disabled=true;undo.disabled=true;feedback(tr('正在保存…'),'saving');panel.classList.add('inline-saving');
+      saving=true;edit.disabled=true;undo.disabled=true;cancelAdd.disabled=true;feedback(tr('正在保存…'),'saving');panel.classList.add('inline-saving');
       let committed = false;
       try{
         if (selections!==picks.get(state)) picks.get(state)?.clear();
@@ -797,7 +930,7 @@
           if (notice.matches(':popover-open')) notice.hidePopover();
           notice.hidden=true;
         }
-        clearDraft(state.id);
+        clearDraft(state,saved);
         draft=null;panel.classList.remove('inline-editing');
         await store.flushEditHistory();
         refresh();savedFeedback(tr('已保存。'), refreshFailed);return true;
@@ -805,7 +938,7 @@
         if (committed) {savedFeedback(tr('已保存。'), true);return true;}
         return saveError(error.name==='AbortError'?tr('已取消目录选择，草稿保留；可重试保存。'):tr`尚未保存：${String(error.message||error).replace(/[。.]+$/,'')}。草稿已保留。`);
       }
-      finally{saving=false;panel.classList.remove('inline-saving');edit.disabled=false;undo.disabled=!!draft||!recordFor(identity(selected))?.previous;}
+      finally{saving=false;panel.classList.remove('inline-saving');edit.disabled=false;cancelAdd.disabled=false;undo.disabled=!!draft||!recordFor(identity(selected))?.previous;}
     }
     async function undoLast() {
       if(saving||draft||!selected)return;
@@ -823,15 +956,19 @@
     }
     async function discard(event) {
       if(saving||!draft)return;
-      if(dirty()&&!await globalThis.ResearchDismiss.confirm(tr('放弃尚未保存的修改？'),globalThis.ResearchDismiss.anchor(event),tr('放弃草稿'),{removal:true}))return;
-      const id=draft.id;draft=null;activeBox=null;clearDraft(id);panel.classList.remove('inline-editing');refresh();
+      const prompt=draft.appendOnly?tr('放弃本次新增的材料？'):tr('放弃尚未保存的修改？');
+      if(dirty()&&!await globalThis.ResearchDismiss.confirm(prompt,globalThis.ResearchDismiss.anchor(event),tr('放弃草稿'),{removal:true}))return;
+      clearDraft(draft);draft=null;activeBox=null;panel.classList.remove('inline-editing');refresh();
     }
     async function reread(event) {
       if(saving)return;
       if(dirty()&&!await globalThis.ResearchDismiss.confirm(tr('放弃当前草稿，重新读取已保存的内容？'),globalThis.ResearchDismiss.anchor(event),tr('重新读取'),{discardLabel:tr('放弃并重读')}))return;
-      const entryId=selected,id=identity(entryId);
+      const entryId=selected,state=draft;
       try{if(!store.ready)await store.connect();else await store.refresh();
-        draft=null;activeBox=null;clearDraft(id);panel.classList.remove('inline-editing');refresh();open(entryId);
+        if (draft!==state || selected!==entryId) return;
+        if (state) clearDraft(state);
+        draft=null;activeBox=null;panel.classList.remove('inline-editing');refresh();
+        if (!state?.appendOnly) open(entryId);
       }catch(error){feedback(error.message,'error');}
     }
     const consume=e=>{e.preventDefault();e.stopImmediatePropagation();};
@@ -849,6 +986,7 @@
     window.addEventListener('blur',()=>outside=null);
     window.addEventListener('keydown',event=>{
       if (event.target.closest?.('#material-readers')) return;
+      if (event.key==='Escape' && event.target.closest?.('.material-name[aria-busy=true]')) return;
       if((event.key==='Escape' && event.target.closest?.("#personalization,#more-open")) || !draft||insert.open()||document.querySelector('dialog[open],#node-context-menu:not([hidden])'))return;
       if((event.ctrlKey||event.metaKey)&&event.key.toLowerCase()==='s'){consume(event);save(globalThis.ResearchDismiss.anchor(event));}
       else if(event.key==='Escape'){consume(event);if(activeBox)finishBox();else discard(event);}
@@ -861,7 +999,7 @@
         description: Object.keys(record.changes).map(key => labels[key]).filter(Boolean).join('、')
       }));
     }
-    return {refreshLanguage,rebase:(id,node)=>bases.set(id,baseSnapshot(node)),apply,open,prepareRename,mount,legacyHistory,changeRelatedNode,relatedBlock,changeRelatedFiles,applyRecordedEdit,busy:()=>saving||!!draft,save,recordFor,keepDetail:id=>!!draft&&draft.entryId===id,editing:()=>!!draft};
+    return {attachNote:insert.attach,detachNote:insert.detachNote,refreshLanguage,rebase:(id,node)=>bases.set(id,baseSnapshot(node)),apply,open,prepareRename,mount,legacyHistory,changeRelatedNode,relatedBlock,linkSaved,changeRelatedFiles,canRemoveFile,applyRecordedEdit,busy:()=>saving||!!draft,save,recordFor,keepDetail:id=>!!draft&&draft.entryId===id,editing:()=>!!draft};
   }
   globalThis.ResearchNodeEditor={create,effectiveEdits,editMark,pendingEdit,valid,validValue,validNodeId,resolve,snapshot,relatedFileHref};
 })();

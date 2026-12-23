@@ -1,7 +1,11 @@
 """Storage inventory and bounded, revalidated cleanup for the local launcher."""
 from collections import defaultdict
+from contextlib import nullcontext
 from datetime import datetime
+from html import unescape
 from pathlib import Path
+from urllib.parse import unquote
+import hashlib
 import json
 import os
 import re
@@ -20,6 +24,10 @@ PENDING = 'local/storage-transaction'
 CATEGORIES = ('notes', 'tasks', 'history', 'trash', 'snapshots')
 ID = r'[A-Za-z0-9-]{8,80}'
 PROJECT = r'[A-Za-z0-9][A-Za-z0-9-]{0,119}'
+IMAGE_ID = r'[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}'
+IMAGE = re.compile(rf'data/images/({PROJECT})/{IMAGE_ID}\.(?:png|jpe?g)')
+FILE_ID = re.compile(r'\b[0-9a-f]{1,32}:[0-9a-f]{1,32}\b')
+UNCERTAIN = '无法核实图片归属、内容或引用'
 TARGET = re.compile(rf'data/notes/{ID}\.json|interactions/(requests|claims)/{ID}\.json|'
                     rf'interactions/results/{ID}\.r[1-9][0-9]*\.json|data/bases/{PROJECT}/v[0-9]{{8}}\.json|'
                     rf'interactions/node-edits/{PROJECT}\.json|interactions/workbench-state\.json')
@@ -38,12 +46,90 @@ def regular(info):
             not getattr(info, 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT)
 
 
-def check_target(root, name):
-    require(TARGET.fullmatch(name), '清理目标不在记录白名单内。')
+def check_target(root, name, *, image=False):
+    require((IMAGE if image else TARGET).fullmatch(name), '清理目标不在记录白名单内。')
     path = safe_path(root, name)
     if path.exists():
         require(regular(path.lstat()), '不能清理链接或共享文件。')
     return path
+
+
+def file_key(info):
+    require(regular(info) and info.st_ino and info.st_size)
+    # Same identity used by data/material-files.json, even for a renamed material.
+    return f'{info.st_dev:x}:{info.st_ino:x}'
+
+
+def verify_image(root, name, expected):
+    path = check_target(root, name, image=True)
+    info = path.lstat()
+    key = file_key(info)
+    with path.open('rb') as stream:
+        require(file_key(os.fstat(stream.fileno())) == key)
+        png = name.endswith('.png')
+        signature = b'\x89PNG\r\n\x1a\n' if png else b'\xff\xd8\xff'
+        end = b'\x00\x00\x00\x00IEND\xaeB\x60\x82' if png else b'\xff\xd9'
+        require(stream.read(len(signature)) == signature)
+        stream.seek(-len(end), os.SEEK_END)
+        require(stream.read() == end)
+        stream.seek(0)
+        require(hashlib.file_digest(stream, 'sha256').hexdigest() == expected)
+    require(file_key(path.lstat()) == key)
+    return key, info.st_size
+
+
+def image_references(root, omit):
+    """Only inspect workspace metadata. Never walk images or open linked originals."""
+    tokens = set()
+
+    def collect(obj):
+        # Match the UUID even in Markdown links, escaped paths, old aliases, code,
+        # cross-project undo data or a link with stale task metadata.
+        value = json.dumps(obj, ensure_ascii=False)
+        if '&' in value:
+            value = unescape(value)
+        if '%' in value:
+            value = unquote(value)
+        value = value.replace('\\', '').lower()
+        require(not re.search(r'~\d+\.(?:png|jpe?g)', value))  # ambiguous DOS alias
+        tokens.update(re.findall(IMAGE_ID, value))
+        tokens.update(FILE_ID.findall(value))
+
+    def records(folder):
+        for entry in safe_path(root, folder).iterdir():
+            name = folder + '/' + entry.name
+            if name in omit or name in {
+                    'data/images', 'interactions/agent-clients', 'interactions/assistant-pages',
+                    'interactions/assistant-responses', 'interactions/assistant-requests'}:
+                continue
+            info = entry.lstat()
+            require(not entry.is_symlink() and not getattr(info, 'st_file_attributes', 0)
+                    & stat.FILE_ATTRIBUTE_REPARSE_POINT)
+            if stat.S_ISDIR(info.st_mode):
+                records(name)
+            elif name.lower().endswith('.json'):
+                require(regular(info))
+                value = parse(entry.read_bytes())
+                if name == REGISTRY:
+                    removed = value.get('project_trash', [])
+                    require(all(p.get('folder_in_place') is True for p in removed))
+                    for project in value['projects'] + [p['entry'] for p in removed]:
+                        ident = project['base_id']
+                        require(re.fullmatch(PROJECT, ident) and safe_path(root, f'data/bases/{ident}/catalog.json').is_file())
+                collect(value)
+
+    records('data')
+    records('interactions')
+    # Include edits or restoration data present only on the generated page.
+    page = parse(safe_path(root, 'data/workspace.json').read_bytes())['html']
+    require(isinstance(page, str) and '/' not in page and page.endswith('.html'))
+    path = safe_path(root, page)
+    require(regular(path.lstat()))
+    slots = re.findall(rb'<script id="research-([\w-]+)" type="application/json">([^<]*)</script>', path.read_bytes())
+    require({b'data', b'node-edits', b'workbench-state'} <= {key for key, _ in slots})
+    for _, raw in slots:
+        collect(json.loads(raw))
+    return tokens
 
 
 def parse(raw):
@@ -133,6 +219,7 @@ class Inventory:
         self.check_pending()
         registry = self.read(REGISTRY)
         self.projects = {p['base_id'] for p in registry['projects']}
+        self.snapshots_verified = True
         for r in registry.get('project_trash', []):
             project = r['entry']['base_id']
             self.add('trash', 'project:' + r['id'], project, 'deleted', r['deleted_at'], r['title'],
@@ -146,9 +233,11 @@ class Inventory:
         self.finish(state)
         self.check_pending()
 
-    def check_pending(self):
+    def check_pending(self, *, writing=False):
         for name in (PENDING, 'local/pending-program-update.json', 'local/pending-project-trash.json', 'local/pending-project-location.json',
                      'interactions/pending-branch-transfer.json'):
+            if writing and name == PENDING:
+                continue
             require(not safe_path(self.root, name).exists(), '有操作尚未完成，请重新运行 SetupOrRepair.cmd 并完成恢复。')
 
     def read(self, name, optional=False):
@@ -342,6 +431,7 @@ class Inventory:
                 if row and not row['reason']:
                     pending.append(row)
             if not chain or checksum != head['sha256'] or previous and previous not in versions:
+                self.snapshots_verified = False
                 for row in pending:
                     row['reason'] = '无法验证完整重放链'
 
@@ -386,6 +476,7 @@ class Inventory:
                 elif folder == 'claims':
                     self.references(r.get('edit_input', {}))
         self.receipts = self.claims = 0
+        self.attachments = {}
         for ident, bundle in bundles.items():
             _, _, r = bundle.get('requests', ('', 0, {}))
             _, _, claim = bundle.get('claims', ('', 0, {}))
@@ -394,6 +485,8 @@ class Inventory:
             self.claims += bool(claim)
             size = sum(s for _, s, _ in bundle.values())
             project = r.get('project_id', '')
+            if 'owned_images' in r or 'task_images' in r:
+                self.attachments['task:' + ident] = r
             revision = r.get('revision', 0)
             current = bundle.get(f'results.r{revision}', ('', 0, {}))[2]
             history = r.get('deletion_history', [])
@@ -427,6 +520,80 @@ class Inventory:
                      targets=[name for name, _, _ in bundle.values()], receipts=len(results), deletions=len(history),
                      excerpt=(r.get('body') or '')[:100])
         self.related_history = related_history
+
+    def plan_images(self, chosen):
+        """A request owns only its saved imports, never images found by scanning a folder."""
+        self.image_files = {}
+        self.task_images = dict(count=0, kept=0, bytes=0)
+        if not self.attachments:
+            return
+        rows = {row['key']:row for row in self.rows if row['category'] == 'tasks'}
+        owners, hashes, copies = defaultdict(list), {}, {}
+        uncertain, invalid = set(), set()
+        for key, record in self.attachments.items():
+            for field in ('owned_images', 'task_images'):
+                entries = record.get(field, [])
+                if not isinstance(entries, list):
+                    invalid.add(key)
+                    continue
+                seen = set()
+                for entry in entries:
+                    name = entry.get('path') if isinstance(entry, dict) else None
+                    match = isinstance(name, str) and IMAGE.fullmatch(name)
+                    if not match:
+                        invalid.add(key)
+                        continue
+                    if field == 'owned_images':
+                        owners[name].append(key)
+                    if key in chosen:
+                        copies.setdefault(name, key)
+                    sha = entry.get('sha256')
+                    if (match[1] not in self.projects or name in seen or set(entry) != {'path', 'sha256'}
+                            or not isinstance(sha, str) or not re.fullmatch('[0-9a-f]{64}', sha)
+                            or hashes.setdefault(name, sha) != sha):
+                        uncertain.add(name)
+                    seen.add(name)
+        verified = {}
+        for name, keys in owners.items():
+            if len(keys) != 1 or keys[0] in invalid or name in uncertain:
+                continue
+            try:
+                verified[name], size = verify_image(self.root, name, hashes[name])
+            except (OSError, ValueError):
+                continue
+            key = keys[0]
+            self.stats['tasks']['bytes'] += size
+            if key in rows:
+                rows[key]['bytes'] += size
+            self.lengths[name] = size
+            if key in chosen:
+                copies[name] = key
+        refs = None
+        if self.snapshots_verified and verified.keys() & copies.keys():
+            try:
+                refs = image_references(self.root, {n for k in chosen - invalid for n in self.groups[k]})
+            except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError):
+                pass
+        for key in invalid & chosen:
+            rows[key].setdefault('images', []).append(dict(reason=UNCERTAIN))
+            self.task_images['kept'] += 1
+        for name, key in copies.items():
+            reason = ''
+            if key not in owners[name]:
+                reason = '此图不归本批任务所有'
+            elif name not in verified or refs is None:
+                reason = UNCERTAIN
+            elif verified[name] in refs or Path(name).stem in refs:
+                reason = '其他记录仍使用此图'
+            else:
+                self.image_files[name] = verified[name]
+                self.hashes[name] = hashes[name]
+                self.changes[name] = None
+                self.task_images['count'] += 1
+                self.task_images['bytes'] += self.lengths[name]
+            if reason:
+                self.task_images['kept'] += 1
+            rows[key].setdefault('images', []).append(dict(path=name, bytes=self.lengths.get(name), reason=reason))
 
     def finish(self, state):
         blocked, remove = set(), set()
@@ -469,16 +636,17 @@ class Inventory:
         # when the whole bundle is selected, or add its bytes to the release twice.
         chosen = {row['key'] for row in self.rows if row['category'] == 'tasks' and not row['reason']}
         self.rows = [row for row in self.rows if self.related_history.get(row['key']) not in chosen]
+        self.plan_images(chosen)
         self.release = sum(self.lengths[n] - len(data or b'') for n, data in self.changes.items())
         self.rows.sort(key=lambda r: (not r['reason'], r['date'], r['key']), reverse=True)
         self.count = sum(not row['reason'] for row in self.rows)
-        self.fingerprint = digest(encode([sorted(self.hashes.items()), self.rows, self.release]))
+        self.fingerprint = digest(encode([sorted(self.hashes.items()), self.rows, self.release, self.image_files]))
         self.total = sum(s['bytes'] for s in self.stats.values())
 
     def result(self, summary=False):
         return dict(stats=self.stats, total=self.total, receipts=self.receipts, claims=self.claims,
                     count=self.count, protected=len(self.rows) - self.count, release=max(0, self.release),
-                    rows=[] if summary else self.rows, filters=self.f, fingerprint=self.fingerprint)
+                    task_images=self.task_images, rows=[] if summary else self.rows, filters=self.f, fingerprint=self.fingerprint)
 
 
 def recover(root):
@@ -493,11 +661,14 @@ def recover(root):
             backup = safe_path(root, f'{PENDING}/{i}.bak')
             if not backup.exists():
                 continue
+            image = journal.get('images', {}).get(name)
+            if image:
+                require(IMAGE.fullmatch(name) and after is None and file_key(backup.lstat()) == image)
             require(regular(backup.lstat()) and digest(backup.read_bytes()) == before, '备份变化，请保留现场核对。')
             if journal['committed']:
                 backup.unlink()
             else:
-                path = check_target(root, name)
+                path = check_target(root, name, image=bool(image))
                 if after and path.exists() and digest(path.read_bytes()) == before:
                     backup.unlink()
                     continue
@@ -511,7 +682,7 @@ def recover(root):
 def transact(plan, deadline):
     root = plan.root
     folder = safe_path(root, PENDING)
-    journal = dict(committed=False, files=[
+    journal = dict(committed=False, images=plan.image_files, files=[
         (name, plan.hashes[name], digest(data) if data is not None else None)
         for name, data in plan.changes.items()])
     folder.mkdir()
@@ -519,7 +690,10 @@ def transact(plan, deadline):
         write(folder / 'manifest.json', encode(journal))
         for i, (name, before, after) in enumerate(journal['files']):
             require(time.monotonic() < deadline, '写入超时，请缩小清理范围。')
-            path = check_target(root, name)
+            image = plan.image_files.get(name)
+            path = check_target(root, name, image=bool(image))
+            if image:
+                require(file_key(path.lstat()) == image)
             require(digest(path.read_bytes()) == before)
             backup = folder / f'{i}.bak'
             if after:
@@ -530,10 +704,17 @@ def transact(plan, deadline):
                 require(digest(path.read_bytes()) == after)
             else:
                 path.rename(backup)
-                if digest(backup.read_bytes()) != before:
+                if (image and file_key(backup.lstat()) != image) or digest(backup.read_bytes()) != before:
                     require(not path.exists())
                     backup.rename(path)
                     raise ValueError(CHANGED)
+        if plan.image_files:
+            # Direct folder grants do not take the bridge lock. Recheck references
+            # after staging, while the whole batch can still be restored.
+            refs = image_references(root, set())
+            for name, key in plan.image_files.items():
+                require(key not in refs and Path(name).stem not in refs and not check_target(root, name, image=True).exists())
+            plan.check_pending(writing=True)
         require(time.monotonic() < deadline, '写入超时，请缩小清理范围。')
         write(folder / 'manifest.json', encode(dict(journal, committed=True)))
     except Exception:
@@ -577,7 +758,13 @@ class Service:
             with overview_write_lock(root) as deadline, file_lock(root / 'interactions/.queue.lock'), locks(root):
                 plan = Inventory(root, ticket[1])
                 require(plan.fingerprint == ticket[2] and plan.count and plan.changes)
-                warning = transact(plan, deadline)
+                if plan.image_files:
+                    # An older page cannot have displayed the image cleanup details.
+                    count = payload.get('image_count')
+                    require(type(count) is int and count == len(plan.image_files),
+                            '请刷新网页，重新预览并核对本批任务图片。')
+                with file_lock(safe_path(root, 'local/material-files.lock')) if plan.image_files else nullcontext():
+                    warning = transact(plan, deadline)
             return dict(count=plan.count, release=max(0, plan.release), warning=warning)
         require(op in ('summary', 'query', 'preview'), '未知存储操作。')
         plan = Inventory(root, payload)

@@ -132,9 +132,12 @@
       records.push({...record,...content});
       const extra_tags=ResearchWorkStatus.tagsOf(original).filter(tag=>!ResearchWorkStatus.workTags.includes(tag));
       if (extra_tags.length) records.push({...common,kind:'work-status',node_id,base_work_status:'',work_status:'',extra_tags});
-      for (const {kind,body,author} of messages.get(original.id) || []) {
+      for (const message of messages.get(original.id) || []) {
+        const {kind,body,author}=message;
         records.push({...common,id:crypto.randomUUID(),kind,node_id,node_title:node.title,body,deleted:false,
-          ...(kind==='note' ? {author:author || 'Personal User'} : {request_type:'task',target_changes:[]})});
+          ...ResearchReceiptMarkdown.noteOrigins(message, project),
+          ...(kind==='note' ? {author:author || 'Personal User'} : {request_type:'task',target_changes:[],
+            ...(message.task_images ? {task_images:structuredClone(message.task_images)} : {})})});
       }
     }
     const entry={kind:'paste',id,project,nodeId:root,title:nodes.get(source).title,date,

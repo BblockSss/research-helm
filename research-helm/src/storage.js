@@ -127,7 +127,8 @@
           <div class="storage-total"></div><div class="storage-usage"></div>
           <details><summary>统计范围与保护规则</summary>
             按舰桥 JSON 文件的字节数统计。共用文件只估算对应记录的紧凑 UTF-8 大小。任务包含各版回执和认领，删除历史归入修改记录。编辑副本合计占用、只算一次条数。快照包含首版、回退点与当前版。
-            项目回收仅计登记信息。不计研究文件、旧版整包、图片、网页、运行队列、浏览器缓存和备份。预计释放按整批文件净变化计算，实际磁盘空间可能不同。不会自动清理。
+            项目回收仅计登记信息。不计研究文件、旧版整包、其他图片、网页、运行队列、浏览器缓存和备份。预计释放按整批文件净变化计算，实际磁盘空间可能不同。不会自动清理。
+            <p>AI 任务只计入能核验归属和内容的图片副本。清理时保留原图、其他记录仍使用的副本和无法核实的图片。</p>
           </details>
           <h3>筛选要清理的记录</h3>
           <p>也可请网页助手筛选记录，清理前需在此页面确认。</p>
@@ -350,6 +351,16 @@
         if (row.category === 'tasks') label.push(tr`${row.receipts} 份回执 · ${row.deletions} 条删除历史`);
         item.append(el('strong', row.reason ? tr('保留 · ') + tr.service(row.reason) : tr('清理'),row.reason ? '' : 'storage-accent'),
           el('span',label.join(' · ')), el('div',row.title + (row.excerpt ? ' — ' + row.excerpt : '')), el('small',row.key));
+        if (row.images?.length) {
+          const details = el('details');
+          details.append(el('summary',tr`图片明细（${row.images.length}）`));
+          for (const image of row.images) {
+            const action = image.reason ? tr('保留 · ') + tr.service(image.reason) : tr('清理');
+            details.append(el('div',[action, image.path || tr('无法核实的图片'), image.bytes && size(image.bytes)]
+              .filter(Boolean).join(' · ')));
+          }
+          item.append(details);
+        }
         list.append(item);
       }
       $('.storage-scroll').scrollTop = 0;
@@ -366,9 +377,19 @@
         history:tr('所列修改不能再撤销或重做，保留当前正文与结构'), snapshots:tr('移除可重放的中间快照，保留确认日志')};
       $('.storage-effects').textContent = [...new Set(chosen.map(r => effects[r.category]))].join('。') +
         (chosen.length ? '。' : '') + tr('保留所有研究文件、项目文件夹和 App 对话。');
+      const images = info.task_images;
+      if (images?.count || images?.kept) {
+        $('.storage-effects').append(el('strong','\n' + tr`图片副本 · 清理 ${images.count} 张（${size(images.bytes)}） · 保留 ${images.kept} 张`),
+          '\n' + tr('AI 任务只计入能核验归属和内容的图片副本。清理时保留原图、其他记录仍使用的副本和无法核实的图片。'));
+      }
       page(info.rows);
-      msg.textContent = tr`清理 ${info.count} 项 · 保留 ${info.protected} 项 · 预计释放 ${size(info.release)}`;
-      if (info.ticket) commit.hidden = consent.parentElement.hidden = false;
+      msg.textContent = images?.count || images?.kept
+        ? tr`清理 ${info.count} 条记录 · 保留 ${info.protected} 条记录 · 预计释放 ${size(info.release)}`
+        : tr`清理 ${info.count} 项 · 保留 ${info.protected} 项 · 预计释放 ${size(info.release)}`;
+      if (!images && chosen.some(r => r.category === 'tasks')) {
+        plan = null;
+        msg.textContent = tr('本机服务无法核对任务图片。请重新运行 SetupOrRepair.cmd，连接新版目录服务后再预览。');
+      } else if (info.ticket) commit.hidden = consent.parentElement.hidden = false;
       cancel.focus();
     }
     form.onsubmit = async event => {
@@ -392,7 +413,7 @@
     };
     commit.onclick = async event => {
       if (!event.isTrusted || !approved || !consent.checked || !plan?.ticket || writing || !dialog.matches(':modal')) return;
-      const {ticket} = plan;
+      const approval = {ticket:plan.ticket, image_count:plan.task_images?.count};
       approved = false;
       writing = back.disabled = cancel.disabled = consent.disabled = commit.disabled = true;
       msg.textContent = tr('正在复核并保存，请勿关闭页面…');
@@ -402,7 +423,7 @@
         await store.loading;
         await store.htmlSync;
         result = await navigator.locks.request('atlas-branch-transfer', () =>
-          navigator.locks.request('atlas-workbench-state', () => rpc('commit',{ticket})));
+          navigator.locks.request('atlas-workbench-state', () => rpc('commit',approval)));
         await store.loading;
         if (store.ready) await store.refresh();
       } catch (e) {

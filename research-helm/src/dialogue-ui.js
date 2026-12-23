@@ -247,6 +247,13 @@
         name.textContent=current && current.kind!=='branch' ? title(current) : tr('请选择目标对话');
         name.title=name.textContent;
         toggle.setAttribute('aria-expanded',String(!panel.hidden));
+        if (user.target) {
+          toggle.dataset.binding=user.target.id || 'once';
+          toggle.dataset.kind=user.target.kind;
+        } else {
+          delete toggle.dataset.binding;
+          delete toggle.dataset.kind;
+        }
         warning.textContent=problem ? message(problem) : '';
       }
       function updateRows(cat) {
@@ -306,6 +313,8 @@
         if (editing || user.targetBusy) return;
         dismiss();
         pop = el('div','dialogue-menu');
+        pop.dataset.binding=row.id;
+        pop.dataset.kind=row.kind;
         pop.setAttribute('role','menu');
         const rename = button(tr('重命名'),'',()=>{ dismiss(); begin(row.kind,row); });
         rename.disabled = !!row.deleted_at || !!row.invalid;

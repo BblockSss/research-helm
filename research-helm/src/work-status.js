@@ -69,6 +69,7 @@
       if (saving || !nodes.has(id)) return;
       id = nodes.get(id).reference_to || id;
       if (!dialog.open) returnFocus = document.activeElement;
+      dialog.dataset.assistantNode = id;
       pending = {id, expected: recordFor(id)};
       dialog.replaceChildren();
       const header = el('div', 'comment-dialog-header'), heading = el('h2', '', tr('设置工作标记')); heading.id = 'work-status-heading';

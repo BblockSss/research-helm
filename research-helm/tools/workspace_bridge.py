@@ -239,7 +239,7 @@ class Handler(BaseHTTPRequestHandler):
                 if parts != [] or len(data) > (16*1024*1024 if op == 'material-prepare' else 4096):
                     raise PermissionError
                 if op == 'material-info':
-                    result = {'workspace':read_workspace(server.root)['workspace_id'], 'version':1}
+                    result = {'workspace':read_workspace(server.root)['workspace_id'], 'version':1, 'image':True}
                 elif op == 'material-preview':
                     result = server.reader.request(json.loads(data))
                 else:

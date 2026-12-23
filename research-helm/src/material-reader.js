@@ -19,7 +19,7 @@
       const url = new URL(source.tracking_href || source.href, document.baseURI);
       if (url.protocol !== 'file:' || url.host || !/^\/[a-z]:\//i.test(url.pathname)) return;
       const path = decodeURIComponent(url.pathname);
-      if (!binary.test(path)) return path.toLowerCase();
+      if (ResearchImages.mime(path) || !binary.test(path)) return path.toLowerCase();
     } catch (_) {}
   }
 
@@ -74,6 +74,9 @@
   function message(code) {
     switch (code) {
       case 'loading': return tr('正在读取材料…');
+      case 'image_service': return tr('当前连接不支持图片预览。请点重试并允许打开本机程序。若仍无法预览，请在当前目录运行 SetupOrRepair.cmd 修复连接。');
+      case 'image_size': return tr('图片超过 32 MiB，请使用原有打开方式查看。');
+      case 'image_type': return tr('无法显示这张图片。请检查图片格式和文件是否完整。');
       case 'size': return tr('文件超过 2 MiB，请用浏览器或 VS Code 打开。');
       case 'binary': return tr('此文件不是可预览的文本，请使用原有打开方式。');
       case 'encoding': return tr('无法可靠识别编码，请用 VS Code 选择编码。');
@@ -162,6 +165,7 @@
       });
       for (const name of document.querySelectorAll('.material-name')) {
         const path = names.get(name);
+        if (!path) continue;
         name.setAttribute('aria-expanded',String(stack.some(w => w.paths.has(path))));
       }
     }
@@ -193,6 +197,12 @@
     // Consume Esc before the page's document-level shortcuts.
     // A modal image preview handles its own Esc first.
     window.addEventListener('keydown',event => {
+      if (pendingImage && event.key==='Escape' && !event.isComposing && event.target===pendingImage.name) {
+        event.preventDefault(); event.stopImmediatePropagation();
+        heldEscape=true;
+        cancelImage();
+        return;
+      }
       const win = stack.find(w => w.box.contains(event.target));
       if (!win || event.isComposing || document.querySelector('#content-image-preview[open]')) return;
       if (event.key==='Escape') {
@@ -268,12 +278,13 @@
       const allow=interactive && w.retry && w.source.manual && ['unregistered','cancelled'].includes(w.code);
       if (!store.ready && store.pendingRestore && globalThis.ResearchWorkspaceBridge) await store.restoring;
       if (w.abort.signal.aborted) throw 'offline';
-      const root=await globalThis.ResearchMaterialConnect?.(store,interactive);
+      const root=await globalThis.ResearchMaterialConnect?.(store,interactive,mode);
       if (!root?.previewMaterial || w.abort.signal.aborted) throw 'offline';
       const {project,node,ref}=w;
       if (allow) {
         const granted=await root.material('allow',{project,node,ref,en:document.documentElement.lang==='en'});
         if (granted?.error) throw granted.error;
+        if (w.abort.signal.aborted) throw 'offline';
       }
       const data=await root.previewMaterial({mode,project,node,ref},
         AbortSignal.any([w.abort.signal,AbortSignal.timeout(15000)]));
@@ -392,7 +403,8 @@
     }
     function open(source,project,node,trigger,saved,interactive=false) {
       const path=localURL(source);
-      if (!path) return;
+      // A restored text window must never auto-open a picture.
+      if (!path || ResearchImages.mime(path)) return;
       const existing=stack.find(win=>win.paths.has(path) && win.ref===refOf(source));
       if (existing) {
         if (!saved) close(existing);
@@ -440,6 +452,7 @@
       load(w,saved,interactive);
     }
     store.onMaterialBinding=refs=>{
+      if (pendingImage && refs.includes(pendingImage.ref)) cancelImage();
       for (const w of [...stack]) if (refs.includes(w.ref)) close(w,false);
     };
     function syncTitles() {
@@ -452,14 +465,69 @@
         w.box.setAttribute('aria-label',source.title);
       }
     }
+    let pendingImage;
+    function cancelImage() {
+      if (!pendingImage) return;
+      pendingImage.abort.abort();
+      pendingImage.name.removeAttribute('aria-busy');
+      pendingImage.name.style.removeProperty('cursor');
+      pendingImage=null;
+    }
+    function imageAction(name,source,project,node,path) {
+      name.setAttribute('aria-haspopup','dialog');
+      let issue, code;
+      // Use the same resolved reference and explicit retry/approval as text.
+      // A picture has no floating window, saved position or background polling.
+      async function activate(event) {
+        if (pendingImage?.name===name) return;
+        cancelImage();
+        issue?.remove();
+        name.focus({preventScroll:true});
+        const w={name,source,project,node,ref:refOf(source),code,retry:!!code,abort:new AbortController()};
+        pendingImage=w;
+        name.setAttribute('aria-busy','true');
+        name.style.cursor='progress';
+        const current=()=>pendingImage===w && name.isConnected && document.activeElement===name &&
+          name.getClientRects().length && !document.querySelector('dialog:modal') &&
+          localURL(lookup(project,node,w.ref) || {})===path;
+        try {
+          const data=await request(w,'image',event.isTrusted);
+          if (!current()) return;
+          code=null;
+          await ResearchImages.previewMaterial(data,name,current);
+        } catch (error) {
+          if (!current()) return;
+          code=typeof error==='string' ? error : 'offline';
+          issue=document.createElement('div');
+          issue.className='reader-issue material-image-issue';
+          const note=document.createElement('p');
+          note.className='reader-message'; note.setAttribute('role','alert');
+          note.textContent=message(code);
+          const retry=document.createElement('button');
+          retry.type='button'; retry.className='toolbar-button reader-refresh';
+          retry.textContent=tr('重试');
+          retry.dataset.browserInput='Click Retry in this tab to preview the local image.';
+          retry.addEventListener('click',activate);
+          issue.append(note,retry);
+          name.parentElement.after(issue);
+        } finally {
+          if (pendingImage===w) cancelImage();
+        }
+      }
+      return activate;
+    }
     function decorate(name,source,project,node) {
       const path=localURL(source);
       if (!path) return;
-      names.set(name,path);
       name.classList.add('material-name');
       name.tabIndex=0; name.setAttribute('role','button');
-      name.setAttribute('aria-expanded',String(stack.some(w=>w.paths.has(path))));
-      const activate=e=>open(source,project,node,name,null,e.isTrusted);
+      let activate;
+      if (ResearchImages.mime(path)) activate=imageAction(name,source,project,node,path);
+      else {
+        names.set(name,path);
+        name.setAttribute('aria-expanded',String(stack.some(w=>w.paths.has(path))));
+        activate=e=>open(source,project,node,name,null,e.isTrusted);
+      }
       name.addEventListener('click',e=>{ e.stopPropagation(); activate(e); });
       name.addEventListener('keydown',e=>{
         if (e.key==='Enter' || e.key===' ') {

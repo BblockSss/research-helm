@@ -2483,6 +2483,7 @@
       const matches = filtered.sections?.get(id) || [];
       if (matches.length) {
         const snippet = el('span', 'outline-snippet');
+        if (matches[0].key.startsWith('note-')) snippet.dataset.noteSnippet = '';
         snippet.append(document.createTextNode(matches[0].label + tr('：')), highlightedText(searchSnippet(matches[0].text, 20)));
         control.append(snippet);
       }
@@ -2679,6 +2680,7 @@
       const summary = el('span', 'node-summary');
       if (matches.length) {
         summary.classList.add('node-search-snippet');
+        if (matches[0].key.startsWith('note-')) summary.dataset.noteSnippet = '';
         summary.append(document.createTextNode(matches[0].label + tr('：')), highlightedText(searchSnippet(matches[0].text, 12)));
         summary.title = matches[0].label + tr('：') + matches[0].text;
       } else {
@@ -3651,7 +3653,7 @@
         (ids.some(id => !numbers.has(id)) ? labelFor('〔材料已移除〕') : '');
     });
   }
-  function renderMaterialLinks(element, files) {
+  function renderMaterialLinks(element, files, locate) {
     for (const child of [...element.childNodes]) {
       if (child.nodeType !== Node.TEXT_NODE || !/\[\[(?:材料|source):/.test(child.data)) continue;
       const fragment = document.createDocumentFragment();
@@ -3659,7 +3661,7 @@
       for (const match of child.data.matchAll(materialLinkPattern)) {
         const ids = match[1].split(',').map(materialId);
         if (ids.includes(null)) continue;
-        fragment.append(child.data.slice(end, match.index), sourceReferences(ids, files, true));
+        fragment.append(child.data.slice(end, match.index), sourceReferences(ids, files, true, locate));
         if (ids.some(id => !files.has(id))) fragment.append(el('span', 'comment-help', tr('〔材料已移除〕')));
         end = match.index + match[0].length;
       }
@@ -3667,7 +3669,7 @@
     }
     return element;
   }
-  function sourceReferences(ids, files, group = false) {
+  function sourceReferences(ids, files, group = false, locate = openSource) {
     const refs = el('sup', 'source-references');
     const ordered = [...new Set(ids)].map(id => files.get(id)).filter(Boolean).sort((a, b) => a.number - b.number);
     const grouped = group && ordered.length > 1;
@@ -3675,7 +3677,7 @@
     ordered.forEach((source, index) => {
       const {id, number} = source;
       if (grouped && index) refs.append(', ');
-      const ref = button(grouped ? String(number) : `[${number}]`, 'source-inline', () => openSource(id));
+      const ref = button(grouped ? String(number) : `[${number}]`, 'source-inline', () => locate(id));
       ref.dataset.sourceId = id;
       ref.title = `[${number}] ${source.title}\n${source.path}`;
       ref.setAttribute('aria-label', tr`引用 [${number}]：${source.title}，定位${source.kind === 'folder' ? tr('文件夹') : tr('文件')}条目`);
@@ -3931,12 +3933,13 @@
       bodyPanel.append(explanation);
     }
   }
-  function renderDetail({preserveView = false, editValues = null, changePersonalFinding = null, counts = null} = {}) {
-    if (interactions?.keepDetail(selected) && !editValues) return;
+  function renderDetail({preserveView = false, editValues = null, changePersonalFinding = null, appendFiles = null, counts = null} = {}) {
+    if (interactions?.keepDetail(selected) && !editValues && !appendFiles) return;
     const node = editValues ? {...byId.get(selected), ...editValues} : byId.get(selected);
     const projectDirectory = data.projects.find(project => project.root_id === rootId)?.directory;
     const proseField = (element, key) => searchField(editValues ? element : renderMaterialLinks(globalThis.ResearchImages.renderText(element, projectDirectory, projectByNode.get(node.id) || rootId), filesById), key);
-    const files = nodeSources(node).map((source, index) => ({...source, number: index + 1}));
+    const materialNode = appendFiles ? {...node, related_files: appendFiles.files} : node;
+    const files = nodeSources(materialNode).map((source, index) => ({...source, number: index + 1}));
     const filesById = new Map(files.map(source => [source.id, source]));
     const content = $('detail-content');
     function personalField(element, key, placeholder) {
@@ -4018,17 +4021,18 @@
       const card = el('li', 'source-card source-item');
       card.id = `source-${id}`;
       card.dataset.sourceId = id; card.dataset.citationNumber = number; card.tabIndex = -1;
-      const editable = (element, field) => editValues ? searchField(element, `related-file-${editIndex}-${field}`) : element;
+      const editing = editValues || (appendFiles && editIndex >= appendFiles.start);
+      const editable = (element, field) => editing ? searchField(element, `related-file-${editIndex}-${field}`) : element;
       const title = el('div', 'source-entry-title');
       if (source.kind === 'folder') card.dataset.kind = 'folder';
       title.append(el('span', 'source-number', `[${number}]`), editable(el('span', 'source-entry-name', source.title), 'title'));
-      if (!editValues) reader?.decorate(title.lastElementChild,source,projectByNode.get(node.id) || rootId,node.id);
+      if (!editing) reader?.decorate(title.lastElementChild,source,projectByNode.get(node.id) || rootId,node.id);
       if (source.kind === 'folder') title.append(el('span', 'source-kind', tr('文件夹')));
       const body = el('div', 'source-body');
-      if (source.description || editValues) body.append(editable(el('p', 'source-description', source.description), 'description'));
+      if (source.description || editing) body.append(editable(el('p', 'source-description', source.description), 'description'));
       const path = el('span', 'source-path', source.path);
       body.append(source.manual ? editable(path, 'path') : path);
-      if (source.href && !(source.manual && editValues)) body.append(sourceActions(source));
+      if (source.href && !(source.manual && editing)) body.append(sourceActions(source));
       if (source.kind !== 'folder' && !source.manual && source.excerpt) {
         const excerpt = el('details', 'source-preview'); excerpt.id = `excerpt-${id}`;
         excerpt.append(el('summary', '', tr('查看原文节选')), el('div', 'excerpt-label', tr`来源记录：${source.document_date || tr('日期未明确')}${source.excerpt_start ? tr` · 第 ${source.excerpt_start}–${source.excerpt_end} 行` : ''}${source.excerpt_truncated ? tr(' · 节选') : ''}`), el('pre', 'source-excerpt', source.excerpt));
@@ -4122,6 +4126,7 @@
     return {
       id: node.id, title: node.title, project: projectByNode.get(node.id),
       path: nodeAddress(node.id, 'Uncategorized').map(part => part.title).join(' / '),
+      parent: node.parent ?? null, work_tags: ResearchWorkStatus.tagsOf(node),
       tags: nodeStatuses(node), reference_to: node.reference_to, custom: Boolean(node._custom)
     };
   }
@@ -4401,11 +4406,16 @@
     clearTimeout(detailOpenTimer);
     $('detail-panel').classList.remove('mobile-open');
     detailResize.refresh();
+    updateFullscreenButton();
+  }
+  function updateFullscreenButton() {
+    const active = document.body.classList.contains('map-fullscreen');
     const control = $('web-fullscreen');
     control.textContent = active ? tr('退出全屏') : tr('网页全屏');
     control.setAttribute('aria-pressed', String(active));
     control.title = active ? tr('退出地图网页全屏（Shift+Enter 或 Esc）') : tr('地图铺满网页（Shift+Enter）');
   }
+  tr.onLanguage(updateFullscreenButton);
   $('web-fullscreen').addEventListener('click', () => setMapFullscreen(!document.body.classList.contains('map-fullscreen')));
   setMapFullscreen(false);
   $('map-viewport').addEventListener('scroll', schedulePersist, {passive: true});
@@ -4475,9 +4485,9 @@
     references, publishedRelatedFiles, nodeAddress, taskReview, historyEntries, recordChange, markChangeUndone, undoChange, redoChange,
     initialWorkspace: (state = initialWorkspace) => reconcileWorkspace(state), syncWorkspace, embeddedWorkspace,
     revealTopbar: () => { if (document.body.classList.contains('map-fullscreen')) setMapFullscreen(false); },
-    redrawDetail: (editValues, changePersonalFinding) => renderDetail({preserveView: true, editValues, changePersonalFinding}),
+    redrawDetail: (editValues, changePersonalFinding, appendFiles) => renderDetail({preserveView: true, editValues, changePersonalFinding, appendFiles}),
     jumpTo, showNodeRecords, showMaterials: () => selectDetailTab('materials'), focusBranch, copyNodeAddress, openNodeSize, applyStoredNodeStyle, notify: showToast, activeProject: () => activeProject, syncCustomNodes, syncNodeTrash,
-    visibleBranch, nodeSources, previewActive:()=>whatsNew.active, isDeleted: id => trashed.has(id),
+    visibleBranch, nodeSources, renderMaterialLinks, materialLinkText, openSource, previewActive:()=>whatsNew.active, isDeleted: id => trashed.has(id),
     canRefreshPage: () => !nodeSort && !projectSort && !mapCamera.dragging && !whatsNew.dragging && !workspaceWrites && !applyingHistoryChange && !reader?.busy(),
     refreshPage: projectId => { clearTimeout(persistTimer); persist(); if(projectId) localStorage.setItem(activeProjectKey,projectId); window.location.reload(); },
     onRevertComplete: request => writeWorkspace(workspace => {
@@ -4558,7 +4568,7 @@
       if (selected !== node.id || activeProject !== projectByNode.get(node.id)) throw new Error(tr('网页未能定位到指定节点。'));
       return assistantNodeInfo(node);
     },
-    view: () => ({project: activeProject, node: activeProject ? selected : null, mode: viewMode, query})
+    view: () => ({project: activeProject, node: activeProject ? selected : null, mode: viewMode, query, preview: whatsNew.active})
   }, () => ({project: activeProject, node: activeProject ? selected : null}));
   new ResizeObserver(() => { if (activeProject) { if (zoomMode === 'fit') fitMap(); else applyZoom(); } }).observe($('map-viewport'));
 })();

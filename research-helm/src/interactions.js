@@ -1,7 +1,7 @@
 (() => {
   'use strict';
   const {workspaceScheme} = document.documentElement.dataset;
-  function create({data, nodes, ownerOf, onChange, jumpTo, showNodeRecords, showMaterials, focusBranch, copyNodeAddress, nodeAddress, taskReview, notify, activeProject, syncCustomNodes, syncNodeTrash, visibleBranch, nodeSources, previewActive, isDeleted, refreshPage, canRefreshPage, openNodeSize, applyStoredNodeStyle, revealTopbar, references, onRevertComplete, redrawDetail, publishedRelatedFiles, historyEntries, recordChange, markChangeUndone, undoChange, redoChange, initialWorkspace, syncWorkspace, embeddedWorkspace}) {
+  function create({data, nodes, ownerOf, onChange, jumpTo, showNodeRecords, showMaterials, focusBranch, copyNodeAddress, nodeAddress, taskReview, notify, activeProject, syncCustomNodes, syncNodeTrash, visibleBranch, nodeSources, renderMaterialLinks, materialLinkText, openSource, previewActive, isDeleted, refreshPage, canRefreshPage, openNodeSize, applyStoredNodeStyle, revealTopbar, references, onRevertComplete, redrawDetail, publishedRelatedFiles, historyEntries, recordChange, markChangeUndone, undoChange, redoChange, initialWorkspace, syncWorkspace, embeddedWorkspace}) {
     const el = (tag, className, text) => { const e = document.createElement(tag); if (className) e.className = className; if (text !== undefined) e.textContent = text; return e; };
     const button = (text, className, action) => { const b = el('button', className, text); b.type = 'button'; b.addEventListener('click', action); return b; };
     const store = new globalThis.ResearchInteractionStore(refreshUI, notify, initialWorkspace);
@@ -356,6 +356,8 @@
       try { localStorage.setItem(key, '1'); } catch (_) { /* Keep unread state for the current page. */ }
     }
     const outputKey = (id, revision) => `${readOutputPrefix}${id}.r${revision}`;
+    const visibleAnswer = result => result?.status === 'done' && typeof result.app_answer === 'string'
+      && result.app_answer.trim() ? result.app_answer : '';
     // Aggregate once after records and reference targets are synchronized.
     // Map cards and outline rows only need counts, not sorted record lists.
     function syncRecordIndicators() {
@@ -372,8 +374,11 @@
           countsByNode.set(nodeId, counts);
         }
         if (record.kind === 'note') { counts.notes++; continue; }
-        if (store.resultFor(record)?.status !== 'done') { counts.requests++; continue; }
+        const result = store.resultFor(record);
+        if (result?.status !== 'done') { counts.requests++; continue; }
         counts.archived++;
+        // A receipt may precede the final answer for this same revision.
+        if (!visibleAnswer(result)) continue;
         const key = outputKey(record.id, record.revision);
         if (outputIsRead(key)) continue;
         if (firstScan) { rememberReadOutput(key); continue; }
@@ -423,6 +428,18 @@
     async function closeEditor(destination = null, event) {
       if (saving || draft?.targetBusy || draft?.picker?.dismiss(event)) return;
       if (dirty && !await globalThis.ResearchDismiss.confirm(draft?.cached ? tr('有尚未写入文件的文字。关闭编辑窗口？草稿会保留在当前浏览器会话中。') : tr('有尚未保存的文字，浏览器也未能暂存草稿。关闭会丢失这些文字，仍要关闭？'), globalThis.ResearchDismiss.anchor(event), tr('关闭编辑'), {discardLabel: draft?.cached ? '' : tr('放弃并关闭')})) return;
+      if (draft?.images) {
+        nodeEditor.detachNote();
+        if (dirty && draft.cached) {
+          for (const name of draft.images.keys()) {
+            if (!draft.body.includes(name)) try { sessionStorage.removeItem(imageKey(name)); } catch (_) {}
+          }
+        } else {
+          releaseImages(draft);
+          try { sessionStorage.removeItem(draft.key); } catch (_) {}
+        }
+      }
+      clearPreview();
       editor.close(); draft = null; dirty = false;
       const returnAgent = editorReturnAgent, returnScope = editorReturnScope;
       editorReturnAgent = false; editorReturnScope = undefined;
@@ -500,19 +517,188 @@
       }
     }
     setInterval(() => { if (editor.open && !saving) refreshRunEffort(); }, 2000);
+    // The draft owns new files until save. A tab-local copy keeps a restored
+    // Markdown token usable without writing files or retaining a file handle.
+    const imageKey = name => 'helm.note-image:' + name;
+    function releaseImages(current) {
+      for (const name of current.images.keys()) {
+        try { sessionStorage.removeItem(imageKey(name)); } catch (_) {}
+      }
+      current.images.clear();
+    }
+    function noteFiles(id) {
+      const node = nodes.get(id);
+      return node && !isDeleted(id) ? nodeSources(node) : [];
+    }
+    // Keep the native field in the layout. Only its rendered overlay changes,
+    // so a switch never replaces the draft, selection or resize handle.
+    const preview = el('div', 'comment-preview');
+    preview.id = 'comment-preview'; preview.hidden = true;
+    const citationHint = el('span', 'comment-citation-hint');
+    citationHint.setAttribute('role','status');
+    const draftUrls = new Map();
+    let citationTimer, previewScroll;
+    function clearPreview() {
+      editor.classList.remove('choosing-image');
+      clearTimeout(citationTimer);
+      citationHint.textContent = '';
+      if (preview.hidden) return;
+      const input = document.getElementById('comment-body');
+      previewScroll = {source:input.scrollTop, rendered:preview.scrollTop};
+      preview.hidden = true;
+      preview.replaceChildren();
+      for (const url of draftUrls.values()) URL.revokeObjectURL(url);
+      draftUrls.clear();
+    }
+    function draftImage(src) {
+      const path = ResearchImages.imageParts(src);
+      if (path?.length !== 4 || path[0] !== 'data' || path[1] !== 'images') return;
+      const name = path[3], item = draft.images.get(name);
+      if (!item || item.project !== path[2]) return;
+      if (!item.file) return '';
+      if (!draftUrls.has(name)) {
+        const blob = item.file.slice(0, item.file.size, ResearchImages.mime(name));
+        draftUrls.set(name, URL.createObjectURL(blob));
+      }
+      return draftUrls.get(name);
+    }
+    function showCitation(file) {
+      citationHint.textContent = '[' + file.number + '] ' + file.title;
+      clearTimeout(citationTimer);
+      citationTimer = setTimeout(() => { citationHint.textContent = ''; }, 3200);
+    }
+    // A system chooser can blur the field without focusing another DOM control.
+    for (const type of ['click','change','cancel']) editor.addEventListener(type, event => {
+      if (event.target.id === 'inline-image-file') editor.classList.toggle('choosing-image', type === 'click');
+    }, true);
+    // Window blur, file pickers and the insertion menus are part of editing.
+    // Switch only for a real click in the dialog or focus on another option.
+    function previewMessage(event) {
+      const target = event.target;
+      if (!editor.open || !draft || saving || !preview.hidden || target.closest('dialog') !== editor ||
+          target.closest('.comment-writing-area,.comment-field-label,#inline-insert-menu,#inline-image-file') ||
+          (event.type === 'focusin' && target === editor)) return;
+      editor.classList.remove('choosing-image');
+      const input = document.getElementById('comment-body');
+      if (!input.value.trim() || input === document.activeElement) return;
+      const record = {node_id:draft.nodeId, image_project:draft.imageProject};
+      try {
+        record.source_aliases = noteBindings({...draft, sourceKeys:new Map(draft.sourceKeys)}, true);
+      } catch (_) {
+        // A material changed identity. Do not point at its replacement.
+        record.node_id = null;
+      }
+      const context = noteContext(record, draft.entryId, false, showCitation);
+      ResearchReceiptMarkdown.render(preview, input.value, null, {...context, draftImage});
+      preview.hidden = false;
+      preview.scrollTop = previewScroll?.source === input.scrollTop ? previewScroll.rendered :
+        input.scrollTop / Math.max(1, input.scrollHeight - input.clientHeight) * (preview.scrollHeight - preview.clientHeight);
+    }
+    editor.addEventListener('focusin', previewMessage);
+    editor.addEventListener('click', previewMessage);
+    preview.addEventListener('click', event => {
+      if (!event.target.closest('a,button,img')) document.getElementById('comment-body').focus({preventScroll:true});
+    });
+    preview.addEventListener('contextmenu', event => {
+      if (event.shiftKey || saving || event.target.closest('a,button,img')) return;
+      event.preventDefault();
+      const input = document.getElementById('comment-body');
+      input.focus({preventScroll:true});
+      input.dispatchEvent(new MouseEvent('contextmenu', event));
+    });
+    document.addEventListener('keydown', event => {
+      if (!editor.open || event.defaultPrevented || !(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== 's') return;
+      if ((event.target !== document.body && event.target.closest('dialog') !== editor) ||
+          event.target.closest('input,[contenteditable=true]') ||
+          editor.matches('.choosing-image,:has(#inline-insert-menu:not([hidden]))') ||
+          document.querySelector('dialog:modal:not(#comment-editor)')) return;
+      event.preventDefault();
+      if (!saving) saveEditor();
+    });
+    function attachMessage(current, input, cached) {
+      const project = current.original?.project_id || ownerOf(current.nodeId);
+      current.images = new Map();
+      current.imageProject = cached?.imageProject || current.original?.image_project || project;
+      current.sourceKeys = ResearchReceiptMarkdown.noteAliases(cached?.sourceKeys);
+      for (const item of Array.isArray(cached?.images) ? cached.images : []) {
+        const name = item?.name || item;
+        if (!/^[a-f0-9-]{36}\.[a-z0-9]+$/i.test(name) || !ResearchImages.mime(name)) continue;
+        let file;
+        try {
+          const raw = atob(sessionStorage.getItem(imageKey(name)) || '');
+          if (raw) file = new File([Uint8Array.from(raw, ch => ch.charCodeAt(0))], name);
+        } catch (_) { /* Refuse to commit missing draft attachments. */ }
+        current.images.set(name, {file, cached:!!file, project:item.project || project});
+      }
+      nodeEditor.attachNote(input, () => project, {
+        preview,
+        task:current.kind === 'request',
+        files: () => noteFiles(current.nodeId),
+        async stage(file, name) {
+          // A continuous task editor reuses its input, with a new draft after each send.
+          const owner = draft;
+          let cached = false;
+          try {
+            const reader = new FileReader();
+            const raw = await new Promise((resolve, reject) => {
+              reader.onload = () => resolve(reader.result.split(',')[1]);
+              reader.onerror = reject;
+              reader.readAsDataURL(file);
+            });
+            sessionStorage.setItem(imageKey(name), raw);
+            cached = true;
+          } catch (_) { /* Large files can still be saved while this editor stays open. */ }
+          owner.images.set(name, {file, cached, project});
+        }
+      });
+      if (Array.isArray(cached?.selection) && cached.selection.length === 2 && cached.selection.every(Number.isInteger))
+        input.setSelectionRange(...cached.selection);
+      const remember = () => { if (draft && input.isConnected && dirty && !saving) storeDraft(); };
+      input.addEventListener('select', remember);
+      input.addEventListener('blur', remember);
+    }
+    // A branch move can allocate a new citation ID while the tab still owns
+    // a draft. Retain physical tracking IDs, never infer identity from a title.
+    function noteBindings(current, saving) {
+      const keys = current.sourceKeys, aliases = ResearchReceiptMarkdown.noteAliases(current.original?.source_aliases);
+      if (!/\[\[(?:材料|source):/.test(current.body)) return [];
+      const files = noteFiles(current.nodeId);
+      for (const [, group] of current.body.matchAll(/\[\[(?:材料|source):([^\]\s]+)\]\]/g)) {
+        for (const token of group.split(',')) {
+          let key;
+          try { key = decodeURIComponent(token); } catch (_) { continue; }
+          const id = aliases.get(key) || key;
+          const direct = files.find(file => file.id === id);
+          if (!keys.has(key) && direct) keys.set(key, direct.tracking_id || id);
+          if (!saving || !keys.has(key)) continue;
+          const matches = files.filter(file => (file.tracking_id || file.id) === keys.get(key));
+          if (matches.includes(direct)) continue;
+          if (matches.length !== 1) throw Error(tr('草稿引用的材料已变化。请核对并重新插入引用，草稿仍保留。'));
+          aliases.set(key, matches[0].id);
+        }
+      }
+      return [...aliases];
+    }
     function storeDraft() {
       if (!draft) return;
-      draft.body = document.getElementById('comment-body').value;
+      const input = document.getElementById('comment-body');
+      draft.body = input.value;
       const saved = draft.original?.routing;
-      dirty = draft.body !== (draft.original?.body || '') || !!(draft.picker && draft.original && (
+      const original = draft.original?.body || '';
+      dirty = draft.body !== original.replace(/\r\n?/g, '\n') || !!(draft.picker && draft.original && (
         !ResearchDialogues.same(draft.target,saved.target) || (draft.runModel || null)!==saved.model ||
         (draft.runEffort || null)!==saved.effort));
       try {
+        const images = draft.images && [...draft.images].filter(([name]) => draft.body.includes(name))
+          .map(([name, item]) => ({name, project:item.project}));
+        noteBindings(draft, false);
         sessionStorage.setItem(draft.key, JSON.stringify({body: draft.body,
+          images, selection:images && [input.selectionStart, input.selectionEnd],
+          imageProject:draft.imageProject, sourceKeys:draft.sourceKeys && [...draft.sourceKeys],
           runModel: draft.runModel, runEffort: draft.runEffort,
           target:draft.targetChanged && draft.body.trim() ? draft.target : undefined, workspace:ResearchDialogues.workspace(),
           revision:draft.original?.revision}));
-        draft.cached = true;
+        draft.cached = !images || images.every(({name}) => draft.images.get(name).cached);
       } catch (_) { draft.cached = false; }
       const state = document.getElementById('comment-save-state'); state.textContent = dirty ? tr('未保存到文件') : (draft.original ? tr('当前内容已保存') : tr('填写后点击保存')); state.dataset.state = dirty ? 'unsaved' : 'saved';
       updateProcessButton();
@@ -539,6 +725,8 @@
       draft = {nodeId, entryId, kind, original, key, runModel: cached?.runModel ?? original?.routing?.model ?? '',
         runEffort: cached?.runEffort ?? original?.routing?.effort ?? '', body: cached?.body ?? original?.body ?? '',
         target:cached?.target || original?.routing?.target, targetChanged:!!cached?.target};
+      editor.dataset.assistantNode = nodeId;
+      clearPreview(); previewScroll = null;
       editor.replaceChildren();
       const header = el('div', 'comment-dialog-header');
       header.append(el('h2', '', kind === 'note' ? (original ? tr('编辑笔记') : tr('添加笔记')) : (original ? tr('编辑AI任务') : tr('添加AI任务'))));
@@ -548,8 +736,9 @@
       const fieldLabel = el('label', 'comment-field-label', kind === 'note' ? tr('笔记内容') : tr('AI任务内容')); fieldLabel.htmlFor = 'comment-body';
       const input = el('textarea', 'comment-body'); input.id = 'comment-body'; input.value = draft.body; input.rows = 8;
       input.placeholder = kind === 'note' ? tr('记录想法、线索或以后想回看的内容……') : tr('写清要做什么、范围和完成条件。保存后由 AI 接手处理。');
-      input.addEventListener('input', storeDraft);
-      input.addEventListener('keydown', event => { if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') { event.preventDefault(); if (!saving) saveEditor(); } });
+      input.setAttribute('aria-label', fieldLabel.textContent);
+      input.addEventListener('focus', clearPreview);
+      input.addEventListener('input', () => { clearPreview(); previewScroll = null; storeDraft(); });
       const state = el('p', 'comment-save-state'); state.id = 'comment-save-state'; state.setAttribute('role', 'status');
       if (routed) {
         draft.targetPending=true;
@@ -557,10 +746,16 @@
         draft.picker.root.inert=true;
         body.append(draft.picker.root);
       }
-      body.append(fieldLabel, input);
+      const area = el('div', 'comment-writing-area');
+      fieldLabel.append(citationHint);
+      area.append(input, preview);
+      body.append(fieldLabel, area);
+      attachMessage(draft, input, cached);
       if (kind === 'note') {
-        const destination = el('p', 'comment-help', store.ready ? tr`保存到已连接的“${store.directory.name}”目录。` : tr`首次保存请选择当前 HTML 所在的${tr.brand()}文件夹，并允许浏览器读写。`);
+        const destination = el('p', 'comment-help', store.ready ? tr('笔记保存在本地 data/notes/ 目录。') : tr`首次保存请选择当前 HTML 所在的${tr.brand()}文件夹，并允许浏览器读写。`);
         destination.id = 'comment-destination'; body.append(destination);
+      } else {
+        body.append(el('p','comment-help',tr('右键插图或拖入图片。PNG、JPEG 保留原格式，其他图片转为单帧 PNG。手写链接不附图。')));
       }
       const actions = el('div', 'comment-editor-actions');
       const save = button(store.ready ? tr('保存') : tr('连接目录并保存'), 'comment-primary', () => saveEditor()); save.id = 'comment-save';
@@ -628,8 +823,11 @@
       const reusable=chosen && (keepChanges || chosen.kind!=='once');
       previous.picker?.dispose();
       const next=draft={entryId,nodeId,kind,key:draftKey(nodeId,kind),original:null,
+        images:keepChanges ? previous.images : new Map(), imageProject:keepChanges ? previous.imageProject : ownerOf(nodeId),
+        sourceKeys:keepChanges ? previous.sourceKeys : new Map(),
         body:keepChanges ? input.value : '',afterSend:true,runModel,runEffort,runModelReady,runEffortReady,
         target:reusable ? chosen : null,targetChanged:!!reusable,preferenceLoaded:!!reusable};
+      clearPreview(); previewScroll = null;
       input.value=next.body;
       editor.querySelector('h2').textContent=tr('添加AI任务');
       editor.querySelector('.dialog-feedback')?.remove();
@@ -693,6 +891,13 @@
           node_title: node?.title || draft.original?.node_title || draft.nodeId,
           ...(!draft.original || (draft.kind==='note' && !draft.original.created_at) ? {created_at:new Date().toISOString()} : {}),
           body: input.value, deleted: false};
+        const source_aliases = noteBindings(draft, true);
+        const origins = ResearchReceiptMarkdown.noteOrigins({
+          body:record.body, project_id:draft.imageProject, source_aliases
+        }, record.project_id);
+        delete record.image_project;
+        delete record.source_aliases;
+        Object.assign(record, origins);
         if (draft.kind === 'request') {
           record.request_type ??= 'task';
           if (draft.picker) {
@@ -715,14 +920,15 @@
           record.context = node ? {id: node.id, title: node.title, parent: node.parent, question: node.question, summary: node.summary, source_ids: node.source_ids} : draft.original?.context;
           record.target_changes ??= [];
         }
-        const saved = draft.original && !dirty ? draft.original : await store.save(record, draft.original, {rememberTarget:!!draft.picker});
+        const saved = draft.original && !dirty ? draft.original : await store.save(record, draft.original, {rememberTarget:!!draft.picker, noteImages:draft.images});
+        releaseImages(draft);
         committed = true;
         try { sessionStorage.removeItem(draft.key); } catch (_) { /* The disk copy is authoritative. */ }
         draft.original = saved; draft.key = draftKey(saved.node_id, saved.kind, saved.id);
         dirty = false;
         state.textContent = tr('已保存到本地文件'); state.dataset.state = 'saved'; save.textContent = tr('保存');
         const destination = document.getElementById('comment-destination');
-        if (destination) destination.textContent = tr`保存到已连接的“${store.directory.name}”目录。`;
+        if (destination) destination.textContent = tr('笔记保存在本地 data/notes/ 目录。');
         if (sessionMode && saved.kind === 'request') {
           state.textContent = tr('已保存，正在提交任务……');
           draft.failedRevision=null; draft.picker?.clearIssue();
@@ -830,6 +1036,7 @@
       return {
         app_url: app?.href, id: record.id, node_id: record.node_id, node_title: record.node_title,
         path: nodeAddress(record.node_id, 'Uncategorized').map(part => part.title).join(' / '),
+        target: record.routing?.target && ResearchDialogues.targetOf(record.routing.target),
         revision: record.revision, preview: record.body.split('\n', 1)[0].slice(0, 140), updated_at: record.updated_at,
         status: result?.status || (claim?.request_revision === record.revision ? claim.status : 'pending')
       };
@@ -914,8 +1121,41 @@
     let searchRecords = null;
     const answerText = new WeakMap();
     const recordKey = (record, part) => record.kind + '-' + record.id + '-' + part;
-    const visibleAnswer = result => result?.status === 'done' && typeof result.app_answer === 'string'
-      && result.app_answer.trim() ? result.app_answer : '';
+    function noteContext(record, entryId = record.node_id, showNode = false, onLocate) {
+      const aliases = ResearchReceiptMarkdown.noteAliases(record.source_aliases);
+      const remap = token => token.replace(/:([^\]\s]+)\]\]$/, (suffix, group) => {
+        try {
+          return ':' + group.split(',').map(key => {
+            const id = aliases.get(decodeURIComponent(key));
+            return id ? encodeURIComponent(id) : key;
+          }).join(',') + ']]';
+        } catch (_) { return suffix; }
+      });
+      const node = nodes.get(record.node_id);
+      let files;
+      function locate(id) {
+        if (previewActive() || !nodes.has(entryId) || isDeleted(entryId) ||
+            !noteFiles(record.node_id).some(file => file.id === id && file.path === files.get(id)?.path)) return;
+        if (showNode || manager.open) {
+          manager.close();
+          if (runner.isOpen()) runner.close();
+          jumpTo(entryId);
+        }
+        if (document.getElementById('detail-content').dataset.nodeId === entryId) {
+          openSource(id);
+          onLocate?.(files.get(id));
+        }
+      }
+      return {
+        project: [record.image_project,record.project_id].find(ResearchNodeEditor.validNodeId),
+        label: token => node ? materialLinkText(remap(token), node) : tr('〔材料已移除〕'),
+        renderSource(element) {
+          files ??= new Map(noteFiles(record.node_id).map((file,i) => [file.id,{...file,number:i+1}]));
+          element.textContent = remap(element.textContent);
+          renderMaterialLinks(element, files, locate);
+        }
+      };
+    }
     function recordSearchEntries(nodeId) {
       if (!store.ready || store.loadedDirectory !== store.directory) return [];
       if (!searchRecords) {
@@ -929,7 +1169,9 @@
             if (text) entries.push({key:recordKey(record, part), label, text, record:true});
           };
           const note = record.kind === 'note';
-          add('body', note ? tr('笔记') : tr('AI 任务'), record.body);
+          let indexed;
+          entries.push({key:recordKey(record,'body'), label:note ? tr('笔记') : tr('AI 任务'), record:true,
+            get text() { return indexed ??= ResearchReceiptMarkdown.searchText(record.body, noteContext(record)); }});
           if (note) continue;
           const result = store.resultFor(record);
           if (!result) continue;
@@ -946,6 +1188,55 @@
         }
       }
       return searchRecords.get(references.identity(nodeId)) || [];
+    }
+    function recordBody(record, entryId, showNode) {
+      const task = record.kind === 'request';
+      const content = el('div', task ? 'comment-task-body' : 'comment-record-body');
+      ResearchReceiptMarkdown.render(content, record.body, null, noteContext(record,entryId,showNode));
+      // Markdown adds a newline after the closing block, outside the authored body.
+      if (task && content.lastChild?.nodeValue === '\n') content.lastChild.remove();
+      return content;
+    }
+    // Read the rendered prose once, skipping image destinations, code examples
+    // and the duplicate text in KaTeX's visual and accessibility layers.
+    function recordCaption(content) {
+      const text = document.createTreeWalker(content, NodeFilter.SHOW_TEXT);
+      let line = '';
+      while (text.nextNode()) {
+        const node = text.currentNode;
+        if (node.parentElement.closest('code,pre,.overview-math,.note-blocked-image')) continue;
+        if (node.data.includes('![')) continue;
+        line += line ? node.data : node.data.trimStart();
+        if (line.includes('\n') || line.length >= 80) break;
+      }
+      return line.slice(0, 80).split('\n', 1)[0].trimEnd();
+    }
+    function recordPreview(record, content) {
+      const preview = el('span', record.kind === 'request' ? 'comment-task-preview' : 'comment-note-preview');
+      if (!record.body.includes('![')) {
+        preview.textContent = ' · ' + record.body.split('\n', 1)[0].slice(0, 80);
+        return preview;
+      }
+      const caption = recordCaption(content);
+      if (caption) preview.textContent = ' · ' + caption;
+      const images = content.querySelectorAll('img.overview-content-image');
+      if (!images.length) return preview;
+
+      // Use the same validated local URL and browser cache as the full body.
+      // Leave the original title and alt text out of the private preview.
+      const row = el('span', 'record-image-row');
+      const thumb = el('img', 'record-thumbnail');
+      thumb.alt = '';
+      thumb.loading = 'lazy';
+      thumb.decoding = 'async';
+      thumb.addEventListener('click', event => event.preventDefault());
+      thumb.addEventListener('load', () => ResearchImages.enablePreview(thumb), {once:true});
+      thumb.addEventListener('error', () => thumb.replaceWith(el('span', 'record-image-missing', tr('图片不可用'))), {once:true});
+      thumb.src = images[0].src;
+      row.append(thumb);
+      if (images.length > 1) row.append(el('span', 'record-image-count', tr`共 ${images.length} 张图`));
+      preview.append(row);
+      return preview;
     }
     function recordCard(record, showNode = false, entryId = record.node_id) {
       const searchable = (element, part) => {
@@ -964,8 +1255,8 @@
       if (!terminal && matching && claim?.status === 'released') state = tr('待接手');
       recordCards.set(details, {record, threadId: result?.thread_id});
       const summary = el('summary', '', state);
-      const preview = ` · ${record.body.split('\n')[0].slice(0, 80)}`;
-      summary.append(el('span', isTask ? 'comment-task-preview' : 'comment-note-preview', preview));
+      const content = searchable(recordBody(record, entryId, showNode), 'body');
+      summary.append(recordPreview(record, content));
       details.append(summary);
       if (showNode) {
         if (nodes.has(record.node_id)) {
@@ -976,13 +1267,11 @@
       }
       if (isTask) {
         const task = el('section', 'comment-task');
-        task.append(el('h4', '', tr('任务')), searchable(el('div', 'comment-task-body', record.body), 'body'));
+        task.append(el('h4', '', tr('任务')), content);
         if (!terminal && record.routing?.target?.kind==='branch')
           task.append(el('p','dialogue-warning',ResearchDialogueUI.message('retired-scope')));
         details.append(task);
-      } else {
-        details.append(searchable(el('p', 'comment-record-body', record.body), 'body'));
-      }
+      } else details.append(content);
       const saved = new Date(record.updated_at);
       const stamp = el('time', 'comment-help');
       if (Number.isFinite(saved.getTime())) stamp.dateTime = saved.toISOString();
@@ -1236,7 +1525,17 @@
         const stamp = Date.parse(row.date);
         const time = Number.isFinite(stamp) ? new Date(stamp).toLocaleString('zh-CN', {hour12: false}) : tr('时间未知');
         const description = row.kind==='paste' ? tr(row.description) : row.kind === 'research' ? row.fields.map(f => fieldNames.get(f) || f).join('、') : row.description;
-        if (description) item.append(el('p', 'history-entry-description', description));
+        const request = row.kind === 'task-delete' && store.records.find(record => record.kind === 'request' &&
+          record.id === row.data.requestId && record.revision === row.data.revision);
+        if (request) {
+          const view = el('details','history-task');
+          view.dataset.recordSection = row.id;
+          view.append(el('summary','history-entry-description',description || tr('任务')));
+          view.addEventListener('toggle', () => {
+            if (view.open && view.childElementCount === 1) view.append(recordBody(request,request.node_id,true));
+          });
+          item.append(view);
+        } else if (description) item.append(el('p', 'history-entry-description', description));
         item.append(el('p', 'comment-help history-entry-meta', [row.title, project, row.undone && tr('已撤销')].filter(Boolean).join(' · ')));
         const footer = el('div', 'history-entry-footer');
         const timestamp = el('time', 'comment-help history-entry-time', time);
@@ -1358,6 +1657,7 @@
     function closeMenu(restore = false) {
       closeSubmenus(); menu.hidden = true;
       delete menu.dataset.relatedFiles;
+      delete menu.dataset.assistantNode;
       delete menu.dataset.relatedNodes;
       if (menu.parentElement !== document.body) document.body.append(menu);
       if (restore) menuReturnFocus?.focus({preventScroll: true});
@@ -1451,6 +1751,7 @@
       const back = menuItem(aiMenu, tr('‹ 返回'), () => closeAiMenu(true), 'context-submenu-back');
       back.hidden = true;
       const add = menuItem(aiMenu, tr('添加'), () => openEditor(nodeId, 'request'));
+      add.dataset.assistantAction='add-task';
       const process = menuItem(aiMenu, tr('处理'), async () => {
         closeMenu();
         if (nodeEditor.busy() && !await finishDetailsBeforeTask()) return;
@@ -1735,7 +2036,7 @@
       ? nodes.has(project) && ownerOf(project)===project && !isDeleted(project)
       : canCreateChild(target,project);
     const pasteBlocked=()=>pasting || previewActive() || nodeEditor.busy() || rename.busy() || changingProject || dirty || saving;
-    async function applyPaste(entry,redo,request=null) {
+    async function applyPaste(entry,redo,request=null,assistantGuard=null) {
       if (pasteBlocked())
         throw Error(tr('请先完成当前操作。'));
       pasting=true;
@@ -1747,13 +2048,86 @@
           data, runner, publication:()=>loadedPublication,
           check:()=>!previewActive() && !nodeEditor.busy() && !rename.busy() && !changingProject && !dirty && !saving &&
             (!request || (activeProject()===project && canPasteAt(request.target,request.project) &&
-              (request.target!==null || request.project===project)))
+              (assistantGuard ? assistantGuard() : request.target!==null || request.project===project)))
         });
+        // An explicitly addressed assistant request may target a background
+        // project. Keep navigation and both clipboard histories untouched.
+        if (assistantGuard) return result;
         if (!previewActive() && activeProject()===project && result.project===project && !nodeEditor.busy() && !rename.busy()) {
           if (!entry || redo) jumpTo(result.nodeId);
           else if (nodes.has(result.data.parent)) jumpTo(result.data.parent);
         }
       } finally { pasting=false; }
+    }
+    function assistantWriteGuard(current) {
+      const root=store.overviewRoot, project=activeProject();
+      return ()=>current() && root && store.overviewRoot===root && project===activeProject() &&
+        !store.pendingRestore && !previewActive() && !rename.busy() && !changingProject && !dirty && !saving &&
+        !document.querySelector('dialog[open]') && !nodeTrash.busy() && !nodeCreator.busy() &&
+        !projectCreator.busy() && !workStatus.busy() && canRefreshPage();
+    }
+    async function assistantLink(args, _refresh, current) {
+      const {source,target}=args;
+      const valid=ResearchNodeEditor.validNodeId;
+      const guard=assistantWriteGuard(current);
+      if (!valid(source) || !valid(target) || Object.keys(args).some(k=>!['source','target'].includes(k)) ||
+          nodeEditor.relatedBlock(source,target)) throw Error('Check the node IDs. Both nodes must exist, be different and not already linked.');
+      if (pasteBlocked() || !guard()) throw Error('Finish the current operation before linking nodes.');
+      const id=references.identity(source), project=ownerOf(source), other=ownerOf(target);
+      await store.loading;
+      await store.refresh();
+      const available=()=>guard() && !pasting && ownerOf(source)===project && ownerOf(target)===other &&
+        references.identity(source)===id && !nodeEditor.relatedBlock(source,target);
+      if (!available() || store.pasteReadIssue) throw Error('The nodes changed. Check both IDs before linking.');
+      const check=async()=>{
+        if (!available() || (await store.publishedContent())?.snapshot!==loadedPublication ||
+            await store.agentRead(null,'pending-branch-transfer.json') || !available())
+          throw Error('The workspace changed. Check both nodes before linking.');
+      };
+      const revision=await nodeEditor.linkSaved(source,target,check);
+      const saved=await store.agentRead('node-edits',id+'.json');
+      if (!current() || saved?.revision!==revision || saved.node_id!==id || saved.project_id!==project ||
+          !nodes.get(id)?.related_ids.includes(target))
+        throw Error('Link result is uncertain. Check the source node before retrying.');
+      return {status:'linked',source_id:source,target_id:target,node_id:id,project_id:project,revision};
+    }
+    async function assistantPaste(args, _refresh, current) {
+      const {source,branch=false}=args;
+      const free=Object.hasOwn(args,'free');
+      const destination=free ? args.free : args.under;
+      const valid=ResearchNodeEditor.validNodeId;
+      if (free===Object.hasOwn(args,'under') || !valid(source) || !valid(destination) ||
+          typeof branch!=='boolean' || Object.keys(args).some(k=>!['source','branch','free','under'].includes(k)))
+        throw Error('Specify an exact source ID and either under NODE_ID or free PROJECT_ID.');
+      const target=free ? null : destination;
+      const origin=ownerOf(source), project=free ? destination : ownerOf(target);
+      const available=id=>nodes.has(id) && !isDeleted(id);
+      const endpoints=()=>available(source) && ownerOf(source)===origin && available(origin) &&
+        available(project) && available(destination);
+      const validPlan=()=>endpoints() && canPasteAt(target,project) && (!branch || visibleBranch(source).length>1);
+      if (!endpoints()) throw Error('Source or destination not found. Check both IDs.');
+      if (!free && nodes.get(target).reference_to)
+        throw Error('A reference cannot have children. Choose the original node or another destination.');
+      if (!canPasteAt(target,project)) throw Error('Check the destination. Use a project root ID for --free.');
+      if (branch && visibleBranch(source).length<=1)
+        throw Error('A branch needs at least one child. Omit --branch to copy a single node.');
+      const root=store.overviewRoot;
+      const safe=assistantWriteGuard(current);
+      const guard=()=>safe() && validPlan();
+      if (pasteBlocked() || !guard()) throw Error('Finish the current operation and return to the connected workspace before pasting.');
+      const row=await applyPaste(null,false,{source,target,project,origin,branch},guard);
+      // pasteNodes refreshes from disk after its journal has committed. Never
+      // report a click, a rolled-back write or an unreadable result as success.
+      const saved=store.workbench?.history?.find(x=>x.id===row?.id);
+      const members=row?.data?.members;
+      const copies=new Map(store.customNodes.filter(n=>n.paste_id===row?.id).map(n=>[n.node_id,n]));
+      if (!current() || store.overviewRoot!==root || !saved || saved.kind!=='paste' || saved.undone ||
+          saved.project!==project || saved.nodeId!==row.nodeId || saved.data?.digest!==row.data.digest ||
+          !members?.length || members[0]!==row.nodeId || members.length!==copies.size ||
+          copies.get(row.nodeId)?.parent_id!==target || !members.every(id=>copies.get(id)?.project_id===project))
+        throw Error('Paste result is uncertain. Check the destination and Change History before retrying.');
+      return {status:'pasted',paste_id:row.id,source_id:source,node_id:row.nodeId,project_id:project,
+        parent_id:target,node_ids:members,count:members.length};
     }
     async function pasteEntry(target,branch,source=copiedNode,canvasProject=null) {
       if (pasting || previewActive()) return;
@@ -1809,6 +2183,7 @@
     function openMenu(nodeId, x, y, focusTarget, keyboard = false) {
       closeMenu(); menu.replaceChildren();
       menu.append(el('div', 'context-node-title', nodeId ? nodes.get(nodeId).title : tr('地图空白处')));
+      if (nodeId) menu.dataset.assistantNode=nodeId;
       const canvasProject=!nodeId && focusTarget?.id==='map-viewport' ? activeProject() : null;
       const pasteAction=[tr('粘贴'),event=>openPasteMenu(nodeId,event.currentTarget,true,canvasProject)];
       const actions = nodeId ? [
@@ -1845,6 +2220,8 @@
         const item = menuItem(menu, text, action);
         if (text === tr('重命名') && focusTarget.closest('.project-card')) appendProjectLocator(nodeId);
         if (!nodeId && text === tr('刷新')) item.dataset.assistantRefresh = '';
+        if (text===tr('设置标签')) item.dataset.assistantAction='set-tags';
+        if (text === tr('AI任务')) item.dataset.assistantAction='ai-tasks';
         if (text === tr('AI任务')) bindSubmenu(item, aiMenu, item => openAiMenu(nodeId, item));
         else if (text===tr('复制')) {
           item.classList.add('copy-node-address'); item.title=tr('复制节点地址'); onMenuHover(item,closeSubmenus);
@@ -2023,7 +2400,7 @@
       };
       menuItem(menu, tr('添加相关文件'), () => change(null));
       menuItem(menu, tr('添加文件夹'), () => change(null, true));
-        if (card) {
+        if (card && nodeEditor.canRemoveFile(card.dataset.sourceId)) {
           const unlink = menuItem(menu, card.dataset.kind === 'folder' ? tr('解除文件夹关联') : tr('解除文件关联'), () => change(card.dataset.sourceId));
           unlink.title = nodeEditor.editing()
             ? tr('仅解除材料关联，保存后生效。磁盘上的材料保留。')
@@ -2182,7 +2559,7 @@
         topButton.title = store.ready ? tr('点击管理笔记') : tr`连接${tr.brand()}目录后可保存笔记`;
       }, recordSearchEntries, rebaseEditor:nodeEditor.rebase, detailAddButton, notesSection, taskSection, decorate, markOutputsRead, openEditor, locateFile, canTrackMaterial: () => store.overviewRoot && store.materialServiceOnline(), bindRevert: reverter.bind, openTrash: nodeTrash.open, deleteMapNode, workControl: workStatus.control,
       startAssistant: (actions, view) => globalThis.ResearchAssistant?.start(store, {
-        ...actions, ...storage.actions,
+        ...actions, ...storage.actions, paste:assistantPaste, link:assistantLink,
         tasks: args => assistantTasks(args).map(assistantTaskInfo),
         task: ({id}) => {
           const record = assistantTask(id), result = store.resultFor(record);

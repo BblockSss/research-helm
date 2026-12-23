@@ -3,6 +3,99 @@
 
   const {workspaceLabel, workspaceScheme} = document.documentElement.dataset;
 
+  // The receiver owns the draft, permissions and file lifecycle. An unopened
+  // detail field can provide its editing surface on demand during a file drag.
+  function imageDropTargets() {
+    const targets = new WeakMap();
+    const caret = document.createElement('span');
+    caret.className = 'image-drop-caret';
+    caret.setAttribute('aria-hidden', 'true');
+    let active = null, expiry, restoreLayout;
+    function clear() {
+      clearTimeout(expiry);
+      active?.classList.remove('image-drop-active');
+      active = null;
+      caret.remove();
+      restoreLayout?.();
+      restoreLayout = null;
+    }
+    function position(surface, value, {offset, rect}, x, y) {
+      // Chromium reports the upstream rectangle at a soft wrap and has
+      // no rectangle for an empty line, including an entirely empty field.
+      if (rect?.height && !(offset < value.length && x < rect.left && y > rect.top + rect.height)) return rect;
+      const style = getComputedStyle(surface), box = surface.getBoundingClientRect();
+      const left = box.left + surface.clientLeft + parseFloat(style.paddingLeft);
+      const top = box.top + surface.clientTop + parseFloat(style.paddingTop) - surface.scrollTop;
+      const height = parseFloat(style.lineHeight) || parseFloat(style.fontSize) * 1.2;
+      let row = Math.max(0, Math.floor((y - top) / height));
+      // The region below the final blank line also points at the end.
+      while (row && document.caretPositionFromPoint(x, top + (row - .5) * height)?.offset === offset) row--;
+      return {left, top:top + row * height, height};
+    }
+    function locate(surface, point) {
+      if (point.offsetNode === surface) return {offset:point.offset, rect:point.getClientRect()};
+    }
+    function receive(event) {
+      const data = event.dataTransfer;
+      if (!data?.types.includes('Files')) return;
+      event.preventDefault(); // Never let a file replace the workspace, even outside an editor.
+      const x = event.clientX, y = event.clientY;
+      const dropping = event.type === 'drop';
+      const files = [...data.items].filter(item => item.kind === 'file');
+      const file = dropping && data.files.length === 1 && data.files[0];
+      const images = globalThis.ResearchImages;
+      const supported = dropping
+        ? file && !files[0]?.webkitGetAsEntry?.()?.isDirectory && (images.mime(file.name) || images.extension(file.name) === 'pdf')
+        : files.length <= 1 && (!files[0]?.type || /^(image\/|application\/(pdf|octet-stream)$)/.test(files[0].type));
+      // Opening a field replaces the original drag target. Use the live element
+      // under the pointer and check it again after the previous editor collapses.
+      let hit = document.elementFromPoint(x, y), surface = hit;
+      while (surface && !targets.has(surface)) surface = surface.parentElement;
+      const activate = targets.get(surface)?.activate;
+      let opened;
+      if (supported && activate) {
+        opened = activate(y);
+        surface = opened?.surface;
+        hit = document.elementFromPoint(x, y);
+      }
+      const target = targets.get(surface);
+      const point = supported && target && surface.contains(hit) && target.input.isConnected && !target.input.disabled &&
+        !target.input.readOnly && target.enabled() && document.caretPositionFromPoint?.(x, y);
+      const place = point && target.locate(surface, point, x, y, hit);
+      data.dropEffect = place ? 'copy' : 'none';
+      if (!place || dropping || active !== surface) clear();
+      if (!place || dropping) opened?.restore?.();
+      if (!place) return;
+      const {offset} = place;
+      if (dropping) { target.insert(file, offset); return; }
+      if (!active) {
+        active = surface;
+        restoreLayout = opened?.restore;
+        surface.classList.add('image-drop-active');
+        (surface.closest('dialog') || document.body).append(caret);
+      }
+      // OS drags can be cancelled without a DOM dragleave or dragend.
+      clearTimeout(expiry);
+      expiry = setTimeout(clear, 1200);
+      caret.dataset.offset = offset;
+      const rect = position(surface, target.input.value, place, x, y);
+      const box = surface.getBoundingClientRect();
+      const top = Math.max(box.top, rect.top);
+      Object.assign(caret.style, {left:rect.left + 'px', top:top + 'px',
+        height:Math.max(1, Math.min(rect.top + rect.height - top, box.bottom - top)) + 'px'});
+    }
+    for (const type of ['dragenter','dragover','drop']) window.addEventListener(type, receive, true);
+    window.addEventListener('dragleave', event => {
+      if (active?.contains(event.target) && !active.contains(event.relatedTarget)) clear();
+    }, true);
+    window.addEventListener('dragend', clear, true);
+    window.addEventListener('blur', clear);
+    return (input, insert, options = {}) => {
+      targets.set(options.surface || input, {input, insert, locate, enabled:() => true, ...options});
+    };
+  }
+  const attachImageDrop = imageDropTargets();
+
   function create(store, materials) {
     const el = (tag, classes, text) => {
       const element = document.createElement(tag);
@@ -45,12 +138,13 @@
     }
     function closeMenu() {
       menu.hidden = true;
+      if (menu.parentElement !== document.body) document.body.append(menu);
       restoreCaret(target);
     }
     function closeDialog() {
       if (busy) return;
       dialog.close();
-      restoreCaret(selection);
+      restoreCaret(selection?.prior || selection);
       selection = pending = pdf = null;
     }
     function replace({input, start, end}, text, selectStart = text.length, selectEnd = selectStart) {
@@ -63,7 +157,7 @@
       return (start && input.value[start - 1] !== '\n' ? '\n' : '') + text
         + (input.value[end] === '\n' ? '' : '\n');
     }
-    const fits = ({input, start, end}, text) => input.value.length - (end - start) + text.length <= input.maxLength;
+    const fits = ({input, start, end}, text) => input.maxLength < 0 || input.value.length - (end - start) + text.length <= input.maxLength;
 
     function insertFormula() {
       closeMenu();
@@ -92,9 +186,10 @@
       materialDialog.close();
       restoreCaret(target);
     }
+    const availableMaterials = () => target?.note ? target.note.files() : materials.list();
     const confirm = button('comment-primary', tr('插入引用'), () => {
       if (!target?.input.isConnected) { closeMaterials(); return; }
-      const ids = materials.list().filter(file => checked.has(file.id)).map(file => encodeURIComponent(file.id));
+      const ids = availableMaterials().filter(file => checked.has(file.id)).map(file => encodeURIComponent(file.id));
       if (!ids.length && !editingCitation) return;
       const caret = editingCitation ? target : {...target, start: target.end};
       if (editingCitation && caret.input.value.slice(caret.start, caret.end) !== editingCitation) {
@@ -108,6 +203,7 @@
       replace(caret, token);
     });
     function addEntry(folder) {
+      if (target?.note) return;
       const anchor = {...target};
       materialDialog.close();
       materials.add(anchor.input.dataset.editPath, input => {
@@ -134,24 +230,29 @@
     function showMaterials() {
       heading.textContent = editingCitation ? tr('修改材料引用') : tr('添加材料引用');
       materialDialog.setAttribute('aria-label', heading.textContent);
-      const files = materials.list();
+      const files = availableMaterials();
+      for (const action of [addMaterial, addFolder]) action.disabled = action.hidden = !!target?.note;
       checked = new Set(files.filter(file => checked.has(file.id)).map(file => file.id));
       list.replaceChildren(...files.map((file, index) => {
         const row = el('label', 'material-option');
         const box = el('input', '');
         box.type = 'checkbox';
+        if (target?.note) box.dataset.sourceId = file.id;
         box.checked = checked.has(file.id);
         box.addEventListener('change', () => {
           if (box.checked) checked.add(file.id); else checked.delete(file.id);
           updateConfirm();
         });
         row.append(box, el('span', '', '[' + (index + 1) + '] ' + (file.kind === 'folder' ? tr('文件夹 · ') : '') + (file.title || file.path || tr('未命名材料'))));
+        if (target?.note && file.path && file.path !== file.title) {
+          row.lastElementChild.append(el('small','note-source-path',file.path));
+        }
         return row;
       }));
       message.textContent = files.length ? '' : tr('本节点还没有材料，可先添加文件、网址或文件夹。');
       updateConfirm();
       materialDialog.showModal();
-      (list.querySelector('input') || addMaterial).focus();
+      (list.querySelector('input') || (target?.note ? header.querySelector('button') : addMaterial)).focus();
     }
     function chooseMaterial() {
       closeMenu();
@@ -273,6 +374,21 @@
       choose.textContent = tr`选择${tr.brand()}文件夹并插入`;
       await prepareImage(converted, root);
     }
+    // A blob URL loaded as an image keeps SVG scripts and external resources
+    // disabled. Export only the decoded pixels, including one frame of a GIF.
+    async function taskImage(img, file, ext) {
+      if (['png','jpg','jpeg'].includes(ext)) {
+        const ends = new Blob([file.slice(0,8),file.slice(-12)]);
+        if (!ResearchInteractionStore.completeTaskImage(file.name,new Uint8Array(await ends.arrayBuffer()))) throw Error();
+        return file;
+      }
+      const canvas = document.createElement('canvas');
+      canvas.width = img.naturalWidth; canvas.height = img.naturalHeight;
+      canvas.getContext('2d').drawImage(img,0,0);
+      const blob = await new Promise(resolve => canvas.toBlob(resolve,'image/png'));
+      if (!blob?.size) throw Error();
+      return blob;
+    }
     async function prepareImage(file, selectedRoot = null) {
       const images = globalThis.ResearchImages;
       const ext = images.extension(file.name), mime = images.mime(file.name);
@@ -280,7 +396,8 @@
         status.textContent = tr('请将文件另存为 PNG、JPEG、WebP 或 SVG，再选择导出的图片。');
         return;
       }
-      const filename = crypto.randomUUID() + '.' + ext;
+      const task = selection.note?.task;
+      const filename = crypto.randomUUID() + '.' + (task && !['jpg','jpeg'].includes(ext) ? 'png' : ext);
       const alt = file.name.slice(0, -(ext.length + 1)).replace(/[\[\]\r\n\\]/g, ' ').trim() || '插图';
       const path = [images.assetDirectory, selection.projectId, filename].join('/');
       const text = asLine(selection, '![' + alt + '](' + path + ')');
@@ -296,8 +413,19 @@
         const img = new Image();
         img.src = preview;
         await img.decode();
+        // A private record may be abandoned or restored later. Keep its images with the
+        // private draft until the record itself passes the revision check.
+        if (selection.note) {
+          const anchor = selection;
+          await anchor.note.stage(task ? await taskImage(img,file,ext) : file, filename, path);
+          busy = false;
+          closeDialog();
+          replace(anchor, text);
+          return;
+        }
       } catch (_) {
-        status.textContent = tr('这个文件无法显示，请确认原图可打开，或重新导出为 PNG。');
+        status.textContent = task ? tr('未能准备任务附图。请将图片导出为 PNG 或 JPEG 后重新插入。')
+          : tr('这个文件无法显示，请确认原图可打开，或重新导出为 PNG。');
         return;
       } finally {
         URL.revokeObjectURL(preview);
@@ -314,8 +442,8 @@
         choose.focus();
       }
     }
-    filePicker.addEventListener('change', async () => {
-      const file = filePicker.files[0];
+    filePicker.addEventListener('change', () => openImage(filePicker.files[0]));
+    async function openImage(file) {
       if (!file || !selection?.input.isConnected) return;
       choose.hidden = true;
       choose.textContent = tr`选择${tr.brand()}文件夹并插入`;
@@ -332,8 +460,10 @@
         return;
       }
       await prepareImage(file);
-    });
-    filePicker.addEventListener('cancel', () => {
+    }
+    filePicker.addEventListener('cancel', event => {
+      // Cancelling a file picker must not also dismiss the enclosing editor.
+      if (selection?.note) event.stopPropagation();
       restoreCaret(selection);
       selection = null;
     });
@@ -373,6 +503,28 @@
       prefix.selectNodeContents(surface);
       prefix.setEnd(node, offset);
       return rawText(prefix.cloneContents()).length;
+    }
+    function projectedDrop(surface, point, x, y, hit) {
+      const node = point.offsetNode;
+      const chip = hit.closest('[data-citation]') || node.parentElement?.closest('[data-citation]');
+      if (chip) {
+        const rect = chip.getBoundingClientRect();
+        const after = x >= rect.left + rect.width / 2;
+        const index = [...chip.parentNode.childNodes].indexOf(chip);
+        return {offset:rawOffset(surface, chip.parentNode, index + Number(after)),
+          rect:{left:after ? rect.right : rect.left, top:rect.top, height:rect.height}};
+      }
+      if (!surface.contains(node)) return;
+      const offset = rawOffset(surface, node, point.offset);
+      let rect = point.getClientRect();
+      if (!rect?.height) {
+        // A chip at either end of an otherwise empty line has no adjacent text run.
+        const before = node.nodeType === Node.TEXT_NODE ? node.previousSibling : node.childNodes[point.offset - 1];
+        const after = node.nodeType === Node.TEXT_NODE ? node.nextSibling : node.childNodes[point.offset];
+        const box = (before?.dataset?.citation ? before : after)?.getBoundingClientRect?.();
+        if (box) rect = {left:before?.dataset?.citation ? box.right : box.left, top:box.top, height:box.height};
+      }
+      return {offset, rect};
     }
     function editCitation(input, start, token, projectId) {
       editingCitation = token;
@@ -496,27 +648,65 @@
       });
       render();
       projections.set(input, {select, refresh: () => { if (!typing) render(); }});
+      return surface;
     }
-    function attach(input, projectId) {
+    function prepareDrop(element, open) {
+      attachImageDrop(element, null, {activate: y => {
+        if (busy || !menu.hidden || dialog.open || materialDialog.open) return;
+        return open(y);
+      }});
+    }
+    function attach(input, projectId, note = null) {
+      function aim(start, end) {
+        target = {input, start, end, projectId:projectId(), note};
+        // A note is edited inside a native modal, above the page's normal stacking context.
+        if (note) input.closest('dialog').append(menu, filePicker, dialog, materialDialog);
+      }
+      function drop(file, offset) {
+        if (!menu.hidden) closeMenu();
+        aim(offset, offset);
+        selection = {...target, prior:{input, start:input.selectionStart, end:input.selectionEnd}};
+        openImage(file);
+      }
+      const enabled = () => !busy && !dialog.open && !materialDialog.open && !input.closest('.inline-saving');
+      attachImageDrop(input, drop, {enabled});
+      if (note?.preview) prepareDrop(note.preview, () => {
+        if (input.disabled || input.readOnly || !enabled()) return;
+        input.focus({preventScroll:true});
+        return {surface:input};
+      });
       const update = () => {
         const projection = projections.get(input);
         if (projection) projection.refresh();
-        else if (/\[\[(?:材料|source):/.test(input.value)) projectCitations(input, projectId);
+        else if (/\[\[(?:材料|source):/.test(input.value)) {
+          const surface = projectCitations(input, projectId);
+          attachImageDrop(input, drop, {surface, enabled, locate:projectedDrop});
+        }
       };
-      update();
-      input.addEventListener('input', update);
+      if (!note) {
+        update();
+        input.addEventListener('input', update);
+      }
       input.dataset.editorInsert = '';
       input.addEventListener('contextmenu', event => {
-        if (event.shiftKey || input.readOnly) return;
+        if (event.shiftKey || input.readOnly || input.disabled) return;
         event.preventDefault();
         event.stopPropagation();
-        target = {input, start:input.selectionStart, end:input.selectionEnd, projectId:projectId()};
+        aim(input.selectionStart, input.selectionEnd);
         const rect = input.getBoundingClientRect();
         menu.hidden = false;
         menu.style.left = Math.max(6, Math.min(event.clientX || rect.left, innerWidth - menu.offsetWidth - 6)) + 'px';
         menu.style.top = Math.max(6, Math.min(event.clientY || rect.top, innerHeight - menu.offsetHeight - 6)) + 'px';
         formula.focus({preventScroll:true});
       });
+    }
+    function detachNote() {
+      if (!target?.note) return;
+      if (!menu.hidden) closeMenu();
+      document.body.append(filePicker, dialog, materialDialog);
+      if (selection?.note) selection = pending = pdf = null;
+      filePicker.value = '';
+      target = null;
     }
     function toolbar(currentInput, projectId, noTarget) {
       const bar = el('div', 'inline-insert-actions');
@@ -534,8 +724,8 @@
       });
       return bar;
     }
-    return {attach, toolbar, focusField, renderCitations, editCitation, contains:element => menu.contains(element), open:() => !menu.hidden};
+    return {attach, prepareDrop, detachNote, toolbar, focusField, renderCitations, editCitation, contains:element => menu.contains(element), open:() => !menu.hidden};
   }
 
-  globalThis.ResearchEditorInsert = {create};
+  globalThis.ResearchEditorInsert = {create, attachImageDrop};
 })();

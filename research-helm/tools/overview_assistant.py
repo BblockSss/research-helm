@@ -37,7 +37,7 @@ def live_pages(directory: Path):
         if not UUID.fullmatch(path.stem):
             continue
         page = read_object(path)
-        if (page and page.get("schema_version") == 1 and page.get("page") == path.stem
+        if (page and type(page.get("schema_version")) is int and page["schema_version"] == 1 and page.get("page") == path.stem
                 and page.get("closed") is False
                 and type(page.get("heartbeat")) in (int, float)
                 and 0 <= now - page["heartbeat"] < PAGE_MAX_AGE * 1000
@@ -60,7 +60,8 @@ def request(directory: Path, page: str, action: str, args: dict, timeout=REPLY_T
         try:
             while time.monotonic() < deadline:
                 reply = read_object(response)
-                if reply and reply.get("schema_version") == 1 and reply.get("page") == page and reply.get("id") == ident:
+                if (reply and type(reply.get("schema_version")) is int and reply["schema_version"] == 1
+                        and reply.get("page") == page and reply.get("id") == ident):
                     if reply.get("ok") is not True:
                         raise ValueError(reply.get("error") or "网页操作失败。")
                     result = reply.get("result")
@@ -148,10 +149,58 @@ def offline_node(root, ident):
     return result
 
 
+def check_write_page(page, requested, directory):
+    # A write must not follow focus to a different tab, or use a copied HTML
+    # file connected to this folder. Compare local paths without opening the URL.
+    if not requested or page.get("page") != requested:
+        raise ValueError("Use an explicit --page ID from pages for paste or link.")
+    url = urlsplit(page.get("url") or "")
+    expected = directory.parent / read_workspace(directory.parent)["html"]
+    if (url.scheme != "file" or url.netloc or not url.path.startswith("/")
+            or Path(url2pathname(url.path)) != expected):
+        raise ValueError("The selected page is not this workspace's HTML file. Check pages.")
+
+
+def node_id(value):
+    return isinstance(value, str) and re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9-]{0,119}", value) is not None
+
+
+def check_paste_receipt(reply, args):
+    ids = reply.get("node_ids") if isinstance(reply, dict) else None
+    if not (isinstance(ids, list) and ids and reply.get("status") == "pasted"
+            and reply.get("source_id") == args["source"] and reply.get("parent_id", "") == args.get("under")
+            and node_id(reply.get("project_id")) and ("free" not in args or reply["project_id"] == args["free"])
+            and reply.get("node_id") == ids[0] and type(reply.get("count")) is int and reply["count"] == len(ids)
+            and not any(existing in ids for existing in (args["source"], args.get("under"), reply["project_id"]))
+            and (len(ids) > 1) == bool(args.get("branch"))
+            and isinstance(reply.get("paste_id"), str) and UUID.fullmatch(reply["paste_id"])
+            and all(isinstance(n, str) and n.startswith("user-") and UUID.fullmatch(n[5:]) for n in ids)
+            and len(set(ids)) == len(ids)):
+        raise ValueError("Paste result is uncertain. Check the destination and Change History before retrying.")
+
+
+def check_link_receipt(reply, args):
+    if not (isinstance(reply, dict) and reply.get("status") == "linked"
+            and reply.get("source_id") == args["source"] and reply.get("target_id") == args["target"]
+            and node_id(reply.get("project_id")) and node_id(reply.get("node_id"))
+            and reply["node_id"] != args["target"]
+            and type(reply.get("revision")) is int and reply["revision"] > 0):
+        raise ValueError("Link result is uncertain. Check the source node before retrying.")
+
+
+class SingleOption(argparse.Action):
+    """Reject ambiguous write destinations before creating any page request."""
+
+    def __call__(self, parser, namespace, values, option_string=None):
+        if getattr(namespace, self.dest, None) is not None:
+            raise argparse.ArgumentError(self, "specify this option only once")
+        setattr(namespace, self.dest, values)
+
+
 def parser():
     label = read_workspace(ROOT)["label"]
-    commands = argparse.ArgumentParser(description=__doc__)
-    commands.add_argument("--page", help="Specify the tab ID reported by pages. Defaults to the most recently focused tab.")
+    commands = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    commands.add_argument("--page", action=SingleOption, help="Specify the tab ID reported by pages. Defaults to the most recently focused tab.")
     actions = commands.add_subparsers(dest="action", required=True)
     for name, help_text in (
         ("pages", f"查看已连接的{label}标签页"), ("actions", "查看已接入的网页动作"),
@@ -172,6 +221,16 @@ def parser():
     nodes.add_argument("--query")
     nodes.add_argument("--tag")
     nodes.add_argument("--project", help=f"{label}返回的项目根节点 ID")
+    paste = actions.add_parser("paste", allow_abbrev=False,
+        help="Copy a saved node by ID. Requires --page PAGE_ID before paste. Does not use the clipboard.")
+    paste.add_argument("source", metavar="SOURCE_ID")
+    destination = paste.add_mutually_exclusive_group(required=True)
+    destination.add_argument("--under", action=SingleOption, metavar="NODE_ID", help="Create a child of this exact node.")
+    destination.add_argument("--free", action=SingleOption, metavar="PROJECT_ID", help="Create a parentless root in this project.")
+    paste.add_argument("--branch", action="store_true", help="Include descendants, even when collapsed.")
+    link = actions.add_parser("link", allow_abbrev=False, help="Add a one-way related-node link. Requires --page PAGE_ID before link.")
+    link.add_argument("source", metavar="FROM_ID")
+    link.add_argument("target", metavar="TO_ID")
     tasks = actions.add_parser("tasks", help="查 AI 任务")
     tasks.add_argument("--query")
     tasks.add_argument("--node", help="节点 ID")
@@ -207,13 +266,19 @@ def main(argv=None):
             matching = next((page for page in pages if not requested_page or page["page"] == requested_page), None)
             if not matching:
                 raise ValueError("没有已连接的标签页。请打开本目录的网页，连接目录后切回该页一次。")
+            if action in ("paste", "link"):
+                check_write_page(matching, requested_page, directory)
             if parsed.pop("boolean", False):
                 if parsed["value"] not in ("true", "false"):
                     raise ValueError("--boolean 需要 true 或 false。")
                 parsed["value"] = parsed["value"] == "true"
             args = {key: value for key, value in parsed.items() if value is not None}
-            result = request(directory, matching["page"], action, args, timeout=100 if action.startswith("storage") else REPLY_TIMEOUT)
-            if action == "open-app":
+            result = request(directory, matching["page"], action, args, timeout=100 if action.startswith("storage") or action == "paste" else REPLY_TIMEOUT)
+            if action == "paste":
+                check_paste_receipt(result, args)
+            elif action == "link":
+                check_link_receipt(result, args)
+            elif action == "open-app":
                 result = open_codex(result)
             elif action == "node":
                 result = add_local_paths(result)

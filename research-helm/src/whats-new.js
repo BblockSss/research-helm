@@ -12,10 +12,12 @@
           ((event.metaKey || event.ctrlKey) && ['z','y','s'].includes(event.key.toLowerCase()))) event.preventDefault();
     }, true);
   }
+  // The 1.0 baseline also ships without a release flag in local workspaces.
+  const available = (version, firstRelease) => !firstRelease && version !== '1.0.0' && version !== '1.0';
   function create({el, button, reviewColumns, badge, evidenceStatus, appendDetailBody,
                    section, renderProcessFlow, materialLinkPattern, materialId, renderMap, createMapCamera,
                    getNodeStyle, firstRelease, currentProject, version, prepare, origin, restore, canNavigate}) {
-    if (firstRelease) return {active:false, hide() {}, attach() {}};
+    if (!available(version, firstRelease)) return {active:false, hide() {}, attach() {}};
     const $ = id => document.getElementById(id);
     const api = globalThis.ResearchReview;
     const page = el('section');
@@ -524,5 +526,5 @@
     return {hide, attach, refreshNodeStyle() { mapView?.refreshNodeStyle(); },
       get active() { return active; }, get dragging() { return mapView?.camera.dragging; }};
   }
-  globalThis.ResearchWhatsNew = {create};
+  globalThis.ResearchWhatsNew = {create, available};
 })();

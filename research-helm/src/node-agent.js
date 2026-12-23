@@ -80,7 +80,40 @@
       if (sending.has(attentionQuestion)) return;
       dismissed.add(attentionQuestion); hideAttention(); top.focus({preventScroll: true});
     }, () => !attention.hidden);
-    globalThis.ResearchDismiss.bind(toast, () => { toast.hidden = true; }, () => !toast.hidden);
+    const imageWarnings = new Map();
+    function hideToast() {
+      imageWarnings.clear();
+      if (toast.matches(':popover-open')) toast.hidePopover();
+      toast.removeAttribute('popover');
+      toast.removeAttribute('style');
+      toast.hidden = true;
+      if (toast.parentElement !== document.body) document.body.append(toast);
+    }
+    globalThis.ResearchDismiss.bind(toast, hideToast, () => !toast.hidden);
+    function placeImageWarnings() {
+      if (!imageWarnings.size) return;
+      // A modal editor otherwise obscures the lower-right failure notice.
+      const host = [...document.querySelectorAll('dialog[open]')].filter(d=>d.matches(':modal')).at(-1) || document.body;
+      if (host !== toast.parentElement) {
+        if (toast.matches(':popover-open')) toast.hidePopover();
+        host.append(toast);
+      }
+      toast.hidden = !attention.hidden || !!document.querySelector('.action-confirmation:modal');
+      if (toast.hidden) {
+        if (toast.matches(':popover-open')) toast.hidePopover();
+      } else if (toast.showPopover && !toast.matches(':popover-open')) {
+        toast.setAttribute('popover','manual');
+        toast.showPopover();
+      }
+    }
+    function warnImage(record, message) {
+      imageWarnings.set(record.id, message);
+      const lines = el('span', '', [...imageWarnings.values()].join('\n\n'));
+      Object.assign(lines.style, {whiteSpace:'pre-line',maxHeight:'40dvh',overflow:'auto'});
+      toast.replaceChildren(lines, button(tr('关闭'), 'toolbar-button', hideToast));
+      Object.assign(toast.style, {inset:'auto 16px 22px auto',margin:'0'});
+      placeImageWarnings();
+    }
     const questionKey = job => `${job.id}:${job.question.token}`;
     function placeAttention() {
       if (attention.hidden) return;
@@ -97,7 +130,8 @@
       }
       if (attention.showPopover && !attention.matches(':popover-open')) attention.showPopover();
     }
-    new MutationObserver(placeAttention).observe(document.body, {subtree: true, childList: true, attributes: true, attributeFilter: ['open']});
+    new MutationObserver(() => { placeAttention(); placeImageWarnings(); }).observe(document.body,
+      {subtree: true, childList: true, attributes: true, attributeFilter: ['open']});
     function heartbeatFresh(status = service) {
       const age = Date.now() / 1000 - status?.heartbeat;
       return store.ready && serviceDirectory === store.directory && age >= 0 && age < 12;
@@ -306,6 +340,7 @@
       const needsReply = jobs.some(j => currentJob(j) && j.status === 'waiting' && j.question?.token && !answered.has(questionKey(j)));
       top.textContent = count ? tr`AI任务 · ${count}${needsReply ? tr(' · 待回复') : ''}` : tr('AI任务');
       renderAttention();
+      placeImageWarnings();
       if (!dialog.open) return;
       const waitingSent = jobs.filter(j => j.status === 'waiting' && j.question?.token && answered.has(questionKey(j)));
       const disconnected = store.ready && jobsDirectory === store.directory && !online() ? jobs.filter(j => active.has(j.status) && j.thread_id) : [];
@@ -405,7 +440,12 @@
         const completed = jobs.filter(j => !active.has(j.status) && !seen[j.id]);
         if (completed.length) {
           const latest = completed[0];
-          if (loadedJobs) {
+          for (const job of completed.filter(j=>j.task_image_error)) {
+            const error = job.task_image_error;
+            const item = job.requests?.find(r=>r.id===error.id);
+            if (item) warnImage(item, imageMessage(item,error.files,error.reason));
+          }
+          if (loadedJobs && !imageWarnings.size) {
             const message = latest.publication_error ? tr` · ${tr.brand()} HTML 更新失败：${latest.publication_error}` : '';
             toast.replaceChildren(el('span', '', tr`${latest.node_title || tr('节点任务')}：${labels[latest.status] || latest.status}${message}`), button(tr('查看处理结果'), 'toolbar-button', () => {
               toast.hidden = true; dialog.close();
@@ -469,6 +509,65 @@
     // Each routed revision is immutable at submission. The local worker resolves
     // inherited settings again at the front of that conversation's queue.
     const submittedHere = new Set();
+    const withImages = r => Object.hasOwn(r,'task_images') && (!Array.isArray(r.task_images) || !!r.task_images.length);
+    const sameImages = (a,b) => JSON.stringify(a.task_images)===JSON.stringify(b.task_images);
+    const imageSnapshot = r => Object.hasOwn(r,'task_images') ? {task_images:r.task_images} : {};
+    function imageMessage(record, files, reason) {
+      const alts = new Map();
+      const text = record.body.replace(/!\[([^\]\r\n]*)\]\(\s*<?(data\/images\/[^\s<>)]*)>?(?:\s+[^)\r\n]*)?\)/g, (_,alt,path)=>{
+        if (alt && !alts.has(path)) alts.set(path,alt);
+        return ' ';
+      });
+      const summary = (text.trim() || alts.values().next().value || record.id).replace(/\s+/g,' ').slice(0,44);
+      const title = tr`任务 ${record.id.slice(0,8)}「${summary}」`;
+      const labels = new Map();
+      if (Array.isArray(record.task_images)) record.task_images.forEach((item,i)=>{
+        if (typeof item?.path!=='string') return;
+        const name = item.path.split('/').at(-1);
+        if (name) labels.set(name,[tr`第 ${i+1} 张图`,alts.get(item.path),name].filter(Boolean).join(' · '));
+      });
+      const names = files?.length ? files.map(name=>labels.get(name)||name) : [...labels.values()];
+      const description = reason==='service' ? tr('当前 AI 服务不支持附图。请更新并重启 AI 服务后再发送。') :
+        reason==='model' ? tr('当前模型不支持图片。请选择支持图片的模型。') : tr('图片缺失、损坏或已变化。请重新插图后再发送。');
+      return [title, names.join('\n') || tr('图片记录无效'), description].join('\n');
+    }
+    async function imageIssue(record, capabilities, model) {
+      if (!withImages(record)) return '';
+      let files;
+      try { files=await store.checkTaskImages(record); }
+      catch (_) { return imageMessage(record); }
+      if (files.length) return imageMessage(record,files);
+      if (capabilities?.task_images!==true) return imageMessage(record,null,'service');
+      const selection = model ? capabilities.models?.find(item=>item.model===model) : capabilities;
+      return selection?.image_input===false ? imageMessage(record,null,'model') : '';
+    }
+    async function requireImages(record, capabilities, model) {
+      const issue = await imageIssue(record,capabilities,model);
+      if (!issue) return;
+      warnImage(record,issue);
+      throw new Error(issue);
+    }
+    function checkImmediateFailure(id,record) {
+      const failure = jobs.find(job=>job.id===id)?.task_image_error;
+      if (failure) throw new Error(imageMessage(record,failure.files,failure.reason));
+    }
+    async function screenBatch(eligible,capabilities,settings) {
+      const bad = new Map();
+      for (const record of eligible) {
+        const issue = await imageIssue(record,capabilities,record.routing?.model || settings?.model);
+        if (issue) bad.set(record.id,issue);
+      }
+      if (bad.size) {
+        const more = bad.size < eligible.length;
+        const message = [tr('以下任务未发送，仍待处理。'),...bad.values()].join('\n\n');
+        const choice = ResearchDismiss.confirm(message,null,more ? tr('跳过并发送其余任务') : tr('返回修改'));
+        const text = document.getElementById('action-confirmation-message');
+        if (text) text.style.whiteSpace='pre-line';
+        try { if (!await choice || !more) return null; }
+        finally { if (text) text.style.removeProperty('white-space'); }
+      }
+      return bad;
+    }
     async function enqueue(launch,fromEditor) {
       const dir=store.directory, file=launch.id+'.json';
       const confirm=async()=>{
@@ -503,21 +602,29 @@
         if (dir!==store.directory || !online() || service.instance_id!==instance ||
             live?.instance_id!==instance || live.state!=='ready' || !heartbeatFresh(live) ||
             ownerOf(nodeId)!==project || !nodes.has(nodeId)) throw ResearchDialogueUI.fail('stale');
+        return live.capabilities;
       };
       await dialogues.refresh();
       const available = requests.filter(r=>store.claimFor(r)?.status!=='active');
-      const {ready,moved,blocked}=ResearchDialogues.partition(available,dialogues.catalog(nodeId));
+      let {ready,moved,blocked}=ResearchDialogues.partition(available,dialogues.catalog(nodeId));
       const settings=await store.agentRead('agent-settings','global.json');
+      if (!single && available.some(withImages)) {
+        const bad=await screenBatch([...ready,...moved],previous,settings);
+        if (!bad) return;
+        ready=ready.filter(r=>!bad.has(r.id));
+        moved=moved.filter(r=>!bad.has(r.id));
+      }
       const reviewer=settings?.approval_reviewer ?? 'user';
       if (!(previous.approval_reviewers || ['user']).includes(reviewer)) throw ResearchDialogueUI.fail('approval');
       const errors=blocked.map(({error})=>ResearchDialogueUI.fail(error));
       if (available.length!==requests.length) errors.push(ResearchDialogueUI.fail('busy'));
-      let count=0;
+      let count=0, singleId;
       async function send(record) {
         const route=record.routing;
+        const model=route?.model || settings?.model || null;
+        if (withImages(record)) await requireImages(record,await ensure(),model);
         if (route && (!supported || (ResearchDialogues.local(route.target.id) && previous.local_targets!==true)))
           throw ResearchDialogueUI.fail('unsupported');
-        const model=route?.model || settings?.model || null;
         const cap=model ? previous.models?.find(v=>v.model===model && !v.hidden) : previous;
         if (!cap) throw ResearchDialogueUI.fail('model');
         const effort=route?.effort || (route?.model && !cap.efforts?.includes(settings?.effort) ? null : settings?.effort || null);
@@ -531,10 +638,10 @@
         const launch={schema_version:1,id,service_instance:instance,project_id:project,node_id:nodeId,dispatch_order:count,
           created_at:new Date().toISOString(),approval_reviewer:reviewer,
           ...(route ? {session_mode:'target',ui_language:document.documentElement.lang} : {model,effort}),
-          requests:[{id:record.id,revision,body,updated_at,...(route ? {routing:route} : {})}],
+          requests:[{id:record.id,revision,body,updated_at,...imageSnapshot(record),...(route ? {routing:route} : {})}],
           context:{title:node.title,intro:node.intro ?? node.summary,path,source_ids:node.source_ids || [],review:taskReview(entryId)}};
         submittedHere.add(id);
-        try { await enqueue(launch,fromEditor); count++; }
+        try { await enqueue(launch,fromEditor); count++; if (single) singleId=id; }
         catch(error) { submittedHere.delete(id); throw error; }
       }
       for (const record of ready) {
@@ -564,6 +671,7 @@
         } catch(error) { errors.push(error); }
       }
       await poll();
+      if (singleId) checkImmediateFailure(singleId,requests[0]);
       if (errors.length) {
         if (single) throw errors[0];
         notify([...new Set(errors.map(e=>e.message))].join(' '),{error:true});
@@ -594,12 +702,12 @@
         if (request) {
           const pending = reserved.get(request.id);
           if (pending) {
-            if (pending.item.revision === request.revision && pending.item.body === request.body &&
+            if (pending.item.revision === request.revision && pending.item.body === request.body && sameImages(pending.item,request) &&
                 (request.routing ? !!pending.item.routing : (pending.job.session_mode || 'project') === sessionMode)) return;
             throw new Error(tr('这条留言已有任务在处理。请打开现有任务，或另写一条留言。'));
           }
           const current = requests.find(r => r.id === request.id);
-          if (!current || current.revision !== request.revision || current.body !== request.body || current.updated_at !== request.updated_at) throw new Error(tr('这条留言已更新、撤回或处理，请重新核对后提交。'));
+          if (!current || current.revision !== request.revision || current.body !== request.body || current.updated_at !== request.updated_at || !sameImages(current,request)) throw new Error(tr('这条留言已更新、撤回或处理，请重新核对后提交。'));
           if (retryResult) {
             const result = store.resultFor(current);
             if (result?.status !== 'blocked' || result.owner !== retryResult.owner || result.updated_at !== retryResult.updated_at) throw new Error(tr('接续记录已更新，请重新核对后重试。'));
@@ -617,13 +725,21 @@
           if (request) throw Object.assign(new Error(tr('请在「连接状态」启动本机服务，再处理已保存的留言。')), {code: 'SERVICE_OFFLINE'});
           showConnections(); return;
         }
-        if (role!==editorRole && requests.some(r=>Object.hasOwn(r,'routing')))
+        if (role!==editorRole && requests.some(r=>Object.hasOwn(r,'routing') || (!request && withImages(r))))
           return await dispatch(entryId,nodeId,requests,!!request,fromEditor);
         if (role === editorRole && !service.capabilities?.overview_editor) throw new Error(tr`当前本机服务尚不支持独立${tr.brand()}编辑，请更新并重启服务后重试。`);
         if (sessionMode === 'new' && !service.capabilities?.parallel_sessions) throw new Error(tr('请更新并重启本机服务，再使用新对话处理。'));
         if (requests.some(r => store.claimFor(r)?.status === 'active')) throw new Error(tr('留言已有 AI 认领，请先核对处理进度，未重复启动。'));
         const project = ownerOf(nodeId), settings = await store.agentRead('agent-settings', 'global.json');
         const selectedModel = model === undefined ? settings?.model || null : model;
+        if (request && withImages(request)) {
+          const directory=store.directory, instance=service.instance_id;
+          const live=await store.agentRead(null,'agent-service.json');
+          await requireImages(request,live?.capabilities,selectedModel);
+          if (directory!==store.directory || !online() || instance!==service.instance_id ||
+              live?.instance_id!==instance || live.state!=='ready' || !heartbeatFresh(live))
+            throw ResearchDialogueUI.fail('stale');
+        }
         const refinement = role === editorRole && !request && effortModel !== undefined;
         if (refinement && serviceInstance && (!online() || service.instance_id !== serviceInstance))
           throw new Error(tr('AI 服务或设置已变化。请重新打开菜单核对后启动。'));
@@ -665,9 +781,10 @@
           project_id: project, node_id: nodeId, created_at: new Date().toISOString(), model: selectedModel, effort: selectedEffort, approval_reviewer: selectedReviewer,
           ...(role ? {agent_role: role} : {}),
           ...(sessionMode === 'new' ? {session_mode: sessionMode} : {}),
-          requests: requests.map(r => ({id: r.id, revision: r.revision, body: r.body, updated_at: r.updated_at})),
+          requests: requests.map(r => ({id: r.id, revision: r.revision, body: r.body, updated_at: r.updated_at,...imageSnapshot(r)})),
           context: {title: node.title, intro: node.intro ?? node.summary, path, source_ids: node.source_ids || [], review}},fromEditor);
         await poll();
+        if (request) checkImmediateFailure(id,request);
         if (!request) notify(role === editorRole ? tr`已交给独立编辑 agent 优化“${node.title}”的详情，可从顶部“任务”查看或停止。` : tr`已提交“${node.title}”的 ${requests.length} 条留言，可从顶部“任务”查看或停止。`);
       } catch (e) {
         if (request) throw e;

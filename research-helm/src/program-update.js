@@ -37,10 +37,11 @@
     install.before(later);
     const viewer = dialog.querySelector('#program-whats-new');
     // The first published package still supplies the comparison baseline for its successor.
-    if (build.first_release) viewer.remove();
+    const canPreview = ResearchWhatsNew.available(version, build.first_release);
+    if (!canPreview) viewer.remove();
     let opening = 0;
     viewer.addEventListener('click', () => {
-      if (build.first_release || !dialog.open || complete || (pending && pending !== 'opening')) return;
+      if (!canPreview || !dialog.open || complete || (pending && pending !== 'opening')) return;
       ++opening;
       lock('');
       close();

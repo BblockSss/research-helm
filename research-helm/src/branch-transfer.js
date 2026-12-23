@@ -250,6 +250,11 @@
     const updates = rows.map(({folder,name,before}) => {
       const moved = ids.has(before.node_id);
       const after = moved && ['node-edits','custom-nodes'].includes(folder) ? rewrite(before,aliases,images) : structuredClone(before);
+      if (moved && (folder === 'notes' || folder === 'requests')) {
+        delete after.image_project;
+        delete after.source_aliases;
+        Object.assign(after, ResearchReceiptMarkdown.noteOrigins(before, destination, aliases));
+      }
       if (moved) after.project_id = destination;
       if (folder === 'custom-nodes') after.parent_id = parents[before.node_id] ?? null;
       for (const event of [...(after.edit_history || []), ...(after.deletion_history || [])]) {
