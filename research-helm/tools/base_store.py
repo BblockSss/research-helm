@@ -6,6 +6,38 @@ import re
 from pathlib import Path
 from uuid import uuid4
 
+NODE_TAGS = ('TODO', 'WORKING', 'OPEN', 'VERIFIED', 'QUESTIONED', 'UNKNOWN', 'CONFLICT', 'INVALIDATED')
+WORK_TAGS = NODE_TAGS[:3]
+
+
+def node_tags(value, *, normalize=False):
+    """Hard fail on bad inputs. Only a new submission may arrive in selection order."""
+    if not isinstance(value, list) or not all(tag in NODE_TAGS for tag in value):
+        raise ValueError('node_tags 须为有效节点标签的数组')
+    ordered = [tag for tag in NODE_TAGS if tag in value]
+    if len(ordered) != len(value):
+        raise ValueError('node_tags 不能包含重复标签')
+    if not normalize and value != ordered:
+        raise ValueError('node_tags 顺序无效')
+    return ordered
+
+
+def effective_tags(node, personal=None):
+    """Read legacy assignments only while there is no explicit whole-node list."""
+    if 'node_tags' in node:
+        return node_tags(node['node_tags'])
+    personal = personal or {}
+    work = personal.get('work_status')
+    if work is None:
+        work = node.get('work_status')
+    selected = list(personal.get('extra_tags') or [])
+    if work in WORK_TAGS:
+        selected.append(work)
+    if node.get('status') in NODE_TAGS[2:]:
+        selected.append(node['status'])
+    return [tag for tag in NODE_TAGS if tag in selected]
+
+
 def encode(value):
     return json.dumps(value, ensure_ascii=False, separators=(',', ':'), allow_nan=False).encode('utf-8')
 
@@ -50,6 +82,8 @@ def apply(base, receipt):
         if field == '@new':
             if node_id in nodes or value['id'] != node_id:
                 raise ValueError('新增节点重复或 ID 不匹配')
+            if 'node_tags' in value:
+                node_tags(value['node_tags'])
             nodes[node_id] = value
         elif field == '@drop':
             del nodes[node_id]
@@ -74,6 +108,10 @@ def apply(base, receipt):
         elif field.startswith('@info:'):
             result.setdefault('project_overrides', {})[field[6:]] = value
         else:
+            if field == 'node_tags':
+                if nodes[node_id].get('reference_to'):
+                    raise ValueError('请在引用的原节点确认标签')
+                node_tags(value)
             nodes[node_id][field] = value
         for mark in change.get('input_marks', []):
             reviewed = result.setdefault('reviewed_inputs', {})

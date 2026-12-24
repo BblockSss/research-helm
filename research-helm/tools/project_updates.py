@@ -2,6 +2,7 @@
 import copy
 import json
 import os
+import re
 from pathlib import Path
 
 try:
@@ -285,6 +286,31 @@ def submission_sources(root, entry, base, workspace_sources, proposal, sources, 
     return list(workspace_sources.values())
 
 
+def tag_inputs(root, project, ident, base, visible):
+    """Check the same saved edit and incorporation mark as the page before proposing."""
+    if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9-]{0,119}', ident):
+        raise ValueError('节点编号无效')
+    paths = root / 'interactions'
+    def record(folder):
+        path = paths / folder / (ident + '.json')
+        if path.is_file():
+            row = base_store.read(path)
+            if row.get('node_id') != ident or row.get('project_id') != project:
+                raise ValueError('节点记录归属已变化，请重新核对')
+            return row
+        return {}
+    edit = record('node-edits')
+    if 'node_tags' in edit.get('changes', {}):
+        key = json.dumps(['edit', ident, 'node_tags'], separators=(',', ':'))
+        accepted = base.get('reviewed_inputs', {}).get(key)
+        change = base_store.node_tags(edit['changes']['node_tags'])
+        original = base_store.node_tags(edit['base']['node_tags'])
+        if accepted is None or json.loads(accepted) != [original, change]:
+            return change, True
+    personal = None if 'node_tags' in visible else record('work-status')
+    return base_store.effective_tags(visible, personal), False
+
+
 def submit_node(root, data, project, ident, changes, validate, *, sources=None, enrich=None, request=None, submission_id=None):
     if not isinstance(changes, dict) or not (changes or sources):
         raise ValueError('研究更新须为含有改动字段的 JSON 对象')
@@ -295,13 +321,26 @@ def submit_node(root, data, project, ident, changes, validate, *, sources=None, 
         raise ValueError('研究更新不能修改稳定节点 ID')
     if any(k.startswith(('_', '@')) or k in ('constructor', 'prototype') for k in changes):
         raise ValueError('研究更新含有保留字段')
+    if changes.keys() & {'work_status', 'extra_tags', 'work_tags'} or changes.get('status') == 'OVERVIEW':
+        raise ValueError('请使用 node_tags 提交完整的节点标签')
+    if 'node_tags' in changes:
+        if changes.get('reference_to'):
+            raise ValueError('引用不能单独设置节点标签')
+        changes = dict(changes, node_tags=base_store.node_tags(changes['node_tags'], normalize=True))
     base, _ = base_store.current(root, project)
     nodes = by_id(base['nodes'])
+    ledger = read_ledger(root, project)
+    if 'node_tags' in changes:
+        if entry['base_revision'] != base['revision'] or entry.get('research_changes', []) != ledger['changes']:
+            raise ValueError('项目版本已变化，请重新核对节点标签')
+        active = publication(base['nodes'], [], base.get('reviewed_inputs', {}), ledger['changes'])[0]
+        if ident in nodes and ident not in active:
+            raise ValueError('节点已移除，请重新核对节点标签')
+        ident = active.get(ident, {}).get('reference_to', ident)
     node = nodes.get(ident)
     if node and node.get('reference_to'):
         ident = node['reference_to']
         node = nodes[ident]
-    ledger = read_ledger(root, project)
     source = research_history.binding(request, project, ident, nodes)
     intent = token(True, [changes, sources])
     if submission_id is not None and (not source or not submission_id.strip()):
@@ -327,6 +366,8 @@ def submit_node(root, data, project, ident, changes, validate, *, sources=None, 
                         r['origin']=='submission' and r['field']=='@exists' and r['present']), None)
     wanted = dict(displayed.get(ident) or pending_new or node or {}, **changes)
     wanted['id'] = ident
+    if 'node_tags' in changes and wanted.get('reference_to'):
+        raise ValueError('引用不能单独设置节点标签')
     if not node and wanted.get('parent') not in nodes:
         raise ValueError('新增研究节点需要指定同一项目的已采纳父节点')
     if 'parent' in changes and node and changes['parent'] is not None and changes['parent'] not in nodes:
@@ -338,6 +379,27 @@ def submit_node(root, data, project, ident, changes, validate, *, sources=None, 
     candidate['nodes'] = [n for n in candidate['nodes'] if n['id'] != ident]
     candidate['nodes'].append(wanted)
     validate(candidate)
+    if 'node_tags' in changes and ident in displayed:
+        current, edited = tag_inputs(root, project, ident, base, displayed[ident])
+        if changes['node_tags'] == current:
+            # A field already on screen must not add history or revive an accepted input.
+            changes = {key: value for key, value in changes.items() if key != 'node_tags'}
+            if not changes.keys() - {'id'} and not sources:
+                return ledger_path(root, project)
+            if 'node_tags' not in displayed[ident]:
+                wanted.pop('node_tags')
+            else:
+                wanted['node_tags'] = displayed[ident]['node_tags']
+        elif edited:
+            raise ValueError('已保存的节点标签尚未确认，请先核对该改动')
+        elif node and 'node_tags' not in node:
+            # Returning to an implicit legacy value withdraws just this proposal.
+            other = [r for r in ledger['changes'] if not (
+                r['id'] == ident and r['origin'] == 'submission' and r['field'] == 'node_tags')]
+            underlying = publication(base['nodes'], [], base.get('reviewed_inputs', {}), other)[0].get(ident)
+            if (underlying and 'node_tags' not in underlying and
+                    tag_inputs(root, project, ident, base, underlying)[0] == changes['node_tags']):
+                wanted.pop('node_tags')
     if node:
         for key in changes.keys() - {'id'}:
             proposal.put(ident, key, node, wanted, key)

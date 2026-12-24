@@ -71,10 +71,11 @@
       const focusRefresh = !!document.activeElement?.closest('#node-trash-body .comment-manager-controls');
       const {body} = shell(tr('回收站'));
       const controls = el('div', 'comment-manager-controls');
-      controls.append(button(store.ready ? tr('刷新回收站') : tr`连接${tr.brand()}目录`, 'toolbar-button', async () => {
+      controls.append(button(store.ready ? tr('刷新回收站') : tr('连接目录'), 'toolbar-button', async () => {
         await run(async () => { if (!store.ready) await store.connect(); else await store.refresh(); }, tr('已读取回收站。'));
       })); body.append(controls);
-      body.append(el('p', 'comment-help', tr('恢复会将所选节点及同批子节点放回地图。节点内容、笔记、留言和研究文件均保留。')));
+      body.append(el('p', 'comment-help', tr('恢复会将所选节点及同批子节点放回地图。节点内容、笔记、AI 任务和研究文件均保留。')));
+      if (!store.ready) body.append(el('p', 'comment-help', tr.folderPrompt()));
       let count = projectTrash.length;
       if (count) body.append(el('h3','',tr('研究项目')));
       for (const project of [...projectTrash].reverse()) {
@@ -104,7 +105,7 @@
           body.append(row);
         }
       }
-      if (!count) body.append(el('p', 'comment-empty', store.ready ? tr('回收站为空。') : tr`连接${tr.brand()}目录后查看已删除节点。`));
+      if (!count) body.append(el('p', 'comment-empty', store.ready ? tr('回收站为空。') : tr('连接目录后查看已删除节点。')));
       if (store.warnings.some(w => w.startsWith('trash/'))) feedback(tr('部分回收站文件无法读取，原文件已保留；请检查后刷新。'), true);
       body.scrollTop = top;
       if (dialog.open && (focusEntry || focusRefresh)) {
@@ -141,7 +142,7 @@
         ? tr`将“${nodes.get(nodeId).title}”的这个引用入口移入回收站；原节点和其他入口保留。`
         : tr`将“${nodes.get(nodeId).title}”及其子节点移入回收站，共 ${ids.length} 个节点。`));
       const list = el('ul', ''); ids.forEach(value => list.append(el('li', '', nodes.get(value).title))); body.append(list);
-      body.append(el('p', 'comment-help', tr('之后可以从回收站恢复。已有笔记、留言和研究文件保留。')));
+      body.append(el('p', 'comment-help', tr('之后可以从回收站恢复。已有笔记、AI 任务和研究文件保留。')));
       const cancel = button(tr('取消'), 'toolbar-button', close); cancel.autofocus = true;
       const confirm = button(tr('移入回收站'), 'comment-primary', event => {
         const plan = pending;

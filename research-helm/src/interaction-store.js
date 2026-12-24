@@ -1,11 +1,13 @@
-/* User records live outside the HTML; AI owns claims and results. */
 (() => {
   'use strict';
   const {workspaceLabel} = document.documentElement.dataset;
   const MARKER = 'atlas-interactions.json';
   const RECORDS_DIRECTORY = 'interactions';
   const overviewPage = new URL(document.baseURI);
-  const overviewFilename = decodeURIComponent(overviewPage.pathname.split('/').at(-1));
+  const overviewFilename = (() => {
+    try { return decodeURIComponent(overviewPage.pathname.split('/').at(-1)); }
+    catch (_) { return ''; } // An invalid file name cannot pass directory verification.
+  })();
   const embeddedEditsSlot = /(<script id="research-node-edits" type="application\/json">)([\s\S]*?)(<\/script>)/;
   const embeddedWorkspaceSlot = /(<script id="research-workbench-state" type="application\/json">)([\s\S]*?)(<\/script>)/;
   const publishedSlot = /<script id="research-data" type="application\/json">([\s\S]*?)<\/script>/;
@@ -15,6 +17,14 @@
   async function sha256(bytes) {
     const hash = new Uint8Array(await crypto.subtle.digest('SHA-256',bytes));
     return Array.from(hash,b=>b.toString(16).padStart(2,'0')).join('');
+  }
+  async function matchesImageCopy(handle, current, file) {
+    if (!await handle.isSameEntry(current)) return false;
+    const actual = await current.getFile();
+    if (actual.size !== file.size) return false;
+    const bytes = new Uint8Array(await actual.arrayBuffer());
+    const expected = new Uint8Array(await file.arrayBuffer());
+    return bytes.every((byte,i) => byte === expected[i]);
   }
   function taskImagePath(path) {
     if (typeof path !== 'string') return false;
@@ -52,7 +62,7 @@
     try { return JSON.parse(await readText(directory, name)); }
     catch (error) { if (error.name === 'NotFoundError') return null; throw error; }
   }
-  async function writeJSON(directory, name, data, reservedAt = null, expected = undefined) {
+  async function writeJSON(directory, name, data, reservedAt = null, expected = undefined, editorSave = false) {
     if (expected !== undefined && directory.compareWrite) {
       return directory.compareWrite(name, expected, JSON.stringify(data, null, 2) + '\n');
     }
@@ -60,11 +70,18 @@
     try { handle = await directory.getFileHandle(name); }
     catch (error) {
       if (error.name !== 'NotFoundError') throw error;
+      if (editorSave && expected) throw Error(tr('这条记录已在其他窗口修改。草稿仍保留，请重新读取最新记录后再编辑。'));
+      if (expected?.kind === 'note') throw new Error(tr('笔记或修改记录已变化，请重新核对。'));
       handle = await directory.getFileHandle(name, {create: true}); created = true;
     }
     try {
       stream = await handle.createWritable();
       await stream.write(JSON.stringify(data, null, 2) + '\n');
+      // Direct grants have no bridge compareWrite. Recheck an edit just before closing.
+      if (editorSave && !created && !same(await readJSON(directory, name), expected))
+        throw Error(tr('这条记录已在其他窗口修改。草稿仍保留，请重新读取最新记录后再编辑。'));
+      if (!editorSave && expected?.kind === 'note' && !same(await readJSON(directory, name), expected))
+        throw new Error(tr('笔记或修改记录已变化，请重新核对。'));
       if (reservedAt !== null && Date.now() - reservedAt >= 29000) throw new Error(tr('节点写入超时，请重试。'));
       await stream.close();
     }
@@ -255,6 +272,16 @@
             if (ledger.history) project.research_history = historySummaries(ledger);
             if (ledger.publication_order) project.publication_order = ledger.publication_order;
           }
+          // base_store.collect emits review metadata before the submission
+          // ledger. A first confirmation may introduce these keys after the
+          // ledger already exists in the page, which otherwise fails --check.
+          for (const key of ['reviewed_inputs','review_epochs','review_order','initial_reviewed',
+                             'research_changes','publication_order','previous_directories','research_history']) {
+            if (!Object.hasOwn(project,key)) continue;
+            const value=project[key];
+            delete project[key];
+            project[key]=value;
+          }
           if (base.layout) layouts[project.root_id] = base.layout;
         }
         data.nodes = updated; data.base_layouts = layouts; data.base_members = members; data.build.node_count = updated.length;
@@ -325,7 +352,7 @@
       const pending = (this.htmlSync || Promise.resolve()).then(() => syncOverviewHTML(root, directory))
         .catch(error => {
           const reason = error.name === 'RequestTooLargeError' ? error.message :
-            tr`同步 HTML 失败，重新连接${tr.brand()}目录可重试。` + error.message;
+            tr`同步 HTML 失败，重新连接${tr.pageFolder()}可重试。` + error.message;
           this.notify(tr('节点记录已保留。') + reason, {error:true});
         })
         .finally(() => { if (this.htmlSync === pending) this.htmlSync = null; });
@@ -410,7 +437,7 @@
     }
     async verifyDirectory(directory) {
       const marker = await readJSON(directory, MARKER);
-      if (marker?.schema_version !== 1 || marker?.kind !== 'research-atlas-interactions') throw new Error(tr`找不到有效的${tr.brand()}记录目录。请选择当前 HTML 所在的${tr.brand()}文件夹。`);
+      if (marker?.schema_version !== 1 || marker?.kind !== 'research-atlas-interactions') throw new Error(tr`找不到有效的记录目录。${tr.folderPrompt(this.ready)}`);
     }
     async recordsIn(root) {
       try {
@@ -421,7 +448,7 @@
         await root.getFileHandle(overviewFilename);
         await verifyPageRoot(root);
         return records;
-      } catch (_) { throw new Error(tr`请选择当前 HTML 所在的${tr.brand()}文件夹。`); }
+      } catch (_) { throw new Error(tr.folderPrompt(this.ready)); }
     }
     async selectDirectory() {
       if (!window.showDirectoryPicker) throw new Error(tr`当前浏览器不支持直接保存文件，请用桌面版 Chrome 或 Edge 打开${tr.brand()}。`);
@@ -434,10 +461,10 @@
       }
       let selected = !reselect && this.rememberedDirectory;
       if (selected) {
-        if (await selected.requestPermission({mode:'readwrite'}) !== 'granted') throw new Error(tr('未获得文件写入授权，内容尚未保存。'));
+        if (await selected.requestPermission({mode:'readwrite'}) !== 'granted') throw Object.assign(Error(tr('未获得文件写入授权，内容尚未保存。')), {writeDenied:true});
       } else selected = await this.selectDirectory();
       if (!await readJSON(selected, MARKER)) await this.useDirectory(await this.recordsIn(selected), selected);
-      else throw new Error(tr`请选择当前 HTML 所在的${tr.brand()}文件夹。`);
+      else throw new Error(tr.folderPrompt(this.ready));
     }
     async useDirectory(directory, overviewRoot = null, attempt = null) {
       await this.verifyDirectory(directory);
@@ -558,11 +585,17 @@
       return this.fileLocationRequest(id, ref ? {schema_version:2, file_url:href, ref} : {schema_version:1, file_url:href});
     }
     async fileLocationRequest(id, request, pick = false) {
+      // Older pickers accept only the original two request fields.
+      const language = pick && document.documentElement.lang === 'en' ? id + '.progress.json' : null;
       const local = await this.overviewRoot.getDirectoryHandle('local', {create:true});
       const queue = await local.getDirectoryHandle('file-locations', {create:true});
       const name = id + '.json';
       const reply = id + '.result.json';
       try {
+        if (language) {
+          try { await writeJSON(queue, language, 'en'); }
+          catch (_) { /* The language hint is optional on older installations. */ }
+        }
         await writeJSON(queue, name, request);
         const deadline = Date.now() + (pick ? 300000 : 30000);
         while (Date.now() < deadline) {
@@ -574,12 +607,12 @@
             }
             return result.paths;
           }
-          if (result?.ok === false) throw new Error(tr.service(result.error));
+          if (result?.ok === false) throw new Error(tr.service(result.error, pick ? request.action : ''));
           await new Promise(resolve => setTimeout(resolve, 200));
         }
         throw new Error(tr`未收到资源管理器响应。请确认已安装${tr.brand()}的本机启动入口，并允许浏览器打开它。`);
       } finally {
-        for (const entry of [name, reply]) {
+        for (const entry of language ? [name, reply, language] : [name, reply]) {
           try { await queue.removeEntry(entry); } catch (_) { /* The launcher may not have replied. */ }
         }
       }
@@ -602,7 +635,7 @@
           const result = await readJSON(job, 'result.json');
           if (result) {
             finished = true;
-            if (!result.ok) throw new Error(tr.service(result.error));
+            if (!result.ok) throw new Error(tr.service(result.error, 'pdf-conversion'));
             if (result.format !== format) throw new Error(tr('转换结果格式不符，请重试。'));
             const image = await (await job.getFileHandle('converted.' + format)).getFile();
             const filename = pdf.name.slice(0, -4) + '-p' + page + '.' + format;
@@ -620,7 +653,7 @@
         }
       }
     }
-    async copyImage(file, projectId, filename, root) {
+    async copyImage(file, projectId, filename, root, copies) {
       const images = globalThis.ResearchImages;
       if (!globalThis.ResearchNodeEditor.validNodeId(projectId) || !/^[a-f0-9-]{36}\.[a-z0-9]+$/i.test(filename) || !images.mime(filename)) {
         throw new Error(tr('无法确定图片保存位置。'));
@@ -647,7 +680,7 @@
         const check = new Image();
         check.src = images.source(path);
         try { await check.decode(); }
-        catch (_) { throw new Error(tr`当前网页无法读取写入的图片，请重新选择当前 HTML 所在的${tr.brand()}根目录。`); }
+        catch (_) { throw new Error(tr`当前网页无法读取写入的图片，请重新选择${tr.pageFolder()}。`); }
       } catch (error) {
         try { await stream?.abort(); } catch (_) { /* The write may already have closed. */ }
         try {
@@ -657,14 +690,10 @@
       }
       // Only the writer of this new UUID can offer rollback. A replaced or
       // modified file must survive even if the subsequent record write fails.
+      copies?.set(filename, handle);
       return async () => {
         const current = await directory.getFileHandle(filename);
-        if (!await handle.isSameEntry(current)) return;
-        const actual = await current.getFile();
-        if (actual.size !== file.size) return;
-        const bytes = new Uint8Array(await actual.arrayBuffer());
-        const expected = new Uint8Array(await file.arrayBuffer());
-        if (bytes.every((byte,i) => byte === expected[i])) await directory.removeEntry(filename);
+        if (await matchesImageCopy(handle, current, file)) await directory.removeEntry(filename);
       };
     }
     // Some decoders recover partial pictures. The task runner requires a complete file.
@@ -878,7 +907,7 @@
         } catch(error) {
           if (await readJSON(directory,'pending-branch-transfer.json').catch(()=>true)) {
             this.ready=false;
-            throw Error(tr('操作中断，请重新连接目录核对粘贴结果。'));
+            throw Object.assign(Error(tr('操作中断，请重新连接目录核对粘贴结果。')), {pasteUnknown:true});
           }
           throw error;
         } finally {this.transferring=false;}
@@ -888,7 +917,10 @@
       if (context) {
         this.workspaceWrites++;
         try {await this.refresh();}
-        catch (_) {this.ready=false;throw Error(tr('操作已保存，重新连接目录后查看。请勿重复粘贴。'));}
+        catch (_) {
+          this.ready=false;
+          throw Object.assign(Error(tr('操作已保存，但刷新失败。请重新连接目录后查看，勿重复粘贴。')), {pasteCommitted:true});
+        }
       }
       return entry;
     }
@@ -926,7 +958,7 @@
         if (await readJSON(this.directory,'pending-branch-transfer.json')) return;
         let workbench = workspaceState(await readJSON(this.directory, workspaceFile));
         const records = [];
-        this.confirmationHistory = [];
+        const confirmationHistory = [];
         if (this.overviewRoot) {
           let journal;
           try { journal = await this.directory.getDirectoryHandle('confirmations'); }
@@ -951,7 +983,7 @@
                   description:tx.review_node || tx.review_all ? undefined : '采纳 '+tx.changes.length+' 项修改',data:tx});
               }
             }
-            this.confirmationHistory.push(...events.values());
+            confirmationHistory.push(...events.values());
           }
         }
         for (const [folder, kind] of [['notes', 'note'], ['requests', 'request']]) {
@@ -971,7 +1003,8 @@
         if (await readJSON(this.directory,'pending-branch-transfer.json')) return;
         if (workspaceWrites !== this.workspaceWrites) workbench = this.workbench;
         this.pasteReadIssue = this.warnings.some(w=>/^(custom-nodes|work-status|node-edits|requests|trash|notes|results|claims)\//.test(w));
-        const changed = !same(researchHistory, this.researchHistory) || !same(workbench, this.workbench) || !same(records, this.records) || !same(results, this.results) || !same(claims, this.claims) || !same(nodeEdits, this.nodeEdits) || !same(customNodes, this.customNodes) || !same(nodeTrash, this.nodeTrash) || !same(workStatuses, this.workStatuses);
+        const changed = !same(confirmationHistory, this.confirmationHistory) || !same(researchHistory, this.researchHistory) || !same(workbench, this.workbench) || !same(records, this.records) || !same(results, this.results) || !same(claims, this.claims) || !same(nodeEdits, this.nodeEdits) || !same(customNodes, this.customNodes) || !same(nodeTrash, this.nodeTrash) || !same(workStatuses, this.workStatuses);
+        this.confirmationHistory = confirmationHistory;
         this.researchHistory = researchHistory;
         this.workbench = workbench;
         this.records = records; this.results = results; this.claims = claims;
@@ -1190,19 +1223,47 @@
       if (existing && !same(existing, request)) throw new Error(tr('新对话请求已变化，未覆盖'));
       if (!existing) await writeJSON(folder, name, request);
     }
-    async save(record, expected = null, {preserveRevision = false, rememberTarget = false, noteImages} = {}) {
+    // Verify a committed record independently of the list refresh.
+    async refreshSaved(record) {
+      if (!this.ready) await this.connect();
+      const directory = this.directory;
+      await this.loading;
+      const before = this.records;
+      await this.refresh();
+      if (!this.ready || directory !== this.directory || this.records === before ||
+          !this.records.some(row => row.id === record.id && same(row, record)))
+        throw Error(tr('无法核对已保存的版本，请重新读取记录。'));
+    }
+    async resolveEditorWrite({next}, expected) {
+      if (!this.ready) await this.connect();
+      if (!validId(next.id)) throw Error(tr('记录编号无效。'));
+      return this.recordWrite('atlas-record-' + next.id, async () => {
+        const folder = await this.folder(next.kind === 'note' ? 'notes' : 'requests');
+        const observed = await readJSON(folder, next.id + '.json');
+        if (same(observed, next)) return observed;
+        if (!same(observed, expected)) throw Error(tr('这条记录已在其他窗口修改。草稿仍保留，请重新读取最新记录后再编辑。'));
+        return null;
+      });
+    }
+    async save(record, expected = null, {preserveRevision = false, rememberTarget = false, noteImages, editorSave = false} = {}) {
       if (!this.ready) await this.connect();
       if (!validId(record.id)) throw new Error(tr('记录编号无效。'));
+      const noteVisibility = preserveRevision && record.kind === 'note';
+      const taskVisibility = preserveRevision && record.kind === 'request';
+      const sourceDirectory = this.directory;
       const commit = async () => {
+        if ((noteVisibility || taskVisibility || editorSave) && (!this.ready || sourceDirectory !== this.directory))
+          throw new Error(tr('连接目录已更换，请重新操作。'));
         const folder = await this.folder(record.kind === 'note' ? 'notes' : 'requests', true);
         const previous = await readJSON(folder, `${record.id}.json`);
-        if (!same(previous, expected)) throw new Error(tr('这条记录已在其他窗口修改。草稿仍保留，请重新读取最新记录后再编辑。'));
+        if (!same(previous, expected)) throw new Error(noteVisibility ?
+          tr('笔记或修改记录已变化，请重新核对。') : tr('这条记录已在其他窗口修改。草稿仍保留，请重新读取最新记录后再编辑。'));
         // Visibility and its history share the same file. They must not move
         // the request to a new content revision or detach an existing receipt.
         const revision = preserveRevision && previous ? previous.revision : (previous?.revision || 0) + 1;
         const updatedAt = preserveRevision ? Math.max(Date.now(), (Date.parse(previous?.updated_at) || 0) + 1) : Date.now();
         const next = {...record, schema_version: 1, revision, updated_at: new Date(updatedAt).toISOString()};
-        if (record.kind === 'note') {
+        if (record.kind === 'note' && !preserveRevision) {
           const legacySource = record.source || previous?.source;
           next.author = record.author || previous?.author ||
             (legacySource && legacySource !== '用户' ? legacySource : 'Personal User');
@@ -1212,31 +1273,39 @@
         const remember = rememberTarget && !preserveRevision && record.kind === 'request' && next.routing;
         if (remember) ResearchDialogues.stamp(next);
         const name = record.id + '.json';
-        const rollback = [];
+        // Only an immediate, confirmed failure may roll back this attempt's new files.
+        const rollback = [], copies = new Map();
+        let writing = false;
         try {
           if (noteImages) {
             const task = record.kind === 'request';
             const paths = task ? taskImagePaths(next.body) : ResearchReceiptMarkdown.noteImages(next.body).map(parts => parts.join('/'));
-            const added = [];
-            for (const [filename, {file, project}] of noteImages) {
+            const added = [], reused = [];
+            for (const [filename, {file, project, priorCopy}] of noteImages) {
               if (!paths.some(path => path.endsWith('/' + filename))) continue;
               const path = [ResearchImages.assetDirectory, project, filename].join('/');
               if (!file || !paths.includes(path))
                 throw Error(tr('草稿图片不可用，请删除该图片标记后重新插入。'));
+              if (priorCopy) {
+                // Another record may now share this image. Never delete or take ownership of it.
+                const current = await ResearchImages.imageHandle(this.overviewRoot, path.split('/'));
+                if (!await matchesImageCopy(priorCopy, current, file))
+                  throw Error(tr('草稿图片不可用，请删除该图片标记后重新插入。'));
+              }
               if (task) {
                 const bytes = new Uint8Array(await file.arrayBuffer());
                 if (!Store.completeTaskImage(filename,bytes))
                   throw Error(tr('草稿图片不可用，请删除该图片标记后重新插入。'));
-                added.push({path,sha256:await sha256(bytes)});
+                (priorCopy ? reused : added).push({path,sha256:await sha256(bytes)});
               }
-              rollback.push(await this.copyImage(file, project, filename, this.overviewRoot));
+              if (!priorCopy) rollback.push(await this.copyImage(file, project, filename, this.overviewRoot, copies));
             }
             if (task) {
               // A typed URL cannot grant ownership or turn an unrelated file into an attachment.
               const current = previous?.task_images ?? [], owned = previous?.owned_images ?? [];
               if (![current,owned].every(list=>Array.isArray(list) && list.every(validImageEntry)))
                 throw Error(tr('任务附图记录无效。'));
-              const known = new Map([...current,...added].map(entry=>[entry.path,entry]));
+              const known = new Map([...current,...reused,...added].map(entry=>[entry.path,entry]));
               const active = paths.map(path=>known.get(path)).filter(Boolean);
               if (active.length) next.task_images = active;
               else delete next.task_images;
@@ -1244,17 +1313,49 @@
               else delete next.owned_images;
             }
           }
-          await writeJSON(folder, name, next, null, previous);
+          if ((editorSave || taskVisibility) && (!this.ready || sourceDirectory !== this.directory))
+            throw Error(tr('连接目录已更换，请重新操作。'));
+          writing = true;
+          await writeJSON(folder, name, next, null, previous, editorSave || taskVisibility);
         } catch (error) {
-          if (!rollback.length) throw error;
+          if (!writing) {
+            await Promise.allSettled(rollback.map(remove => remove()));
+            throw error;
+          }
+          if (!editorSave && !rollback.length && !noteVisibility && !taskVisibility) throw error;
           // A dropped acknowledgement does not imply that the record failed.
-          const observed = await readJSON(folder, name);
+          let observed;
+          try { observed = await readJSON(folder, name); }
+          catch (readError) {
+            if (taskVisibility) throw Object.assign(Error(tr('操作结果尚未确认。请先刷新记录，勿重复操作。')), {taskVisibilityUnknown:true});
+            if (!editorSave) throw readError;
+            throw Object.assign(Error(tr('尚无法确认保存结果。恢复连接后请重试，将先核对原记录。')),
+              {pendingWrite:{next}, copies, cause:readError});
+          }
           if (!same(observed, next)) {
             if (same(observed, previous)) await Promise.allSettled(rollback.map(remove => remove()));
             throw error;
           }
         }
         if (remember) await ResearchDialogues.remember(this,next,directory).catch(() => {});
+        if (editorSave) return next;
+        if (taskVisibility) {
+          try {
+            if (!this.ready || sourceDirectory !== this.directory) throw Error();
+            await this.refreshSaved(next);
+          } catch (_) {
+            // Only replace the exact pre-write row, never a concurrent update.
+            const index = this.records.findIndex(row => row.id === next.id && same(row, previous));
+            if (this.ready && sourceDirectory === this.directory && index >= 0) {
+              this.records = this.records.map((row, i) => i === index ? next : row);
+              try { this.onChange(); } catch (_) { /* A later refresh can redraw the saved record. */ }
+            }
+            throw Object.assign(Error(tr('操作已保存，但列表刷新失败。请刷新记录核对。')), {taskVisibilitySaved:true});
+          }
+          return next;
+        }
+        // A refresh already in progress may still hold the pre-deletion note.
+        if (noteVisibility) await this.loading;
         await this.refresh();
         return next;
       };
@@ -1312,7 +1413,7 @@
           while(Date.now()<deadline) {
             const reply=await readJSON(queue,id+'.result.json');
             if(reply) {
-              if(!reply.ok) throw Object.assign(Error(tr.service(reply.error) || tr('本机操作失败。')), {redownload:reply.redownload, detail:reply.detail, recovery:reply.recovery, reload:reply.reload});
+              if(!reply.ok) throw Object.assign(Error(tr.service(reply.error, kind) || tr('本机操作失败。')), {redownload:reply.redownload, detail:reply.detail, recovery:reply.recovery, reload:reply.reload});
               return reply;
             }
             if (updating && onProgress) {
@@ -1359,19 +1460,25 @@
       };
       return this.recordWrite(`atlas-custom-node-${record.node_id}`,commit);
     }
-    async saveWorkStatus(record, expected = null) {
-      if (!this.ready) await this.connect();
-      if (!globalThis.ResearchNodeEditor.validNodeId(record.node_id)) throw new Error(tr('节点编号无效'));
-      const commit = async () => {
-        const folder = await this.folder('work-status', true), previous = await readJSON(folder, `${record.node_id}.json`);
-        if (!same(previous, expected)) throw new Error(tr('工作标记已在其他窗口更新，请先重新读取已保存版本'));
-        if (previous && previous.work_status === record.work_status && previous.base_work_status === record.base_work_status &&
-            previous.project_id === record.project_id && same(previous.extra_tags || [], record.extra_tags || [])) return previous;
-        const next = {...record, schema_version: 1, revision: (previous?.revision || 0) + 1, updated_at: new Date().toISOString()};
-        if (!globalThis.ResearchWorkStatus.valid(next)) throw new Error(tr('工作标记无效'));
-        await writeJSON(folder, `${record.node_id}.json`, next); this.queueHTMLSync(); await this.refresh(); return next;
-      };
-      return this.recordWrite(`atlas-work-status-${record.node_id}`,commit);
+    // Called inside saveNodeEdit's overview write lock, after rechecking the
+    // selection. A publication in another session must not be silently shadowed.
+    async verifyTagSource(plan, project, checkLegacy) {
+      const stale = () => ResearchWorkStatus.stale(true);
+      if (checkLegacy) {
+        let saved = null;
+        try { saved = await readJSON(await this.directory.getDirectoryHandle('work-status'), plan.id + '.json'); }
+        catch (error) { if (error.name !== 'NotFoundError') throw error; }
+        if (!same(saved,plan.legacy)) throw stale();
+      }
+      if (!plan.baseRevision) return;
+      if (!this.overviewRoot) throw stale();
+      const data = await this.overviewRoot.getDirectoryHandle('data');
+      const dir = await (await data.getDirectoryHandle('bases')).getDirectoryHandle(plan.project);
+      const head = await readJSON(dir,'current.json');
+      if (head?.revision !== plan.baseRevision) throw stale();
+      const ledger = await readProjectUpdates(this.directory,plan.project);
+      const relevant = rows => (rows || []).filter(row=>row.id===plan.id);
+      if (!ResearchReview.equal(relevant(ledger?.changes),relevant(project.research_changes))) throw stale();
     }
     async flushEditHistory() {
       const pending = this.nodeEdits.flatMap(r => r.edit_history || []);
@@ -1437,7 +1544,7 @@
       this.onSnapshotCommit?.(project,committed,publication);
       return committed;
     }
-    async saveNodeEdit(record, expected = null, eventFor = null, picks = null, rebindOnly = false, checkLink = null) {
+    async saveNodeEdit(record, expected = null, eventFor = null, picks = null, rebindOnly = false, checkLink = null, checkTags = null) {
       if (checkLink && !this.ready) throw Error('Reconnect the workspace before linking.');
       if (!this.ready) await this.connect();
       if (!globalThis.ResearchNodeEditor.validNodeId(record.node_id)) throw new Error(tr('节点编号无效。'));
@@ -1469,9 +1576,10 @@
         }
         const persist = async (reservedAt = null) => {
           if (checkLink) await checkLink();
+          if (checkTags) await checkTags();
           const name = `${record.node_id}.json`;
           const previous = await readJSON(folder, name);
-          if (!same(previous, expected)) throw new Error(tr('节点修改已在其他窗口更新，请先重新读取已保存版本'));
+          if (!same(previous, expected)) throw checkTags ? ResearchWorkStatus.stale() : new Error(tr('节点修改已在其他窗口更新，请先重新读取已保存版本'));
           // Selecting a different file at the identical spelling changes only
           // the local binding. Do not manufacture a content edit or undo entry.
           if (!rebindOnly) {
@@ -1502,7 +1610,7 @@
         let refreshFailed = false;
         try {
           this.queueHTMLSync(root, directory);
-          if (!root && overviewPage.protocol === 'file:') this.notify(tr`节点已保存。连接当前 HTML 所在的${tr.brand()}目录后会同步。`);
+          if (!root && overviewPage.protocol === 'file:') this.notify(tr`节点已保存。连接${tr.pageFolder()}后会同步。`);
           await this.refresh();
         } catch (_) { refreshFailed = true; }
         if (directory === this.directory) {

@@ -150,7 +150,7 @@ def confirm_paths(paths, english):
         dialog.attributes('-topmost', True)
         dialog.protocol('WM_DELETE_WINDOW', dialog.quit)
         dialog.bind('<Escape>', lambda e: dialog.quit())
-        ttk.Label(dialog, text=('Allow this workspace to preview these files after saving?'
+        ttk.Label(dialog, text=('Allow this workspace to preview the following files after their links are saved?'
                                if english else '允许本工作区在保存关联后预览以下文件的内容吗？')).pack(anchor='w', padx=16, pady=12)
         box = ScrolledText(dialog, width=78, height=min(15, max(4, len(paths)*2)), wrap='char')
         box.pack(fill='both', expand=True, padx=16)
@@ -158,7 +158,7 @@ def confirm_paths(paths, english):
         box.configure(state='disabled')
         bar = ttk.Frame(dialog)
         bar.pack(fill='x', padx=16, pady=12)
-        ttk.Button(bar, text='Allow' if english else '允许预览', command=accept).pack(side='right')
+        ttk.Button(bar, text='Allow Preview' if english else '允许预览', command=accept).pack(side='right')
         cancel = ttk.Button(bar, text='Cancel' if english else '取消', command=dialog.quit)
         cancel.pack(side='right', padx=10)
         cancel.focus_set()

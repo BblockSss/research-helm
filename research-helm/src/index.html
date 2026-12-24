@@ -63,7 +63,7 @@
             <button type="button" id="tag-filter-toggle" aria-expanded="false" aria-controls="tag-filters"><svg class="filter-icon" aria-hidden="true" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round"><path d="M1.5 3.5h13M4 8h8m-5.5 4.5h3"/></svg><span class="filter-label">标签筛选</span><span hidden class="filter-dot"></span><span hidden class="filter-value"></span><svg aria-hidden="true" class="fold-chevron" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="m3.5 6 4.5 4.5L12.5 6"/></svg></button>
             <span id="collapsed-match-count" aria-live="polite"></span>
           </div>
-          <div class="map-actions"><button id="undo-node-layout" class="toolbar-button" title="撤销当前项目上一次节点结构调整" aria-keyshortcuts="Control+Z" hidden>撤销调整</button><button id="reset-node-order" class="toolbar-button" title="恢复到打开本页时的节点层级和同级顺序" hidden>恢复打开时结构</button><button id="overview-button" class="toolbar-button" title="收起到当前视图的起点和一级分支">全部收起</button><button id="expand-all" class="toolbar-button" title="展开当前项目全部节点">全部展开</button></div>
+          <div class="map-actions"><button id="undo-node-layout" class="toolbar-button" title="撤销当前项目上一次节点结构调整" aria-keyshortcuts="Control+Z" hidden>撤销调整</button><button id="reset-node-order" class="toolbar-button" title="恢复到打开本页时的节点层级和同级顺序" hidden>恢复打开时结构</button><button id="overview-button" class="toolbar-button" title="收起当前项目，保留起点和一级分支">全部收起</button><button id="expand-all" class="toolbar-button" title="展开当前项目的全部节点">全部展开</button></div>
         </div>
         <div class="branch-focus-bar" id="branch-focus-bar" hidden><span class="branch-focus-label">聚焦分支</span><nav id="branch-focus-path" aria-label="当前聚焦分支路径"></nav><button id="exit-branch-focus" class="toolbar-button" title="恢复聚焦前的展开、筛选和画布位置">返回原图</button></div>
         <div id="tag-filters" class="filter-row" hidden><div id="status-filters" class="status-filters" aria-label="按状态筛选"><button type="button" id="legend-toggle" aria-expanded="false" aria-controls="legend-panel" aria-label="标签说明" title="标签说明">ⓘ</button></div><span id="match-count" aria-live="polite"></span></div>
@@ -71,7 +71,7 @@
         <div class="view-stage">
           <div class="map-viewport" id="map-viewport" aria-label="可展开研究树，拖动空白处或使用滚动条浏览画布" tabindex="0">
             <div id="graph-sizer"><div id="graph"><svg id="graph-lines" aria-hidden="true"></svg><div id="graph-nodes"></div></div></div>
-            <div class="empty-state" id="empty-state" hidden><span>没有找到匹配内容</span><p>试试更短的关键词，或清除状态筛选。</p><button id="reset-filter" class="toolbar-button">清除筛选</button></div>
+            <div class="empty-state" id="empty-state" hidden><span>没有找到匹配内容</span><p hidden></p><button id="reset-filter" class="toolbar-button">清除筛选</button></div>
           </div>
           <section id="outline-viewport" aria-label="项目大纲" hidden>
             <ul id="outline-list" class="outline-list"></ul>
@@ -100,7 +100,7 @@
       </dl>
       <p class="comment-help">其他常用操作</p>
       <dl class="shortcut-list">
-        <div><dt><kbd>/</kbd></dt><dd>非输入状态下，进入当前项目搜索。</dd></div>
+        <div><dt><kbd>/</kbd></dt><dd>非输入状态下，进入搜索框。</dd></div>
         <div><dt><kbd>↑ ↓</kbd></dt><dd>搜索框内跳到上一个或下一个匹配项，也可以按 Shift + Enter 或 Enter。</dd></div>
         <div><dt><kbd>Shift + Enter</kbd></dt><dd>切换地图网页全屏。</dd></div>
         <div><dt><kbd>Esc</kbd></dt><dd>关闭当前弹窗或取消拖动；全屏时优先关闭浮动详情，再退出全屏。</dd></div>

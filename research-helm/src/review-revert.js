@@ -20,7 +20,7 @@
       if (!before) return tr('没有已确认的旧版，无法恢复；新增节点可使用回收站。');
       if (before.snapshot_version !== 2) return tr('旧确认记录不完整，无法自动恢复。');
       const required = before.reference_to ? ['id', 'parent', 'title', 'reference_to']
-        : ['id', 'change_notice', ...globalThis.ResearchReview.fields.map(([field]) => field).filter(field => !['reference_to','personal_findings','personal_next_step','related_files'].includes(field))];
+        : ['id', 'change_notice', ...globalThis.ResearchReview.fields.map(([field]) => field).filter(field => !['reference_to','personal_findings','personal_next_step','related_files','node_tags'].includes(field))];
       return required.some(field => !Object.hasOwn(before, field)) ? tr('旧确认记录缺少字段，无法完整恢复。') : '';
     }
     function render(binding) {
@@ -118,10 +118,10 @@
             if (result.status === 'done') {
               if (result.node_id !== request.node_id || !equal(result.restored, request.before)) throw new Error(tr('恢复回执与所选旧版不符，未清除待确认标记。'));
               await onComplete(request);
-              messages.set(id, tr.service(result.message)); refresh = true;
+              messages.set(id, tr.service(result.message, 'review-revert')); refresh = true;
             } else {
-              messages.set(id, tr.service(result.message) || tr('撤销未完成，原变更仍保留。'));
-              notify(tr.service(result.message) || tr('撤销未完成。'), {error: true});
+              messages.set(id, tr.service(result.message, 'review-revert') || tr('撤销未完成，原变更仍保留。'));
+              notify(tr.service(result.message, 'review-revert') || tr('撤销未完成。'), {error: true});
             }
             delete pending[request.id]; localStorage.setItem(key, JSON.stringify(pending));
           });

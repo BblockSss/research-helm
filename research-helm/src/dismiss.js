@@ -142,5 +142,47 @@
     const entry = top();
     if (entry && entry.element.localName !== 'dialog') { consume(event); entry.close(event); }
   }, true);
+  // Shared by dialog and in-place editors. Only show an error after submission.
+  let errorId = 0;
+  const errors = new WeakMap();
+  function required(input, label) {
+    input.required = true;
+    if (label) {
+      const mark = document.createElement('span');
+      mark.className = 'required-mark';
+      mark.setAttribute('aria-hidden', 'true');
+      mark.textContent = '*';
+      label.append(mark);
+    }
+    input.addEventListener('input', () => { if (input.value.trim()) clear(input); });
+  }
+  function clear(input) {
+    const error = errors.get(input);
+    if (!error) return;
+    error.remove();
+    errors.delete(input);
+    input.removeAttribute('aria-invalid');
+    input.removeAttribute('aria-describedby');
+  }
+  function check(...inputs) {
+    const missing = inputs.filter(input => !input.value.trim());
+    if (!missing.length) return true;
+    for (const input of missing) {
+      if (errors.has(input)) continue;
+      const error = document.createElement('span');
+      error.className = 'field-error';
+      error.id = 'required-error-' + ++errorId;
+      error.setAttribute('role', 'alert');
+      (input.closest('.comment-writing-area') || input).after(error);
+      input.setAttribute('aria-invalid', 'true');
+      input.setAttribute('aria-describedby', error.id);
+      error.textContent = tr('此项必填。');
+      errors.set(input, error);
+    }
+    missing[0].focus();
+    errors.get(missing[0]).scrollIntoView({block:'nearest', inline:'nearest'});
+    return false;
+  }
+  globalThis.ResearchFields = {required, check, clear};
   globalThis.ResearchDismiss = {bind, anchor, place, confirm, showNotice};
 })();

@@ -16,7 +16,7 @@ SCHEME = 'research-atlas-share'
 MAX_META = 1024 * 1024
 LIMIT = 4 * MAX_META
 FIELDS = set(('id parent title intro summary question progress findings next_actions boundaries '
-              'status status_note work_status evidence_type last_reviewed source_date reference_links '
+              'status status_note work_status node_tags evidence_type last_reviewed source_date reference_links '
               'source_ids related_ids reference_to process_flow related_files personal_findings personal_next_step').split())
 SUBFIELDS = set('id title description kind text section status source_ids origin url actor steps caption'.split())
 
@@ -84,7 +84,12 @@ def project(rows, lang):
                         key not in reviewed or json.loads(reviewed[key]) != [edit['base'].get(field), value]):
                     node[field] = value
         status = rows.get('interactions/work-status/' + node_id + '.json')
-        if status and status.get('project_id') == ident and status.get('node_id') == node_id:
+        if 'node_tags' in node:
+            tags = base_store.node_tags(node['node_tags'])
+            node.pop('work_status', None)
+            if tags and tags[0] in base_store.WORK_TAGS:
+                node['work_status'] = tags[0]
+        elif status and status.get('project_id') == ident and status.get('node_id') == node_id:
             node['work_status'] = status.get('work_status')
         move = parents.get(node_id)
         if move and node.get('parent') == move.get('base_parent'):
@@ -158,6 +163,8 @@ def validate(example, meta):
             require(isinstance(node['title'],str) and re.fullmatch(lang+r'-[A-Za-z0-9-]{1,118}', i) and i not in seen)
             require(node.get('parent') in seen if seen else i == root_id(lang) and node.get('parent') is None)
             require(node.keys() <= FIELDS and all(public(v)==v for v in node.values()))
+            if 'node_tags' in node:
+                base_store.node_tags(node['node_tags'])
             for key in ('findings','personal_findings','next_actions','reference_links','related_files'):
                 values = node.get(key, [])
                 require(isinstance(values, list) and all(isinstance(row,dict) for row in values))

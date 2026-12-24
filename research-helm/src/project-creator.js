@@ -34,15 +34,15 @@
       dialog.replaceChildren();
       const header=el('div','comment-dialog-header'),heading=el('h2','',tr('新建项目'));heading.id='new-project-heading';header.append(heading);
       const body=el('form','dialog-body');body.id='new-project-form';body.noValidate=true;
-      for(const [field,label] of [['title',tr('项目名称')],['intro',tr('简介（可选）')]]) {
+      for(const [field,label] of [['title',tr('项目名称')],['intro',tr('简介')]]) {
         const caption=el('label','comment-field-label',label);caption.htmlFor=`new-project-${field}`;
         const input=el(field==='title'?'input':'textarea',field==='title'?'node-title-input':'comment-body');
         input.id=caption.htmlFor;input.value=draft[field];input.maxLength=field==='title'?120:4000;
-        if(field==='title')input.required=true;else input.rows=4;
+        if(field==='title')ResearchFields.required(input,caption);else input.rows=4;
         input.addEventListener('input',remember);body.append(caption,input);
       }
       body.append(el('p','comment-help',tr('创建后打开独立脑图，可继续添加节点和子分支。同时按标准建立研究文件夹、项目规范及状态记录；不需要预先准备研究文件。')));
-      const footer=el('div','dialog-footer'),state=el('p','comment-save-state',tr('填写项目名称后即可创建。'));state.id='new-project-state';state.setAttribute('role','status');
+      const footer=el('div','dialog-footer'),state=el('p','comment-save-state');state.id='new-project-state';state.setAttribute('role','status');
       const submit=el('button','comment-primary',tr('创建项目'));submit.id='create-project-save';submit.type='submit';submit.setAttribute('form',body.id);
       const reconnect=el('button','comment-primary',tr('重新连接基础服务'));
       reconnect.type='button';reconnect.id='create-project-reconnect';reconnect.hidden=true;
@@ -62,8 +62,9 @@
     }
     async function commit() {
       if(!draft||saving||request)return;
+      if(!ResearchFields.check(document.getElementById('new-project-title')))return;
       remember();
-      if(!draft.title.trim()||draft.title.length>120||draft.intro.length>4000){feedback(tr('项目名称不能为空且最多 120 字；简介最多 4000 字。'),'error');return;}
+      if(draft.title.length>120||draft.intro.length>4000){feedback(tr('项目名称不能为空且最多 120 字；简介最多 4000 字。'),'error');return;}
       saving=true;submitting=true;dialog.querySelectorAll('input,textarea,button').forEach(e=>e.disabled=true);feedback(tr('正在创建…'),'saving');
       try {
         if(!store.ready)await store.connect();
@@ -124,7 +125,7 @@
           return;
         }
         if(result.id!==request.id||!['done','failed'].includes(result.status))throw new Error(tr('创建回执无效'));
-        if(result.status==='failed')throw new Error(tr.service(result.message)||tr('创建未完成'));
+        if(result.status==='failed')throw new Error(tr.service(result.message, 'project-create')||tr('创建未完成'));
         if(result.project_id!==request.project_id)throw new Error(tr('创建回执与项目不匹配'));
         forgetPending(request);
         try{if(JSON.parse(sessionStorage.getItem(key))?.project_id===request.project_id)sessionStorage.removeItem(key);}catch(_){}

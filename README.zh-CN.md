@@ -93,7 +93,7 @@
 **个人数据与备份：** 科研舰桥的核心数据都以文件形式保存在本地。定期备份这些文件，就能大大降低数据丢失的风险。建议备份以下文件夹：
 
 - [`research-helm/data/`](research-helm/data/)，包括项目列表及路径、已确认的节点快照、笔记、插图和材料文件的追踪信息。
-- [`research-helm/interactions/`](research-helm/interactions/)，包括修改内容（如新增节点、编辑正文、调整层级和顺序、设置工作标记）、AI 任务和回复。
+- [`research-helm/interactions/`](research-helm/interactions/)，包括修改内容（如新增节点、编辑正文、调整层级和顺序、设置标签）、AI 任务和回复。
 - **用户的研究项目文件夹**，包括项目规则、研究记录、研究数据等。
 
 ## 作者与致谢

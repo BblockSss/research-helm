@@ -361,7 +361,10 @@
         input.maxLength = 120;
         input.value = previous ?? (row ? (row.name || title(row)) : suggested(kind,node));
         input.setAttribute('aria-label',tr(labels[kind]));
-        editing={kind,row,input};
+        const box = el('div','');
+        box.append(input);
+        ResearchFields.required(input);
+        editing={kind,row,input,box};
         if (row) expanded.add(kind);
         input.oncompositionstart=()=>{ if (editing) editing.composing=true; };
         input.oncompositionend=()=>{ if (editing) editing.composing=false; };
@@ -378,7 +381,8 @@
       function confirmName() {
         if (!editing) return;
         const {kind,row,input} = editing, value = input.value.trim();
-        if (!value || /[\x00-\x1f\x7f]/.test(value)) {
+        if (!ResearchFields.check(input)) return;
+        if (/[\x00-\x1f\x7f]/.test(value)) {
           warning.textContent = message('name'); input.focus(); return;
         }
         editing=null;
@@ -444,7 +448,7 @@
         return pin;
       }
       function card(row,cat) {
-        if (editing && editing.row?.id && editing.row.id === row.id) return editing.input;
+        if (editing && editing.row?.id && editing.row.id === row.id) return editing.box;
         row=cat.lookup(row) || row;
         const item=el('div','dialogue-row'), selected=D.same(row,user.target);
         const problem=cat.issue(row) || (selected && issue);
@@ -494,7 +498,7 @@
           if (reveal?.kind===kind && !preview.some(row=>D.same(row,reveal))) expanded.add(kind);
           const visible=expanded.has(kind) ? rows : preview;
           for (const row of visible) grid.append(card(row,cat));
-          if (editing?.kind===kind && !editing.row) grid.append(editing.input);
+          if (editing?.kind===kind && !editing.row) grid.append(editing.box);
           group.append(head,grid);
           if (rows.length>5) group.append(button(expanded.has(kind)?tr('收起'):tr('展开全部')+' · '+rows.length,
             'dialogue-expand',()=>{ if (expanded.has(kind)) expanded.delete(kind); else expanded.add(kind); render(); }));

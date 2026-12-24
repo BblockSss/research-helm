@@ -289,7 +289,7 @@
     try { localStorage.setItem('research-atlas-2026-theme', theme); }
     catch (_) { showToast(tr('外观已切换；浏览器未允许保存，下次打开需重新选择。')); }
   });
-  const {statusInfo, tagsOf: personalTags, workTags} = globalThis.ResearchWorkStatus;
+  const {statusInfo, tagsOf: nodeStatuses, primaryWorkTag} = globalThis.ResearchWorkStatus;
   let expanded = new Set([rootId]);
   let selected = rootId;
   let zoom = 1;
@@ -338,14 +338,14 @@
   function badge(status) {
     // Unlabelled material and legacy decisions do not imply an open question.
     if (!statusInfo[status]) return document.createDocumentFragment();
-    const item = el('span', `badge status-${status}`, status === 'OVERVIEW' ? tr('研究主线') : status);
+    const item = el('span', `badge status-${status}`, status);
     item.title = statusInfo[status][0];
     return item;
   }
   // Legacy WORKING described provisional evidence, not the user's activity.
   // Preserve source records; provisional material belongs to current progress,
   // while explicit directions and concise explanation points keep their sections.
-  function evidenceStatus(status) { return status === 'WORKING' ? null : status; }
+  function evidenceStatus(status) { return status === 'WORKING' || status === 'OVERVIEW' ? null : status; }
   function evidencePrefix(status) {
     const shown = evidenceStatus(status);
     return statusInfo[shown] ? `[${shown}] ` : '';
@@ -582,13 +582,13 @@
       const node = byId.get(project.root_id);
       const tab = button('', 'project-tab', () => { whatsNew.hide(); openProject(node.id); });
       tab.dataset.projectId = node.id;
-      const work = shownNodes(node.id).map(item => item.work_status);
+      const work = shownNodes(node.id).map(item => primaryWorkTag(nodeStatuses(item)));
       tab.dataset.workStatus = work.includes('TODO') ? 'TODO' : work.includes('WORKING') ? 'WORKING' : 'NONE';
       const hint = {TODO: tr('本项目有 TODO，橘色优先'), WORKING: tr('本项目有 WORKING，显示蓝色'), NONE: tr('无 WORKING 或 TODO，不着色')}[tab.dataset.workStatus];
       tab.append(el('span', 'tab-icon', '▧'), el('span', 'tab-title', node.title));
       tab.setAttribute('aria-label', tr`切换到${node.title}脑图；${hint}`);
       tab.setAttribute('aria-haspopup', 'menu');
-      tab.title = node.title + '\n' + tr`${hint}；右键可重命名或移除项目；拖动排序，或按 Alt+←／Alt+→；Esc 取消拖动`;
+      tab.title = node.title;
       $('project-tabs').append(tab);
       const card = button('', 'project-card', () => openProject(node.id));
       card.dataset.projectId = node.id;
@@ -601,7 +601,7 @@
       card.append(branches);
       const tags = el('span', 'project-statuses');
       nodeStatuses(node).slice(0, 3).forEach(status => tags.append(badge(status)));
-      card.append(tags);
+      if (tags.childElementCount) card.append(tags);
       card.append(el('span', 'project-card-footer', tr`${shownChildren(node.id).length} 条主线 · ${shownNodes(node.id).length} 个节点`));
       $('project-cards').append(card);
     });
@@ -865,6 +865,9 @@
       publishedById.set(id,snapshot);
       interactions.rebaseEditor(id,node);
     }
+    // Publication parents include a project anchor for unfiled nodes. Resolve
+    // display parents and child lists together, even when the layout did not change.
+    loadNodeOrders(project);
     // A reverted adoption exposes the original custom-node record again.
     for (const c of changes) if (c.field === '@drop' && !publication.tree.has(c.id) &&
         interactions.store.customNodes.some(row=>row.node_id===c.id)) {
@@ -885,6 +888,25 @@
     const state = reviewStates.get(id), current = currentTree(id);
     const changes = new Map(reviewApi.compare(state.nodes, current, id).map(change => [change.id, change]));
     const currentById = new Map(current.map(node => [node.id, node]));
+    if (data.base_layouts) {
+      // A manual selection can offset a pending submission exactly. Both inputs
+      // still need a review mark, even if the net change vs. the baseline is zero.
+      const view = reviewView(id);
+      for (const [key, edit] of view.personal) {
+        if (!Object.hasOwn(edit.changes,'node_tags')) continue;
+        const after = currentById.get(key);
+        if (!after || after.reference_to) continue;
+        const row = changes.get(key);
+        const proposal = view.published.active.some(r => r.id===key && r.field==='node_tags');
+        if (!row || proposal) {
+          const item = row || {id:key,before:state.nodes.find(n=>n.id===key) || null,after,
+            types:['内容更新'],changedFields:['node_tags']};
+          if (proposal) item.tagProposal = view.published.tree.get(key)?.node_tags ?? [];
+          item.reviewTags = true;
+          changes.set(key,item);
+        }
+      }
+    }
     for (const pending of state.pending || []) {
       if (!changes.has(pending.id)) changes.set(pending.id, {...pending, after: currentById.get(pending.id) || null, observed: pending.after,
         types: [...pending.types, '曾发生变化，仍待确认']});
@@ -1047,8 +1069,16 @@
       return body;
     }
     const value = node[key];
-    if (reviewApi.empty(value)) { body.append(el('p', 'review-empty', tr('（空）'))); return body; }
-    if (key === 'process_flow') body.append(renderProcessFlow(value));
+    if (reviewApi.empty(value) || key === 'status' && value === 'OVERVIEW') { body.append(el('p', 'review-empty', tr('（空）'))); return body; }
+    if (key === 'node_tags') {
+      const list = el('ul');
+      for (const tag of value) {
+        const item = el('li');
+        item.append(badge(tag));
+        list.append(item);
+      }
+      body.append(list);
+    } else if (key === 'process_flow') body.append(renderProcessFlow(value));
     else if (key === 'status' || key === 'work_status') body.append(badge(key === 'work_status' ? value : evidenceStatus(value)));
     else if (key === 'parent') body.append(el('p', '', map.get(value)?.title || value));
     else if (key === 'findings' || key === 'personal_findings' || key === 'next_actions') {
@@ -1086,11 +1116,20 @@
     return body;
   }
   function reviewColumns(change, changedFields, beforeMap, afterMap, beforeLabel, afterLabel, oldMaterials, newMaterials) {
+    // Project legacy defaults only for this comparison. Reverting a publication
+    // and verifying a receipt both require the original snapshot shape.
+    if (changedFields.includes('node_tags')) {
+      const rows = interactions?.store.ready ? interactions.store.workStatuses : embeddedWorkspace.work_status;
+      const view = node => !node || node.reference_to || Object.hasOwn(node,'node_tags') ? node :
+        {...node, node_tags:nodeStatuses(node, (rows || []).find(row=>row.node_id===node.id && row.project_id===projectByNode.get(node.id)))};
+      change = {...change,before:view(change.before),after:view(change.after)};
+    }
     const columns = el('div', 'review-columns');
     const visibleFields = reviewApi.fields.filter(([key]) => {
       if (!changedFields.includes(key)) return false;
       if (change.after?.reference_to || (!change.after && change.before?.reference_to)) return ['parent', 'reference_to'].includes(key);
       if (key === 'summary' && change.before?.intro === change.before?.summary && change.after?.intro === change.after?.summary) return false;
+      if (key === 'node_tags' && change.reviewTags) return true;
       return !reviewApi.empty(change.before?.[key]) || !reviewApi.empty(change.after?.[key]);
     });
     for (const [label, side, node, map] of [[beforeLabel, 'before', change.before, beforeMap], [afterLabel, 'after', change.after, afterMap]]) {
@@ -1180,7 +1219,13 @@
       const title = el('h3', '', `${change.after?.title || change.before?.title || change.observed?.title || change.id} · ${change.types.map(type => tr(type)).join(' / ')}`);
       title.tabIndex = -1; item.append(title);
       const changedFields = reviewApi.fieldChanges(change.before, change.after);
-      if (changedFields.length) item.append(el('p', 'review-auto-summary', tr('自动检测：') + reviewApi.fields.filter(([key]) => changedFields.includes(key)).map(([, label]) => label).join('、')));
+      if (change.reviewTags && !changedFields.includes('node_tags')) changedFields.push('node_tags');
+      if (change.tagProposal) {
+        const list = tags => tags?.length ? tags.join(document.documentElement.lang === 'en' ? ', ' : '、') : tr('（空）');
+        item.append(el('p','review-reason review-tag-proposal',
+          tr`研究更新建议的标签：${list(change.tagProposal)}。手动选择的标签：${list(change.after.node_tags)}。确认后保留手动选择。`));
+      }
+      if (changedFields.length) item.append(el('p', 'review-auto-summary', tr('自动检测：') + reviewApi.fields.filter(([key]) => changedFields.includes(key)).map(([, label]) => label).join(document.documentElement.lang === 'en' ? ', ' : '、')));
       if (change.before && change.before.snapshot_version !== 2) item.append(el('p', 'review-legacy-note', tr('旧版对照记录不完整。未保存的字段明确标注，不能还原为当时内容；本次确认后将保存完整快照。')));
       if (change.after?.change_notice) {
         const note = el('details', 'review-manual-note');
@@ -1245,7 +1290,7 @@
     const rows = [], seen = new Set();
     for (const projectId of projectOrder) {
       for (const node of shownNodes(projectId)) {
-        if (node.work_status !== 'TODO') continue;
+        if (!nodeStatuses(node).includes('TODO')) continue;
         const id = references.identity(node.id);
         if (seen.has(id)) continue;
         seen.add(id);
@@ -1260,10 +1305,6 @@
   function descendantCount(id) {
     return shownChildren(id).reduce((total, child) => total + 1 + descendantCount(child), 0);
   }
-  function nodeStatuses(node, labels = personalTags(node)) {
-    const evidence = [node.status, ...node.findings.map(item => item.status)].map(evidenceStatus).filter(status => status !== 'OVERVIEW' && statusInfo[status]);
-    return [...new Set([...labels, ...evidence])];
-  }
   // Only generated section labels use this lookup. User text bypasses it.
   const aiLabel = key => Object.hasOwn(helmEnglish, key) ? helmEnglish[key] : key;
   function searchEntries(node, labelFor = tr) {
@@ -1275,7 +1316,7 @@
     add('question', labelFor('研究方向'), node.question);
     add('progress', labelFor('当前进程'), node.progress);
     add('evidence_type', labelFor('证据类型'), node._custom && labelFor === aiLabel ? labelFor(node.evidence_type) : node.evidence_type);
-    nodeStatuses(node).forEach((status, index) => add('status-' + index, labelFor('标签'), status === 'OVERVIEW' ? labelFor('研究主线') : status));
+    nodeStatuses(node).forEach((status, index) => add('status-' + index, labelFor('标签'), status));
     node.findings.forEach((finding, index) => {
       const label = finding.section === 'history' ? labelFor('研究历程') : finding.section === 'points' ? labelFor('要点') : finding.section === 'direction' ? labelFor('研究方向')
         : finding.status === 'VERIFIED' ? labelFor('已有结果') : finding.status === 'WORKING' ? labelFor('当前进程')
@@ -2344,7 +2385,7 @@
         showToast(redo ? tr('已重做所选改动。') : tr('已撤回确认，相关条目已恢复为待确认。'));
         return true;
       }
-      if (entry.kind !== 'task-delete') entry = requireHistoryState(historyEntries(), entry.id, redo);
+      if (entry.kind !== 'task-delete' && entry.kind !== 'note-delete') entry = requireHistoryState(historyEntries(), entry.id, redo);
       let recorded = true;
       switch (entry.kind) {
         case 'project-trash': return await interactions.applyProjectTrash(entry,redo);
@@ -2354,6 +2395,7 @@
         case 'review':
           if (data.base_layouts) throw Error(tr('这是迁移前的发布确认记录，可查看原记录。'));
           await applyConfirmationHistory(entry, redo); break;
+        case 'note-delete': await interactions.applyNoteDeletion(entry, {redo}); break;
         case 'task-delete': await interactions.applyTaskDeletion(entry, {redo}); break;
         case 'edit':
           await interactions.applyRecordedEdit(entry, {redo});
@@ -2444,10 +2486,6 @@
     }
     return marker;
   }
-  function cardEvidenceTags(node, labels) {
-    return node.status === 'OVERVIEW' || node.status === 'LOCKED'
-      ? nodeStatuses(node, labels).slice(0, 2) : [evidenceStatus(node.status)];
-  }
   function renderOutline({filtered, roots, visibleChildren} = visibleTree(), counts = branchChangeCounts()) {
     const list = $('outline-list');
     list.classList.toggle('compact-node-size', Boolean(nodeSize && nodeSize.width < 200));
@@ -2490,7 +2528,7 @@
       row.append(control);
       const marks = el('span', 'outline-marks');
       if (node.reference_to) marks.append(el('span', 'reference-badge', tr('引用')));
-      const labels = personalTags(node);
+      const labels = nodeStatuses(node);
       if (labels.length) {
         const visible = visibleMapLabelCounts.get(id) ?? labels.length;
         marks.append(...labels.slice(0, visible).map(label => interactions.workControl(node, label)));
@@ -2499,11 +2537,6 @@
           overflow.textContent = `+${labels.length - visible}`;
           marks.append(overflow);
         }
-      }
-      else if (id !== rootId) {
-        const tags = cardEvidenceTags(node);
-        if (tags.length) marks.append(...tags.map(badge));
-        else marks.append(el('span', 'node-kind', tr('研究主线')));
       }
       const changeCount = counts.get(id);
       if (changeCount) marks.append(nodeReviewMarker(id, changeCount, true));
@@ -2655,7 +2688,8 @@
       }
       const card = el('article', `tree-card${id === rootId ? ' root-card' : ''}${id === selected ? ' selected' : ''}${filtered.active && !filtered.matches.has(id) ? ' context-node' : ''}`);
       if (editable) { card.dataset.nodeId = id; card.dataset.parentId = node.parent || ''; }
-      if (node.work_status) card.classList.add(`work-${node.work_status}`);
+      const primary = primaryWorkTag(nodeStatuses(node));
+      if (primary) card.classList.add(`work-${primary}`);
       const changeCount = counts.get(id);
       if (changeCount) {
         card.classList.add('structure-changed');
@@ -2689,7 +2723,7 @@
       }
       content.append(heading, summary);
       const bottom = el('span', 'node-bottom');
-      const labels = editable ? personalTags(node) : [];
+      const labels = editable ? nodeStatuses(node) : [];
       if (node.reference_to) bottom.append(el('span', 'reference-badge', tr('引用')));
       if (labels.length) {
         card.classList.add('has-personal-labels');
@@ -2702,18 +2736,16 @@
       }
       if (id === rootId) {
         bottom.append(el('span', 'node-kind', tr`${shownChildren(rootId).length} 条研究主线`));
-      } else if (!labels.length) {
+      } else if (!editable) {
         const badges = el('span', 'node-badges');
-        const tags = cardEvidenceTags(node, labels);
-        if (!tags.length) badges.append(el('span', 'node-kind', tr('研究主线')));
-        tags.forEach(status => badges.append(badge(status)));
-        bottom.append(badges);
+        nodeStatuses(node).slice(0,2).forEach(status => badges.append(badge(status)));
+        if (badges.childElementCount) bottom.append(badges);
       }
       const count = descendantCount(id);
       if (matches.length || count) bottom.append(el('span', 'node-count', matches.length ? matches.length + tr(' 段匹配 ↗') : tr`${count} 个子问题`));
       card.append(content);
       if (labels.length) { bottom.classList.add('node-work-bottom'); card.append(bottom); }
-      else content.append(bottom);
+      else if (bottom.childElementCount) content.append(bottom);
       if (shownChildren(id).length) {
         const open = isExpanded(id);
         const toggle = button(open ? '−' : '+', 'node-toggle', event => {
@@ -2738,6 +2770,9 @@
     renderBranchFocus();
     const {filtered, roots, visibleChildren} = visibleTree();
     indexSearch(filtered, roots);
+    const scope = branchFocus ? tr('当前分支') : tr('当前项目');
+    $('expand-all').title = filtered.active ? tr`清除筛选并展开${scope}的全部节点` : tr`展开${scope}的全部节点`;
+    $('overview-button').title = filtered.active ? tr`清除筛选并收起${scope}，保留起点和一级分支` : tr`收起${scope}，保留起点和一级分支`;
     const counts = branchChangeCounts(changes);
     const layout = renderMap({graph:$('graph'), layer:$('graph-nodes'), svg:$('graph-lines'),
       direction:$('map-direction'), byId, rootId, startId:branchFocus || rootId, selected, layoutDirection, nodeSize,
@@ -2747,7 +2782,11 @@
       detailId:'detail-content', editable:true});
     ({positions,graphWidth,graphHeight} = layout);
     const {labelRows} = layout;
-    $('empty-state').hidden = positions.size > 0;
+    const empty = $('empty-state'), hint = empty.querySelector('p');
+    empty.hidden = positions.size > 0;
+    hint.hidden = empty.hidden || !query;
+    hint.textContent = hint.hidden ? '' : statusFilter === 'ALL' ? tr('试试更短的关键词。')
+      : tr`试试更短的关键词。也可以点击“${tr('清除筛选')}”。`;
     $('match-count').textContent = filtered.active ? tr`${filtered.matches.size} 个匹配` : tr`${scopedNodeIds().size} 个节点`;
     updateTagToggle();
     const warnings = layoutWarnings.get(rootId) || [];
@@ -3974,20 +4013,11 @@
     const changeCount = (counts || branchChangeCounts()).get(selected);
     if (changeCount) content.append(button(tr`△ 此分支涉及 ${changeCount} 处变更，查看前后对照`, 'detail-review-notice', () => showReview({scopeId: node.id})));
     const tags = el('div', 'detail-tags');
-    const labels = personalTags(node);
-    const workLabels = labels.filter(value => workTags.includes(value));
+    const labels = nodeStatuses(node);
     if (interactions) {
       if (!labels.length) tags.append(interactions.workControl(node));
-      for (const label of workLabels) tags.append(interactions.workControl(node, label));
-      const extra = labels.filter(value => !workTags.includes(value));
-      if (extra.length) {
-        const group = el('span', 'detail-personal-tags');
-        group.append(el('span', 'evidence-type', tr('个人标签')));
-        extra.forEach(label => group.append(interactions.workControl(node, label)));
-        tags.append(group);
-      }
+      for (const label of labels) tags.append(interactions.workControl(node, label));
     }
-    if ((!labels.length || node.status !== 'OVERVIEW') && !workLabels.includes(evidenceStatus(node.status))) tags.append(badge(evidenceStatus(node.status)));
     tags.append(searchField(el('span', 'evidence-type', node._custom && !editValues && node.evidence_type === '用户创建的节点' ? tr(node.evidence_type) : node.evidence_type), 'evidence_type'));
     content.append(tags);
     const {body: bodyPanel, materials, tasks} = appendDetailTabs(content);
@@ -4127,7 +4157,7 @@
       id: node.id, title: node.title, project: projectByNode.get(node.id),
       path: nodeAddress(node.id, 'Uncategorized').map(part => part.title).join(' / '),
       parent: node.parent ?? null, work_tags: ResearchWorkStatus.tagsOf(node),
-      tags: nodeStatuses(node), reference_to: node.reference_to, custom: Boolean(node._custom)
+      tags: nodeStatuses(node), node_tags: nodeStatuses(node), reference_to: node.reference_to, custom: Boolean(node._custom)
     };
   }
   function findAssistantNodes({query: text, tag, project}) {
@@ -4187,7 +4217,7 @@
       try { input.select(); copied = document.execCommand('copy'); } catch (_) { /* Offer manual copy. */ }
       finally { input.remove(); focus?.focus({preventScroll: true}); }
     }
-    if (copied) { remember(id); showToast(tr('已复制节点地址')); return; }
+    if (copied) { remember(id); showToast(tr('已复制节点')); return; }
     clearTimeout(toastTimer); $('toast').hidden = true;
     let dialog = $('node-address-dialog');
     if (!dialog) {
@@ -4234,14 +4264,9 @@
       ...(node.progress || provisional.length ? [`Current progress: ${node.progress || ''}`, ...lines(provisional)] : []),
       ...(nextLines.length ? ['Next steps:', ...nextLines] : [])
     ];
-    const labels = personalTags(node);
-    const workLabels = labels.filter(value => workTags.includes(value));
-    const extra = labels.filter(value => !workTags.includes(value));
-    const formatLabels = list => list.map(tag => `[${tag === 'OVERVIEW' ? 'Main branch' : tag}]`).join(' ');
+    const labels = nodeStatuses(node);
     const text = materialLinkText([`Research node: ${node.title}`, `Description: ${node.intro ?? node.summary}`,
-      ...(workLabels.length ? [`Work status: ${formatLabels(workLabels)}`] : []),
-      ...(extra.length ? [`Personal tags: ${formatLabels(extra)}`] : []),
-      ...(evidencePrefix(node.status) ? [`Evidence status: ${evidencePrefix(node.status).trim()}`] : []),
+      ...(labels.length ? [`Tags: ${labels.map(tag => `[${tag}]`).join(' ')}`] : []),
       ...(node.question.trim() || directions.length ? ['Research direction:', ...(node.question.trim() ? [node.question] : []), ...lines(directions)] : []),
       ...(resultLines.length ? ['Results:', ...resultLines] : []),
       ...progressLines,
@@ -4286,7 +4311,7 @@
     toastTimer = setTimeout(() => { $('toast').hidden = true; }, error ? 8000 : 3500);
   }
   function sortedFilterKeys() {
-    const keys = Object.keys(statusInfo).filter(key=>key!=='OVERVIEW');
+    const keys = Object.keys(statusInfo);
     if(keys.includes('OPEN') && keys.includes('VERIFIED')){
       keys.splice(keys.indexOf('VERIFIED'),1);
       keys.splice(keys.indexOf('OPEN')+1,0,'VERIFIED');
@@ -4299,14 +4324,15 @@
     filters.replaceChildren();
     ['ALL', ...sortedFilterKeys()].forEach(status => {
       const filter = button('', `filter-button status-${status}`, () => {
-        statusFilter = status; filterCollapsed.clear(); renderFilters(); renderGraph(); fitMap();
+        statusFilter = statusFilter === status ? 'ALL' : status;
+        filterCollapsed.clear(); renderFilters(); renderGraph(); fitMap();
         document.querySelector(`.filter-button[data-status="${status}"]`)?.focus({preventScroll: true});
       });
       filter.dataset.status = status;
       filter.setAttribute('aria-pressed', String(statusFilter === status));
       if (status !== 'ALL') filter.append(el('span', 'filter-dot'));
       filter.append(document.createTextNode(status === 'ALL' ? tr('全部') : status));
-      if (status !== 'ALL') filter.title = tr`${statusInfo[status][0]}；${['WORKING', 'TODO'].includes(status) ? tr('只匹配用户指定的工作安排') : tr('匹配个人标签或节点及其直接结论的状态')}`;
+      if (status !== 'ALL') filter.title = statusInfo[status][0];
       filters.append(filter);
     });
     filters.append(info);
@@ -4504,9 +4530,9 @@
       const next = {...saved, pending: (saved.pending || []).filter(change => change.id !== request.node_id)};
       return {...workspace, reviews: {...workspace.reviews, [project]: next}};
     }),
-    onChange: ({nodeEditsChanged, customNodesChanged, trashChanged, workStatusChanged, workspaceChanged} = {}) => {
+    onChange: ({nodeEditsChanged, customNodesChanged, trashChanged, workspaceChanged} = {}) => {
       if (nodeEditsChanged || customNodesChanged || trashChanged) reader?.syncTitles();
-      const refreshProject = workspaceChanged || nodeEditsChanged || customNodesChanged || trashChanged || workStatusChanged;
+      const refreshProject = workspaceChanged || nodeEditsChanged || customNodesChanged || trashChanged;
       let changes;
       if (refreshProject) { renderProjects(); changes = updateNavigation(); }
       if (activeProject) {

@@ -26,7 +26,7 @@ For a registered summary, edit the file the registry points to and leave the reg
 ## Research Evidence and Verification
 
 - Before conducting scientific computations, modifying research code, verifying results, or maintaining research state, comply with the scientific computing guidelines in the work environment.
-- Clearly distinguish between analytical conclusions, numerical evidence, approximations, speculations, and AI exploration. Exploration records that have not undergone independent derivation or proper validation must not be treated as verified conclusions and shall not be included in formal results.
+- Clearly distinguish between analytical conclusions, numerical evidence, approximations, speculations, and AI exploration. Exploratory findings may appear in formal work if clearly identified as exploratory. Do not present them as verified conclusions without an independent derivation or appropriate validation.
 - Before using a formula, a fit or a previous result, check variable definitions, normalization, assumptions and domain. Limit claims to the evidence.
 - Match the checks to the change. Verify assumptions and key steps in derivations, check residuals and convergence for numerical work, and cross-check independently where feasible. Editing documentation alone does not revalidate a scientific result.
 

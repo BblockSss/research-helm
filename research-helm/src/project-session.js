@@ -41,7 +41,7 @@
               notify(tr`“${projectTitle(project)}”已准备新 AI 对话；下次任务重新读取项目文件，旧对话保留。`);
             } else {
               // Earlier services may recommend a command no longer on the tab.
-              const reason = result.message?.includes('旧请求未执行') ? tr('服务已重启，旧请求未执行。') : tr.service(result.message);
+              const reason = result.message === '服务已重启，请重新选择“开启新 AI 对话”；旧请求未执行' ? tr('服务已重启，旧请求未执行。') : tr.service(result.message, 'session-reset');
               notify(reason || tr('旧版的新对话请求未完成。'), {error:true});
             }
           });

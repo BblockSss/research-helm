@@ -10,6 +10,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import interaction_tasks as tasks
+import base_store
 from file_lock import file_lock, overview_write_lock
 from workspace import read_workspace
 
@@ -32,6 +33,8 @@ def snapshot(node):
     value = {'snapshot_version': 2, 'id': node['id']}
     value.update({k: copy.deepcopy(node.get(k) if node.get(k) is not None else fallback) for k, fallback in FIELDS.items()})
     value['intro'] = node.get('intro', node.get('summary', ''))
+    if 'node_tags' in node:
+        value['node_tags'] = base_store.node_tags(node['node_tags'])
     for key in ('personal_findings', 'personal_next_step', 'related_files'):
         if node.get(key):
             value[key] = copy.deepcopy(node[key])
@@ -45,6 +48,10 @@ def valid_before(value, ident):
     required = {'id', 'snapshot_version', 'parent', 'title', 'reference_to'} if value.get('reference_to') else {'id', 'snapshot_version', 'change_notice', *FIELDS}
     if not required <= value.keys():
         raise ValueError('已确认旧版缺少字段，无法完整恢复；未改动文件')
+    if 'node_tags' in value:
+        if value.get('reference_to'):
+            raise ValueError('引用不能单独设置节点标签')
+        base_store.node_tags(value['node_tags'])
 
 
 def restore_node(current, before):
@@ -53,7 +60,7 @@ def restore_node(current, before):
         return {k: copy.deepcopy(before[k]) for k in ('id', 'parent', 'reference_to')}
     restored = copy.deepcopy(current or {'id': before['id']})
     restored.pop('reference_to', None)
-    for key in ('personal_findings','personal_next_step','related_files'):
+    for key in ('personal_findings','personal_next_step','related_files','node_tags'):
         if key in before:
             restored[key] = copy.deepcopy(before[key])
         else:

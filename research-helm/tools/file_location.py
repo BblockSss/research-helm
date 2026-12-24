@@ -3,6 +3,7 @@ import ctypes
 import os
 from pathlib import Path
 import re
+import stat
 import time
 from urllib.parse import unquote, urlsplit
 
@@ -82,11 +83,25 @@ def pick_files(*, folder=False, english=False):
         window.withdraw()
         window.attributes('-topmost', True)
         if folder:
-            path = filedialog.askdirectory(parent=window, title='选择材料文件夹', mustexist=True)
+            title = 'Select a material folder' if english else '选择材料文件夹'
+            path = filedialog.askdirectory(parent=window, title=title, mustexist=True)
             return [path] if path else []
         return list(filedialog.askopenfilenames(parent=window, title='Select material files' if english else '选择材料文件'))
     finally:
         window.destroy()
+
+
+def picker_english(path):
+    # This optional hint never grants access or initiates a request.
+    try:
+        info = path.lstat()
+        if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size > 32
+                or getattr(info, 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+                or not -0.001 <= time.time() - info.st_mtime < 30 or path.resolve() != path):
+            return False
+        return read(path) == 'en'
+    except (OSError, ValueError):
+        return False
 
 
 def serve(root, ident, *, pick=False):
@@ -121,11 +136,16 @@ def serve(root, ident, *, pick=False):
         if not isinstance(request, dict):
             return
         if pick:
+            if type(request.get('schema_version')) is not int:
+                return
             folder = request == {'schema_version': 1, 'action': 'pick-folder'}
             if not folder and request != {'schema_version': 1, 'action': 'pick-files'}:
                 return
             try:
-                result = {'ok': True, 'paths': pick_files(folder=folder)}
+                options = {'folder': folder}
+                if picker_english(queue / (ident + '.progress.json')):
+                    options['english'] = True
+                result = {'ok': True, 'paths': pick_files(**options)}
             except Exception as error:
                 result = {'ok': False, 'error': ('文件夹选择框打开失败：' if folder else '文件选择框打开失败：') + str(error)}
             if request_file.exists():

@@ -7,7 +7,7 @@
     ['process_flow', '流程', null], ['question', '研究问题', ''], ['findings', '结论与要点', []],
     ['progress', '当前进程', ''], ['next_actions', '下一步', []], ['boundaries', '局限与边界', []],
     ['reference_links', '参考链接', []], ['source_ids', '相关材料', []], ['related_ids', '关联节点', []],
-    ['status', '证据状态', ''], ['work_status', '项目工作安排', ''], ['evidence_type', '证据类型', ''],
+    ['node_tags', '标签', []], ['status', '证据状态', ''], ['work_status', '工作标记', ''], ['evidence_type', '证据类型', ''],
     ['status_note', '状态说明', ''], ['last_reviewed', '来源核对日期', null], ['source_date', '来源记录日期', null],
     ['reference_to', '引用原节点', null], ['personal_findings','个人结果与历程',[]],
     ['personal_next_step','个人下一步',''], ['related_files','相关文件',[]]
@@ -22,7 +22,7 @@
     const result = {snapshot_version: 2, id: node.id};
     // Keep ordinary snapshots byte-shape compatible with existing explicit
     // receipts. Only reference snapshots carry the new relationship field.
-    for (const [key, , fallback] of fields) if (key !== 'reference_to' && (!['personal_findings','personal_next_step','related_files'].includes(key) || !empty(node[key]))) result[key] = node[key] ?? fallback;
+    for (const [key, , fallback] of fields) if (key !== 'reference_to' && (key !== 'node_tags' || Object.hasOwn(node,key)) && (!['personal_findings','personal_next_step','related_files'].includes(key) || !empty(node[key]))) result[key] = node[key] ?? fallback;
     result.intro = node.intro ?? node.summary ?? '';
     result.change_notice = node.change_notice || null;
     return clone(result);
@@ -33,6 +33,7 @@
       if ((after?.reference_to || (!after && before?.reference_to)) && !['parent', 'reference_to'].includes(key)) return false;
       if (!before) return !empty(after?.[key]);
       if (!after) return !empty(before[key]);
+      if (key === 'node_tags') return !equal(before[key], after[key]);
       if (!Object.hasOwn(before, key) && empty(after[key])) return false;
       return !equal(before[key], after[key]);
     }).map(([key]) => key);

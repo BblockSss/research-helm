@@ -75,13 +75,13 @@
     switch (code) {
       case 'loading': return tr('正在读取材料…');
       case 'image_service': return tr('当前连接不支持图片预览。请点重试并允许打开本机程序。若仍无法预览，请在当前目录运行 SetupOrRepair.cmd 修复连接。');
-      case 'image_size': return tr('图片超过 32 MiB，请使用原有打开方式查看。');
+      case 'image_size': return tr('图片超过 32 MiB，无法预览。请点击“浏览器打开”。');
       case 'image_type': return tr('无法显示这张图片。请检查图片格式和文件是否完整。');
       case 'size': return tr('文件超过 2 MiB，请用浏览器或 VS Code 打开。');
-      case 'binary': return tr('此文件不是可预览的文本，请使用原有打开方式。');
+      case 'binary': return tr('此文件无法按文本预览。请用支持该格式的应用打开原文件。');
       case 'encoding': return tr('无法可靠识别编码，请用 VS Code 选择编码。');
       case 'sensitive': return tr('文件可能包含密钥，已停止预览。请在本机核对。');
-      case 'old_project_path': return tr('材料位于项目原路径，无法核对原件。请在相关文件中重新选择当前文件或文件夹。');
+      case 'old_project_path': return tr('项目路径已更改，无法核对原件。请重新选择当前文件或文件夹。');
       case 'project': return tr('项目文件夹未通过核验。请右键项目标签，选择“重新定位项目文件夹”。');
       case 'denied': return tr('材料未获授权或已解除关联，请核对读取权限和材料列表。');
       case 'identity': return tr('无法核对原文件身份，已停止读取。请核对材料路径和关联。');

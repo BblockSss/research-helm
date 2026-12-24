@@ -5,9 +5,9 @@
   const clone = value => JSON.parse(JSON.stringify(value));
   const equal = (a, b) => globalThis.ResearchReview.equal(a, b);
   const defaults = {title:'', intro:'', summary:'', question:'', progress:'', findings:[], personal_findings:[], next_actions:[], personal_next_step:'', boundaries:[], process_flow:null, reference_links:[], related_ids:[], related_files:[], status_note:'', evidence_type:''};
-  const fields = Object.keys(defaults);
+  const fields = [...Object.keys(defaults), 'node_tags'];
   const richField = /^(?:intro|summary|question|progress|personal_next_step|boundaries\.\d+|(?:personal_)?findings\.\d+\.(?:title|text)|next_actions\.\d+\.text|process_flow\.(?:caption|steps\.\d+\.text))$/;
-  const labels = {title:'标题',intro:'描述',summary:'摘要',question:'研究方向',progress:'当前进程',findings:'结果与研究历程',personal_findings:'个人结果与历程',next_actions:'下一步',personal_next_step:'下一步',boundaries:'局限与边界',process_flow:'流程',reference_links:'参考链接',related_ids:'关联节点',related_files:'相关文件',status_note:'记录说明',evidence_type:'证据说明'};
+  const labels = {node_tags:'标签',title:'标题',intro:'描述',summary:'摘要',question:'研究方向',progress:'当前进程',findings:'结果与研究历程',personal_findings:'个人结果与历程',next_actions:'下一步',personal_next_step:'下一步',boundaries:'局限与边界',process_flow:'流程',reference_links:'参考链接',related_ids:'关联节点',related_files:'相关文件',status_note:'记录说明',evidence_type:'证据说明'};
   const relatedFileLabels = {get title() { return tr('文件名称'); }, get description() { return tr('文件说明'); }, get path() { return tr('文件路径'); }};
   const manualFile = item => Object.hasOwn(item, 'path');
   const validNodeId = value => typeof value === 'string' && /^[a-z0-9][a-z0-9-]{0,119}$/i.test(value);
@@ -62,11 +62,14 @@
     });
   }
   function snapshot(node) {
-    const result = Object.fromEntries(fields.map(k => [k, clone(node[k] ?? defaults[k])]));
+    const result = Object.fromEntries(Object.keys(defaults).map(k => [k, clone(node[k] ?? defaults[k])]));
+    // Absence means a legacy node. An explicit [] must survive confirmation and copying.
+    if (Object.hasOwn(node, 'node_tags')) result.node_tags = clone(node.node_tags);
     result.intro = node.intro ?? node.summary ?? '';
     return result;
   }
   function validValue(key, value) {
+    if (key==='node_tags') return ResearchWorkStatus.validTags(value);
     if (key==='title') return text(value,120)&&!!value.trim();
     if (key==='intro') return text(value,4000);
     if (['summary','question','progress','personal_next_step','status_note','evidence_type'].includes(key)) return text(value);
@@ -98,7 +101,7 @@
       if (!allowed.includes(k) || !Object.hasOwn(record.base,k) || !validValue(k,v)) return false;
       const base = record.base[k];
       if (k === 'related_ids') return Array.isArray(base) && base.every(validNodeId) && !v.includes(record.node_id);
-      if (k === 'personal_findings') return validValue(k,base);
+      if (k === 'node_tags' || k === 'personal_findings') return validValue(k,base);
       if (k === 'personal_next_step') return validValue(k,base);
       if (k === 'related_files') return validValue(k,base) && v.every(file => manualFile(file)
         ? true : base.some(source => source.id === file.id && source.kind === file.kind));
@@ -184,9 +187,17 @@
     });
     return changes.length === Object.keys(record.changes).length ? record : {...record,changes:Object.fromEntries(changes)};
   }
-  function create({nodes,store,ownerOf,nodeAddress,isDeleted,reviewedFor=()=>({}),jumpTo,references,embeddedEdits=[],refresh,redraw,publishedRelatedFiles,notify,recordChange,markChangeUndone}) {
+  function create({nodes,store,ownerOf,legacyWork=()=>null,projectFor=()=>null,nodeAddress,isDeleted,reviewedFor=()=>({}),jumpTo,references,embeddedEdits=[],refresh,redraw,publishedRelatedFiles,notify,recordChange,markChangeUndone}) {
     const identity=references?.identity||(id=>id);
-    const baseSnapshot = node => ({...snapshot(node), related_files: node.related_files ?? publishedRelatedFiles(node)});
+    // Project / user work records are inputs only for nodes predating explicit tags.
+    // Keep them outside the snapshot that gets confirmed or used for research rollback.
+    const legacy = new Map();
+    function baseSnapshot(node) {
+      if (Object.hasOwn(node, 'node_tags')) legacy.delete(node.id);
+      else legacy.set(node.id, {work_status:node.work_status, status:node.status});
+      return {...snapshot(node), node_tags:ResearchWorkStatus.tagsOf(node,legacyWork(node.id)),
+        related_files:node.related_files ?? publishedRelatedFiles(node)};
+    }
     const bases=new Map([...nodes].filter(([,n])=>!n.reference_to).map(([id,n])=>[id,baseSnapshot(n)]));
     const panel=document.getElementById('detail-panel'),content=document.getElementById('detail-content');
     const el=(tag,cls,txt)=>{const e=document.createElement(tag);if(cls)e.className=cls;if(txt!==undefined)e.textContent=txt;return e;};
@@ -199,7 +210,7 @@
         changeRelatedFiles(draft.entryId, null, folder);
       }
     });
-    let returnToCitation = null, pickingFiles = false;
+    let returnToCitation = null, pickingFiles = null;
     let selected=null,draft=null,saving=false,activeBox=null,outside=null;
     const controls=el('div','inline-edit-controls');
     const edit=button(tr('编辑'),'toolbar-button edit-node',event=>draft?save(globalThis.ResearchDismiss.anchor(event)):open(selected));
@@ -211,7 +222,11 @@
     const banner=el('div','inline-edit-banner');banner.hidden=true;
     const status=el('p','inline-edit-status');status.id='node-edit-state';status.setAttribute('role','status');
     const recovery=el('div','inline-edit-recovery');
-    recovery.append(button(tr('重试'),'toolbar-button',event=>draft?save(globalThis.ResearchDismiss.anchor(event)):undoLast()),button(tr('重新读取'),'toolbar-button',reread),button(tr('放弃草稿'),'toolbar-button',discard));
+    const retryEdit=button(tr('重试'),'toolbar-button',event=>{
+      if (retryEdit.isConnected && !banner.hidden && !recovery.hidden)
+        draft ? save(globalThis.ResearchDismiss.anchor(event)) : undoLast();
+    });
+    recovery.append(retryEdit,button(tr('重新读取'),'toolbar-button',reread),button(tr('放弃草稿'),'toolbar-button',discard));
     const insertBar = insert.toolbar(() => activeBox?.box.querySelector('[data-editor-insert]'),
       () => ownerOf(draft.id), () => { if (draft && !saving) status.textContent = tr('请先点击要插入内容的正文，将光标放在目标位置。'); });
     const insertHint=el('p','inline-insert-hint',tr('在正文输入框内右键，也可使用下方三项功能。'));
@@ -238,7 +253,12 @@
       cancelAdd.hidden=!adding;
       cancelAdd.disabled=saving;
     }
-    function feedback(message,state='editing') {banner.hidden=false;status.textContent=message;status.dataset.state=state;recovery.hidden=state!=='error';}
+    let describeImageFailure;
+    function feedback(message,state='editing',retry=retryEdit) {
+      describeImageFailure = null;
+      if (recovery.firstElementChild !== retry) recovery.firstElementChild.replaceWith(retry);
+      banner.hidden=false;status.textContent=message;status.dataset.state=state;recovery.hidden=state!=='error';
+    }
     function savedFeedback(message, refreshFailed) {
       feedback(refreshFailed ? tr`${message}记录刷新失败，请稍后刷新。` : message, refreshFailed ? 'error' : 'saved');
       recovery.hidden = true;
@@ -253,10 +273,12 @@
       return draft && (!equal(editedValues(draft),draft.initial)||draft.accepted.length>0);
     }
     function editHint() {
-      return draft.appendOnly ? appendHint() : dirty()?tr('尚未保存；点击详情外自动保存。'):tr('点击文字即可修改；点击详情外结束编辑。');
+      return draft.appendOnly ? appendHint() : dirty()?tr('尚未保存。再次点击“编辑”、按 Ctrl+S 或点击详情外的空白处即可保存。'):tr('点击文字即可修改。再次点击“编辑”、按 Ctrl+S 或点击详情外的空白处即可保存。');
     }
     function remember() {
       if (!draft) return;
+      // An answer still in transit must not replace a newer edit.
+      if (pickingFiles) pickingFiles.stale = true;
       try {
         if (draft.appendOnly) sessionStorage.setItem(appendKey(draft.id),JSON.stringify({files:additions(draft),expected:draft.expected}));
         else sessionStorage.setItem(draftKey(draft.id),JSON.stringify(draft));
@@ -275,6 +297,7 @@
         if(node.reference_to)continue;
         if (!bases.has(id)) bases.set(id,baseSnapshot(node));
         if(node._custom && !node.pasted)bases.set(id,{...bases.get(id),...node._customBase,summary:node._customBase.intro});
+        if (legacy.has(id)) bases.get(id).node_tags = ResearchWorkStatus.tagsOf(legacy.get(id),legacyWork(id));
         const resolved=resolve(bases.get(id),recordFor(id));
         const signature=JSON.stringify([recordFor(id)?.revision,resolved.conflicts]);
         if(!equal(snapshot(node),resolved.value)||node._editState!==signature)changed=true;
@@ -291,6 +314,7 @@
       edit.setAttribute('aria-pressed',String(!!draft));
       updateControls();
       if(draft)return;
+      if (recovery.firstElementChild !== retryEdit) recovery.firstElementChild.replaceWith(retryEdit);
       banner.hidden=true;
       if(conflicts.length)feedback(tr`项目正文已更新：${conflicts.map(k=>tr(labels[k])).join('、')}。保留了你的修改，点击编辑核对。`,'conflict');
       else if(hasCachedDraft(id))feedback(tr('有未保存的草稿，点击编辑继续。'),'draft');
@@ -320,6 +344,10 @@
         }
       } catch(_) { /* A cache failure must not reverse a successful write. */ }
     }
+    function editLabel(path) {
+      if (/^personal_findings\.\d+\.text$/.test(path)) return tr('编辑正文');
+      return tr`编辑${fieldLabel(path)}`;
+    }
     function fieldLabel(path) {
       const [key,,part] = path.split('.');
       if (key === 'related_files') {
@@ -344,7 +372,7 @@
         if (append && (!path.startsWith('related_files.') || Number(path.split('.')[1]) < append.start)) continue;
         const value=get(draft.values,path);if(typeof value!=='string')continue;
         showField(element,path);element.classList.add('inline-editable');element.dataset.editPath=path;
-        element.tabIndex=0;element.setAttribute('role','button');element.setAttribute('aria-label',tr`编辑${fieldLabel(path)}`);
+        element.tabIndex=0;element.setAttribute('role','button');element.setAttribute('aria-label',editLabel(path));
         if (richField.test(path)) insert.prepareDrop(element, y=>activateForDrop(element,path,y));
         element.onclick=event=>{
           event.preventDefault();event.stopPropagation();
@@ -358,9 +386,11 @@
       for (const card of content.querySelectorAll('#detail-sources .source-card')) {
         const index = draft.values.related_files.findIndex(file => file.id === card.dataset.sourceId);
         if (index < 0 || (append && index < append.start) || !manualFile(draft.values.related_files[index])) continue;
-        const folder = draft.values.related_files[index].kind === 'folder';
+        const file = draft.values.related_files[index], folder = file.kind === 'folder';
         const control = button(folder ? tr('选择文件夹') : tr('选择文件'), 'toolbar-button material-pick', event => {
-          if (event.isTrusted) pickFiles(draft, card.dataset.sourceId, control, folder);
+          if (!event.isTrusted) return;
+          leaveOtherPicker(control);
+          pickFiles(draft, file);
         });
         control.dataset.browserInput = folder ? 'Click the control in this tab. The user must choose the folder in the system dialog.'
           : 'Click the control in this tab. The user must choose one or more files in the system dialog.';
@@ -390,9 +420,16 @@
         content.prepend(group);
       }
     }
+    function materialPlaceholder(path) {
+      return draft.values.related_files[path.split('.')[1]].kind === 'folder'
+        ? tr('粘贴本机文件夹路径，每行一个。相对路径从网页所在目录算起。打开时核对目录是否存在。')
+        : tr('粘贴文件路径或网址，每行一项。支持相对路径。\n点击节点详情外的区域，修改会自动保存。');
+    }
     // Rebuild translated headings around the same live textarea (selection and undo included).
     function refreshLanguage() {
       updateControls();
+      retryEdit.textContent=tr('重试');
+      if (recovery.firstElementChild !== retryEdit) recovery.firstElementChild.textContent=retryEdit.textContent;
       if (!draft || saving) return;
       const current = activeBox, top = content.scrollTop;
       paint();
@@ -404,13 +441,24 @@
           element.after(current.box);
           const inputs = current.box.querySelectorAll('textarea');
           inputs.forEach((input, i) => {
-            input.setAttribute('aria-label', i ? tr('链接地址') : tr`编辑${fieldLabel(input.dataset.editPath)}`);
-            if (element.dataset.placeholder) input.placeholder = element.dataset.placeholder;
+            input.setAttribute('aria-label', i ? tr('链接地址') : editLabel(input.dataset.editPath));
+            if (current.path.startsWith('related_files.') && current.path.endsWith('.path')) input.placeholder = materialPlaceholder(current.path);
+            else if (element.dataset.placeholder) input.placeholder = element.dataset.placeholder;
           });
-          current.box.querySelectorAll('label').forEach((item,i) => item.textContent = i ? tr('链接地址') : tr('链接名称'));
+          current.box.querySelectorAll('label').forEach((item,i) => item.firstChild.data = i ? tr('链接地址') : tr('链接名称'));
+          current.box.querySelectorAll('.field-error').forEach(item => item.textContent = tr('此项必填。'));
         }
       }
       if (status.dataset.state === 'editing') status.textContent = editHint();
+      else if (describeImageFailure && status.dataset.state === 'error') {
+        const old = status.textContent;
+        status.textContent = describeImageFailure();
+        if (failedNotices.get(draft) === old) {
+          const notice = document.querySelector('.action-notice[data-state="error"]');
+          if (notice?.textContent === old) notice.textContent = status.textContent;
+          failedNotices.set(draft, status.textContent);
+        }
+      }
       content.scrollTop = top;
     }
     function finishBox() {
@@ -437,22 +485,40 @@
       holder.style.paddingTop=gap+'px';
       return {surface,restore:()=>holder.style.removeProperty('padding-top')};
     }
+    function leaveOtherPicker(element) {
+      if (!draft || saving) return;
+      const pending = pickingFiles?.id || recovery.firstElementChild.dataset.sourceId;
+      if (pending && pending !== element.closest('.source-card')?.dataset.sourceId) {
+        if (pickingFiles) pickingFiles.stale = true;
+        else feedback(editHint());
+      }
+    }
     function activate(element,path) {
       if(!draft||saving)return;
+      leaveOtherPicker(element);
       finishBox();
       const box=el('div','inline-text-box');
+      // An existing input can be revisited without activate(). Window focus
+      // restoration has no previous DOM target and is not itself a row change.
+      box.addEventListener('focusin', event => { if (event.relatedTarget) leaveOtherPicker(box); });
+      box.addEventListener('click', event => { if (event.isTrusted) leaveOtherPicker(box); }, true);
       const paths=path.startsWith('reference_links.')?[path,path.replace(/\.title$/,'.url')]:[path];
       paths.forEach((p,i)=>{
-        if(paths.length>1)box.append(el('label','',i?tr('链接地址'):tr('链接名称')));
+        const label = paths.length>1 ? el('label','',i?tr('链接地址'):tr('链接名称')) : null;
+        if(label)box.append(label);
         const input=el('textarea','inline-text-input');input.value=get(draft.values,p);input.dataset.editPath=p;
-        input.setAttribute('aria-label',i?tr('链接地址'):tr`编辑${fieldLabel(p)}`);
+        input.setAttribute('aria-label',i?tr('链接地址'):editLabel(p));
+        if (label) { input.id='inline-link-'+i; label.htmlFor=input.id; }
         const isFilePath = p.startsWith('related_files.') && p.endsWith('.path');
+        const file = p.startsWith('related_files.') && draft.values.related_files[p.split('.')[1]];
+        if (p==='title' || i || (isFilePath && pathRequired(file)) ||
+            (file && p.endsWith('.title') && !manualFile(file))) {
+          ResearchFields.required(input, label);
+        }
         input.maxLength=p==='title'?120:(p==='intro'||p.endsWith('.url')||isFilePath)?4000:50000;
         if (element.dataset.placeholder) input.placeholder=element.dataset.placeholder;
         if (isFilePath) {
-          input.placeholder = draft.values.related_files[p.split('.')[1]].kind === 'folder'
-            ? tr('粘贴本机文件夹路径，每行一个。相对路径从网页所在目录算起。打开时核对目录是否存在。')
-            : tr('粘贴文件路径，也可填写相对路径。\n点击节点详情外的区域，修改会自动保存。');
+          input.placeholder = materialPlaceholder(p);
           input.addEventListener('paste', event => {
             const paths = (event.clipboardData?.getData('text/plain') || '').split(/\r\n|[\r\n]/).map(line => line.trim()).filter(Boolean);
             if (paths.length < 2) return;
@@ -542,6 +608,62 @@
         : {schema_version:2,base:clone(bases.get(id)),changes:{}};
       return {schema_version:2,kind:'node-edit',node_id:id,project_id:ownerOf(id),base,changes,previous};
     }
+    // Bind a tag selection to its original node and to the saved view the user saw.
+    // An embedded edit may omit history and untouched fields, so compare its active
+    // revision and tags here, then verify the complete disk record inside the lock.
+    function tagPlan(id) {
+      const project = ownerOf(id), current = recordFor(id);
+      return {id, project, revision:current && Object.keys(current.changes).length ? current.revision : null,
+        published:bases.get(id)?.node_tags, tags:ResearchWorkStatus.tagsOf(nodes.get(id)),
+        baseRevision:projectFor(project)?.base_revision, legacy:legacy.has(id) ? legacyWork(id) : null};
+    }
+    async function saveTags(id, chosen, plan) {
+      if (draft || saving || hasCachedDraft(id)) throw Error(tr('请先完成当前节点编辑。'));
+      const check = () => {
+        if (!nodes.has(id) || identity(id)!==id || isDeleted(id) || !equal(plan,tagPlan(id)))
+          throw ResearchWorkStatus.stale();
+      };
+      check();
+      if (equal(chosen,plan.tags)) return;
+      saving=true;
+      try {
+        if (!store.ready) await store.connect(); else await store.refresh();
+        check();
+        const published=bases.get(id);
+        // Preserve unrelated, already reviewed fields too. Withdrawing a later
+        // confirmation must still find their exact original inputs.
+        const previous=effectiveEdits(store.nodeEdits,plan.project,identity).get(id) || null;
+        const base={...(previous?.base || published),node_tags:published.node_tags};
+        const changes={...previous?.changes};
+        if (equal(chosen,published.node_tags)) delete changes.node_tags;
+        else changes.node_tags=chosen;
+        const verify=async()=>{
+          check();
+          await store.verifyTagSource(plan,projectFor(plan.project),legacy.has(id));
+        };
+        const result=await store.saveNodeEdit(editRecord(id,base,changes,previous),direct(id),
+          saved=>recordEdit(id,previous,saved),null,false,null,verify);
+        try {
+          await store.flushEditHistory();
+          refresh();
+          if (result.refreshFailed) notify(tr('节点修改已保存，但记录刷新失败，请稍后刷新。'),{error:true});
+        } catch (_) { notify(tr('节点修改已保存，但记录刷新失败，请稍后刷新。'),{error:true}); }
+      } finally {
+        saving=false;
+        edit.disabled=false;
+        undo.disabled=!recordFor(identity(selected))?.previous;
+      }
+    }
+    function verifyTagHistory(id, current, next, redo = false) {
+      if (equal(current?.changes.node_tags, next.changes.node_tags)) return null;
+      const project=ownerOf(id), plan=tagPlan(id);
+      // Reversing an absorbed edit would alter its input without changing the
+      // visible node. Withdraw that confirmation first, then retry this edit.
+      const affected = redo ? next : current;
+      if (affected?.changes.node_tags && !pendingEdit(affected,reviewedFor(project)).changes.node_tags)
+        throw Error(tr('标签已经确认。请先在「修改记录」中撤销对应的确认，再操作这条修改。'));
+      return () => store.verifyTagSource(plan,projectFor(project),legacy.has(id));
+    }
     // Pin the title and owner at menu activation. Never materialize a full
     // detail draft for a rename or discard another field's comparison base.
     function prepareRename(entryId) {
@@ -585,8 +707,11 @@
     }
     function recordEdit(id, before, after) {
       const history = globalThis.ResearchChangeHistory;
-      const base = history.difference(before?.base || bases.get(id), after.base);
       const changes = history.difference(before?.changes || {}, after.changes);
+      // Old records can store a partial base. Filling in untouched comparison
+      // fields is not an edit and must not make undo depend on those fields.
+      const base = history.difference(before?.base || bases.get(id), after.base)
+        .filter(([field]) => Object.hasOwn(before?.changes || {}, field) || Object.hasOwn(after.changes, field));
       const edited = [...new Set([...base, ...changes].map(([field]) => labels[field]))];
       if (!edited.length) return;
       return {kind: 'edit', project: after.project_id, nodeId: id,
@@ -603,7 +728,9 @@
         if (!current || current.project_id !== project) throw new Error(tr('找不到这条节点编辑记录。'));
         const base = history.restore(current.base, data.base, {redo});
         const changes = history.restore(current.changes, data.changes, {redo});
-        const {refreshFailed} = await store.saveNodeEdit({...current, base, changes, previous: null}, current);
+        const next={...current,base,changes,previous:null};
+        const {refreshFailed} = await store.saveNodeEdit(next,current,null,null,false,null,
+          verifyTagHistory(nodeId,current,next,redo));
         if (refreshFailed) notify(tr('节点修改已保存，但记录刷新失败，请稍后刷新。'), {error: true});
       } finally {
         saving = false; refresh();
@@ -640,14 +767,14 @@
     }
     // Selection evidence belongs to this live draft only, never its saved JSON.
     const picks=new WeakMap();
-    function applyPaths(id, paths) {
+    function applyPaths(id, paths, fail = message => feedback(message, 'error')) {
       const files = draft.values.related_files;
       const index = files.findIndex(file => file.id === id);
       if (index < 0 || !paths.length) return;
       const kind = files[index].kind;
       if (files.length + paths.length - 1 > 1000 || paths.some(path => !relatedFileHref(path, kind))) {
-        feedback(kind === 'folder' ? tr('请每行填写一个本机文件夹路径，最多 1000 份材料。')
-          : tr('未添加文件：请检查路径，每行一个，本节点最多可有 1000 份材料。'), 'error');
+        fail(kind === 'folder' ? tr('请每行填写一个本机文件夹路径，最多 1000 份材料。')
+          : tr('未添加文件：请检查路径，每行一个，本节点最多可有 1000 份材料。'));
         return;
       }
       finishBox();
@@ -660,24 +787,40 @@
       paint(); remember();
       document.getElementById('source-' + id)?.focus();
     }
-    async function pickFiles(state, id, control, folder) {
-      if (pickingFiles) return;
-      pickingFiles = true;
+    async function pickFiles(state, file) {
+      const current = () => !pickingFiles?.stale && draft === state && state?.entryId === selected &&
+        state.values.related_files.includes(file);
+      if (saving || pickingFiles || !current()) return;
+      const control = document.getElementById('source-' + file.id)?.querySelector('.material-pick');
+      if (!control || !content.contains(control)) return;
+      // Give each failed choice its own control. An old retry must never become a save.
+      const fail = message => {
+        if (!current()) return;
+        const retry = button(tr('重试'), 'toolbar-button', event => {
+          if (event.isTrusted && retry.isConnected && !banner.hidden && !recovery.hidden) pickFiles(state, file);
+        });
+        retry.dataset.sourceId = file.id;
+        retry.dataset.browserInput = control.dataset.browserInput;
+        feedback(message, 'error', retry);
+      };
+      pickingFiles = {id:file.id};
       control.disabled = true;
+      feedback(editHint());
       try {
-        const paths = await store.pickMaterialFiles(folder,id);
-        if (draft === state && paths.length) applyPaths(id, paths);
+        const paths = await store.pickMaterialFiles(file.kind === 'folder',file.id);
+        if (current() && paths.length) applyPaths(file.id, paths, fail);
       } catch (error) {
-        if (draft === state) feedback(error.message, 'error');
+        fail(error.message);
       } finally {
         control.disabled = false;
-        pickingFiles = false;
+        pickingFiles = null;
       }
     }
     function resumeCitation() {
       if (pickingFiles || returnToCitation?.state !== draft) return false;
       const files = relatedFilesForSave(draft.values.related_files, draft.initial.related_files);
       if (!validValue('related_files', files)) {
+        if (showMissingMaterial()) return false;
         feedback(tr('请先核对材料名称和路径。文件夹只能填本机路径。'), 'error');
         return false;
       }
@@ -876,6 +1019,27 @@
       }
       return tickets;
     }
+    // A new manual entry can be left entirely blank. Its title can default to the filename.
+    function pathRequired(file) {
+      return file.title.trim() || file.description.trim() || draft.initial.related_files.some(old=>old.id===file.id);
+    }
+    function showMissingMaterial() {
+      const files = draft.values.related_files;
+      const index = files.findIndex(file=>manualFile(file) ? !file.path.trim() && pathRequired(file) : !file.title.trim());
+      return index>=0 && showMissingField('related_files.'+index+(manualFile(files[index])?'.path':'.title'));
+    }
+    function showMissingField(path) {
+      const key = path.replace(/\.url$/, '.title');
+      const field = content.querySelector('.inline-editable[data-edit-path="'+key+'"]');
+      if (!field) return false;
+      const tab = field.closest('.detail-tab-panel');
+      if (tab?.hidden) document.getElementById('detail-tab-'+tab.dataset.detailPanel).click();
+      const section = field.closest('details');
+      if (section) section.open = true;
+      activate(field,key);
+      const input = activeBox.box.querySelector('textarea[data-edit-path="'+path+'"]');
+      return input && !ResearchFields.check(input);
+    }
     const failedNotices=new WeakMap();
     async function save(origin = null) {
       if(saving || pickingFiles)return false;
@@ -902,7 +1066,15 @@
         return choice?.replace && choice.path===f.path;
       });
       if(rebindOnly&&!reselected){clearDraft(state);draft=null;panel.classList.remove('inline-editing');refresh();return true;}
-      if(changed.includes('related_files')&&!validValue('related_files',values.related_files))return saveError(tr('尚未保存：请核对材料名称和路径。文件夹只能填本机路径，普通文件也可填 HTTP(S) 地址。'));
+      if (changed.includes('title') && !values.title.trim() && showMissingField('title')) return false;
+      if (changed.includes('reference_links')) {
+        const index=values.reference_links.findIndex(link=>!link.url.trim());
+        if (index>=0 && showMissingField('reference_links.'+index+'.url')) return false;
+      }
+      if(changed.includes('related_files')&&!validValue('related_files',values.related_files)) {
+        if (showMissingMaterial()) return false;
+        return saveError(tr('尚未保存：请核对材料名称和路径。文件夹只能填本机路径，普通文件也可填 HTTP(S) 地址。'));
+      }
       if(changed.some(k=>!validValue(k,values[k])))return saveError(tr('尚未保存：标题不能为空，链接需为有效的 HTTP(S) 地址；文字不能超过输入框限制。'));
       const conflicts=[...resolve(state.base,state.record).conflicts,...(state.staleFields||[])];
       if(!extra && changed.some(k=>conflicts.includes(k)&&!state.accepted.includes(k)))return saveError(tr('尚未保存：请先核对有冲突的栏目，再选择采用项目内容或保留自己的内容。'));
@@ -936,6 +1108,12 @@
         refresh();savedFeedback(tr('已保存。'), refreshFailed);return true;
       }catch(error){
         if (committed) {savedFeedback(tr('已保存。'), true);return true;}
+        if (error.describeImageImport) {
+          const describe = () => tr`尚未保存：${error.describeImageImport().replace(/[。.]+$/,'')}。草稿已保留。`;
+          saveError(describe());
+          describeImageFailure = describe;
+          return false;
+        }
         return saveError(error.name==='AbortError'?tr('已取消目录选择，草稿保留；可重试保存。'):tr`尚未保存：${String(error.message||error).replace(/[。.]+$/,'')}。草稿已保留。`);
       }
       finally{saving=false;panel.classList.remove('inline-saving');edit.disabled=false;cancelAdd.disabled=false;undo.disabled=!!draft||!recordFor(identity(selected))?.previous;}
@@ -947,7 +1125,10 @@
       saving=true;edit.disabled=true;undo.disabled=true;feedback(tr('正在撤销上次编辑…'),'saving');
       let committed = false;
       try{
-        const {refreshFailed} = await store.saveNodeEdit({schema_version:2,kind:'node-edit',node_id:id,project_id:ownerOf(id),base:{...clone(bases.get(id)),...clone(previous.base)},changes:clone(previous.changes),previous:null},direct(id));
+        const current=direct(id);
+        const next={schema_version:2,kind:'node-edit',node_id:id,project_id:ownerOf(id),
+          base:{...clone(bases.get(id)),...clone(previous.base)},changes:clone(previous.changes),previous:null};
+        const {refreshFailed} = await store.saveNodeEdit(next,current,null,null,false,null,verifyTagHistory(id,current,next));
         committed = true;
         await markChangeUndone(row => row.kind === 'edit' && row.nodeId === id && row.project === ownerOf(id) && row.data.revision === record.revision);
         refresh();savedFeedback(tr('已撤销上次编辑。'), refreshFailed);
@@ -974,7 +1155,7 @@
     const consume=e=>{e.preventDefault();e.stopImmediatePropagation();};
     const relatedMenu = '#node-context-menu:is([data-related-files],[data-related-nodes])';
     document.addEventListener('pointerdown',event=>{
-      outside=null;if(!draft||event.button!==0||!event.isPrimary||panel.contains(event.target)||insert.contains(event.target)||event.target.closest('#material-readers,#personalization,#more-open,#node-address-menu,.copy-node-address,#node-paste-menu,.paste-node')||event.target.closest(relatedMenu)||document.querySelector('dialog[open]'))return;
+      outside=null;if(!draft||event.button!==0||!event.isPrimary||panel.contains(event.target)||insert.contains(event.target)||event.target.closest('#material-readers,#personalization,#more-open,#connection-open,#connection-panel,#node-address-menu,.copy-node-address,#node-paste-menu,.paste-node,#node-task-effort-menu,[data-agent-action=optimize],[data-agent-action=web-assistant],[data-assistant-action="set-tags"],.work-status-trigger')||event.target.closest(relatedMenu)||document.querySelector('dialog[open]'))return;
       outside={x:event.clientX,y:event.clientY};consume(event);
     },true);
     document.addEventListener('click',event=>{
@@ -986,6 +1167,8 @@
     window.addEventListener('blur',()=>outside=null);
     window.addEventListener('keydown',event=>{
       if (event.target.closest?.('#material-readers')) return;
+      // Let the connection panel's own Escape handler run before the underlying draft.
+      if (event.key==='Escape' && document.querySelector('#connection-panel:not([hidden])')) return;
       if (event.key==='Escape' && event.target.closest?.('.material-name[aria-busy=true]')) return;
       if((event.key==='Escape' && event.target.closest?.("#personalization,#more-open")) || !draft||insert.open()||document.querySelector('dialog[open],#node-context-menu:not([hidden])'))return;
       if((event.ctrlKey||event.metaKey)&&event.key.toLowerCase()==='s'){consume(event);save(globalThis.ResearchDismiss.anchor(event));}
@@ -999,7 +1182,7 @@
         description: Object.keys(record.changes).map(key => labels[key]).filter(Boolean).join('、')
       }));
     }
-    return {attachNote:insert.attach,detachNote:insert.detachNote,refreshLanguage,rebase:(id,node)=>bases.set(id,baseSnapshot(node)),apply,open,prepareRename,mount,legacyHistory,changeRelatedNode,relatedBlock,linkSaved,changeRelatedFiles,canRemoveFile,applyRecordedEdit,busy:()=>saving||!!draft,save,recordFor,keepDetail:id=>!!draft&&draft.entryId===id,editing:()=>!!draft};
+    return {attachNote:insert.attach,detachNote:insert.detachNote,refreshLanguage,rebase:(id,node)=>bases.set(id,baseSnapshot(node)),apply,open,prepareRename,tagPlan,saveTags,mount,legacyHistory,changeRelatedNode,relatedBlock,linkSaved,changeRelatedFiles,canRemoveFile,applyRecordedEdit,busy:()=>saving||!!draft,save,recordFor,keepDetail:id=>!!draft&&draft.entryId===id,editing:()=>!!draft};
   }
   globalThis.ResearchNodeEditor={create,effectiveEdits,editMark,pendingEdit,valid,validValue,validNodeId,resolve,snapshot,relatedFileHref};
 })();

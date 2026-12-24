@@ -10,6 +10,7 @@
       box.className = 'inline-rename';
       const input = document.createElement('input');
       input.type = 'text';
+      input.required = true;
       input.id = 'inline-rename-input';
       input.setAttribute('aria-label', label);
       input.enterKeyHint = 'done';
@@ -71,7 +72,8 @@
         if (saving || composing) return;
         const value = input.value.trim();
         if (input.value === original || value === original) return close();
-        if (!value || value.length > 120) return fail(tr('名称不能为空，最多 120 个字符。'));
+        if (!value) return fail(tr('此项必填。'));
+        if (value.length > 120) return fail(tr('名称不能为空，最多 120 个字符。'));
         input.readOnly = saving = true;
         error.textContent = tr('正在保存…');
         try { await save(value); close(); }
@@ -98,7 +100,10 @@
       }
       listen(input,'compositionstart',() => { composing = true; });
       listen(input,'compositionend',() => { composing = false; });
-      listen(input,'input',() => { input.removeAttribute('aria-invalid'); error.textContent = ''; });
+      listen(input,'input',() => {
+        if (!input.value.trim() && error.textContent === tr('此项必填。')) return;
+        input.removeAttribute('aria-invalid'); error.textContent = '';
+      });
       listen(window,'keydown', event => {
         if (event.target !== input) return;
         event.stopImmediatePropagation();

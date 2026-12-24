@@ -167,15 +167,24 @@ def disk_node_context(root, projects, nodes, request, *, require_publication=Tru
                 candidates.append((record.get("updated_at", ""), str(path)))
         if candidates:
             context["personal_edits_path"] = max(candidates)[1]
+    active = {}
     if 'personal_edits_path' in context:
         edit = tasks.read(Path(context['personal_edits_path'])) or {}
-        active = {}
         for field, value in edit.get('changes', {}).items():
             key = json.dumps(['edit', edit.get('node_id', ident), field], ensure_ascii=False, separators=(',', ':'))
             incorporated = project.get('reviewed_inputs', {}).get(key)
             if incorporated is None or json.loads(incorporated) != [edit.get('base', {}).get(field), value]:
                 active[field] = value
         context['personal_change_fields'] = list(active)
+    import base_store
+    from node_view import context_node
+    personal = safe_read(directory_records / 'work-status' / f'{ident}.json')
+    if personal and (personal.get('node_id') != ident or personal.get('project_id') != request['project_id']):
+        personal = None
+    tags = (base_store.node_tags(active['node_tags']) if 'node_tags' in active
+            else base_store.effective_tags(node, personal))
+    context['node'] = context_node(node, tags)
+    context['work_tags'] = tags
     return context
 
 
@@ -1161,10 +1170,18 @@ For claim, receipt and handoff details, see "Handoff Procedure for Executors" in
             reading = ('effective_node is the current text including saved personal edits. pending_research contains '
                        'unconfirmed research updates. conflicts identifies disputed fields. Check sources as needed.')
             publication = (' Only when explicitly asked to submit research progress, use build.py --propose with '
-                           '--task-id REQUEST_ID --claim-token CLAIM_TOKEN for this request.')
+                           '--task-id REQUEST_ID --claim-token CLAIM_TOKEN for this request. '
+                           'Use node_tags for an authorized whole-node tag change. Supply the complete list in order '
+                           '(TODO, WORKING, OPEN, VERIFIED, QUESTIONED, UNKNOWN, CONFLICT, INVALIDATED), or [] to clear. '
+                           'Leave this field out for unrelated edits. Never infer tags from findings or change evidence to set tags.')
         else:
             page = request.get('context', {})
             location = {k: v for k, v in page.items() if k != 'review'}
+            if location.get('status') == 'OVERVIEW':
+                location['status'] = None
+            for field in ('work_tags', 'tags', 'node_tags'):
+                if isinstance(location.get(field), list):
+                    location[field] = [tag for tag in location[field] if tag != 'OVERVIEW']
             if 'path' in location:
                 location['path'] = launch_path(location['path'])
             reading = f'Page context at submission: {json.dumps(location, ensure_ascii=False)}\n'
@@ -1238,7 +1255,7 @@ Original node to edit and source index:
 {json.dumps(context, ensure_ascii=False)}
 {reading} Check the original project's AGENTS.md and relevant sources as needed.
 Edit only this original node's details. Lead with the research direction and main findings. Give each existing result a readable findings[].title (bold on the page) and concise text. Keep detailed conditions, equations, parameters and derivations in the cited materials. Merge repetition while preserving the conclusion and its evidence status. Retain brief qualifications where omission would mislead. Never present conjecture as verified.
-Leave node IDs, node titles, hierarchy, work tags, scientific status, verification dates, research code, original research records and confirmations unchanged. For a user-created node with only a title and description, improve only the existing description. Do not invent findings or create another published node.
+Leave node IDs, node titles, hierarchy, work tags, scientific status, verification dates, research code, original research records and confirmations unchanged. Preserve all node_tags. For a user-created node with only a title and description, improve only the existing description. Do not invent findings or create another published node.
 {saving} If the conclusion remains ambiguous, retain the relevant wording and explain the ambiguity in the receipt.
 Summarize the wording changes. There is no need to start the original research agent. Editing prose does not verify scientific results.
 {RECEIPT_PRESENTATION}

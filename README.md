@@ -95,7 +95,7 @@ Research Helm and your research projects are largely independent. Under normal c
 Research Helm stores its core data in local files. Regular backups can greatly reduce the risk of data loss. I recommend backing up the following folders.
 
 - [`research-helm/data/`](research-helm/data/) contains the project list and paths, confirmed node snapshots, notes, images, and information used to track linked files.
-- [`research-helm/interactions/`](research-helm/interactions/) contains new nodes, text edits, changes to the hierarchy and node order, work status markers, AI tasks, and replies.
+- [`research-helm/interactions/`](research-helm/interactions/) contains new nodes, text edits, changes to the hierarchy and node order, node tags, AI tasks, and replies.
 - **Your research project folders** contain project instructions, research records, data, and other materials.
 
 ## Author and Acknowledgments

@@ -35,6 +35,28 @@ class Inputs:
         return all(optional_bytes(path) == raw for path, raw in self.files.items())
 
 
+def context_node(node, tags=None):
+    """Expose one tag set to both roles without rewriting the publication or evidence."""
+    result = dict(node)
+    if result.get('status') == 'OVERVIEW':
+        result['status'] = None
+    if tags is not None:
+        result['node_tags'] = tags
+        result.pop('work_status', None)
+        if tags and tags[0] in base_store.WORK_TAGS:
+            result['work_status'] = tags[0]
+    return result
+
+
+def pending_field(row):
+    item = {k:row[k] for k in ('origin','id','field','value','present')}
+    if item['field'] == 'status' and item['value'] == 'OVERVIEW':
+        item['value'] = None
+    if item['field'] == '@exists' and isinstance(item['value'], dict):
+        item['value'] = context_node(item['value'])
+    return item
+
+
 def merge_files(current, previous, edited):
     before = {f['id']: f for f in previous}
     after = {f['id']: f for f in edited}
@@ -137,6 +159,8 @@ def read_once(root, project, requested, clicked, files, for_edit, *, for_preview
         if custom and custom.get('project_id') == project:
             value = {'id':ident, 'parent':custom.get('parent_id'), 'title':custom['title'],
                      'intro':custom.get('intro',''), 'summary':custom.get('intro',''), 'origin':'user'}
+            if 'node_tags' in custom:
+                value['node_tags'] = base_store.node_tags(custom['node_tags'])
             if custom.get('paste_id'):
                 for field in ('reference_to','summary','question','progress','findings','personal_findings',
                               'next_actions','personal_next_step','boundaries','process_flow','reference_links',
@@ -179,6 +203,12 @@ def read_once(root, project, requested, clicked, files, for_edit, *, for_preview
     path, edit = edit_for(source_id)
     changes = active_fields(edit)
     effective = copy.deepcopy(source)
+    personal = None
+    if 'node_tags' not in source:
+        personal = files.read(records/'work-status'/(source_id+'.json'))
+        if personal and (personal.get('project_id') != project or personal.get('node_id') != source_id):
+            personal = None
+    effective['node_tags'] = base_store.effective_tags(source, personal)
     effective.setdefault('intro', source.get('summary',''))
     ids = list(source.get('source_ids', []))
     for item in [*source.get('findings', []), *source.get('next_actions', [])]:
@@ -196,6 +226,9 @@ def read_once(root, project, requested, clicked, files, for_edit, *, for_preview
     conflicts = []
     for field, value in changes.items():
         old = edit['base'].get(field)
+        if field == 'node_tags':
+            base_store.node_tags(old)
+            base_store.node_tags(value)
         if field == 'related_files':
             current_files, conflict = merge_files(current_files, old or [], value)
         else:
@@ -281,22 +314,16 @@ def read_once(root, project, requested, clicked, files, for_edit, *, for_preview
     address = [{'id':i,'title':title(i)} for i in chain]
     if chain[0] != project:
         address[0:0] = [{'id':project,'title':title(project)}, {'title':'Uncategorized'}]
-    tag = files.read(records/'work-status'/(source_id+'.json')) or {}
-    primary = tag.get('work_status')
-    tags = list(dict.fromkeys(t for t in [primary if primary is not None else source.get('work_status'), *tag.get('extra_tags',[])] if t))
-    work = next((t for t in ('TODO','WORKING','OPEN') if t in tags), None)
-    if work:
-        effective['work_status'] = work
-        tags = [work, *(tag for tag in tags if tag != work)]
-    else: effective.pop('work_status',None)
+    tags = effective['node_tags']
+    effective = context_node(effective, tags)
     pending = [r for r in inbox.get('changes',[]) if r['id'] in (source_id,entry_id)
                and reviewed.get(r['key'],r['initial']) != r['token']]
     result = {'project_id':project, 'node_id':source_id, 'entry_id':entry_id, 'node_address':address,
               'project_directory':str((root.parent / (entry or catalog['project'])['directory']).resolve()),
               'base_revision':head['revision'], 'base_sha256':head['sha256'], 'personal_revision':edit.get('revision'),
-              'node':source, 'effective_node':effective, 'sources':effective_sources, 'work_tags':tags,
+              'node':context_node(source), 'effective_node':effective, 'sources':effective_sources, 'work_tags':tags,
               'personal_change_fields':list(changes), 'personal_changes':changes, 'conflicts':conflicts,
-              'pending_research':[{k:r[k] for k in ('origin','id','field','value','present')} for r in pending]}
+              'pending_research':[pending_field(r) for r in pending]}
     if any(n['id'] == source_id for n in base['nodes']):
         result['base_snapshot_path'] = str(base_store.snapshot_path(root, project, head['revision']))
     elif source_id in published:

@@ -274,14 +274,14 @@
       }
     });
 
-    const choose = button('comment-primary', tr`选择${tr.brand()}文件夹并插入`, () => pdf ? authorizePdf() : insertImage());
+    const choose = button('comment-primary', tr('选择文件夹并插入'), () => pdf ? authorizePdf() : insertImage());
     const close = button('toolbar-button', tr('关闭'), closeDialog);
     const pageLabel = el('label', 'inline-pdf-page', tr('PDF 页码'));
     const pageInput = el('input', '');
     pageInput.type = 'number';
     pageInput.min = '1';
     pageInput.max = '2147483647';
-    pageInput.required = true;
+    ResearchFields.required(pageInput, pageLabel);
     pageLabel.append(pageInput);
     const formatLinks = ['svg', 'png'].map(format => {
       const link = el('a', 'comment-primary');
@@ -289,7 +289,7 @@
       link.href = `${workspaceScheme}://convert-pdf`;
       link.dataset.format = format;
       link.addEventListener('click', event => {
-        if (!pdf?.root || busy || !pageInput.reportValidity()) {
+        if (!pdf?.root || busy || (!pageInput.validity.badInput && !ResearchFields.check(pageInput)) || !pageInput.reportValidity()) {
           event.preventDefault();
           return;
         }
@@ -304,11 +304,20 @@
     globalThis.ResearchDismiss.bind(menu, closeMenu, () => !menu.hidden);
     globalThis.ResearchDismiss.bind(dialog, closeDialog);
 
+    let folderHint;
+    function promptForFolder() {
+      folderHint = tr.folderPrompt(store.ready);
+      return folderHint;
+    }
+    tr.onLanguage(() => {
+      choose.textContent = pdf ? tr('选择文件夹') : tr('选择文件夹并插入');
+      if (dialog.open && status.textContent === folderHint) status.textContent = promptForFolder();
+    });
     async function insertImage(root = null) {
       if (!pending || busy) return;
       busy = true;
       choose.disabled = close.disabled = true;
-      status.textContent = root ? tr('正在复制图片…') : tr`请选择当前 HTML 所在的${tr.brand()}目录。`;
+      status.textContent = root ? tr('正在复制图片…') : promptForFolder();
       try {
         const directory = root || await store.pickImageRoot();
         await store.copyImage(pending.file, selection.projectId, pending.filename, directory);
@@ -335,9 +344,9 @@
       }
       if (pdf) {
         choose.hidden = !!pdf.root;
-        choose.textContent = tr`选择${tr.brand()}文件夹`;
+        choose.textContent = tr('选择文件夹');
         status.textContent = pdf.root ? tr('选择页码和转换格式。SVG 适合矢量图，PNG 适合扫描页。')
-          : tr`首次转换需授权${tr.brand()}根目录。选择目录后即可转换。`;
+          : promptForFolder();
       }
     }
     async function authorizePdf() {
@@ -371,7 +380,7 @@
       if (!converted) return;
       pdf = null;
       showPdfChoices();
-      choose.textContent = tr`选择${tr.brand()}文件夹并插入`;
+      choose.textContent = tr('选择文件夹并插入');
       await prepareImage(converted, root);
     }
     // A blob URL loaded as an image keeps SVG scripts and external resources
@@ -437,7 +446,7 @@
       if (!dialog.open || pending !== request) return;
       if (root) await insertImage(root);
       else {
-        status.textContent = tr`首次插图需要授权写入${tr.brand()}图片目录。请选择当前 HTML 所在的${tr.brand()}根目录。`;
+        status.textContent = promptForFolder();
         choose.hidden = false;
         choose.focus();
       }
@@ -446,12 +455,13 @@
     async function openImage(file) {
       if (!file || !selection?.input.isConnected) return;
       choose.hidden = true;
-      choose.textContent = tr`选择${tr.brand()}文件夹并插入`;
+      choose.textContent = tr('选择文件夹并插入');
       showPdfChoices();
       dialog.showModal();
       if (globalThis.ResearchImages.extension(file.name) === 'pdf') {
         const request = pdf = {file, root:null};
         pageInput.value = '1';
+        ResearchFields.clear(pageInput);
         showPdfChoices();
         const root = await store.availableImageRoot();
         if (!dialog.open || pdf !== request || pdf.root) return;

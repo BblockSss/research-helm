@@ -36,7 +36,7 @@ REGISTRY = ROOT / "data" / "projects.json"
 STATUSES = {None, "OVERVIEW", "VERIFIED", "WORKING", "OPEN", "QUESTIONED", "LOCKED", "UNKNOWN", "CONFLICT", "INVALIDATED"}
 EDIT_FIELDS = {"title", "intro", "summary", "question", "progress", "findings", "personal_findings",
                "next_actions", "personal_next_step", "boundaries", "process_flow", "reference_links",
-               "related_files", "related_ids", "status_note", "evidence_type"}
+               "related_files", "related_ids", "status_note", "evidence_type", "node_tags"}
 EMBEDDED_EDITS = re.compile(r'(<script id="research-node-edits" type="application/json">)(.*?)(</script>)', re.S)
 EMBEDDED_WORKSPACE = re.compile(r'(<script id="research-workbench-state" type="application/json">)(.*?)(</script>)', re.S)
 
@@ -205,6 +205,8 @@ def validate(data: dict) -> None:
                 return item["id"]
             require(project_root(node) == project_root(target), f"引用必须属于同一项目: {ident}")
         require(node["status"] in STATUSES, f"未知节点状态: {ident}")
+        if "node_tags" in node:
+            base_store.node_tags(node["node_tags"])
         if "work_status" in node:
             require(node["work_status"] in {"WORKING", "TODO", "OPEN"}, f"未知工作安排: {ident}")
         require(bool(node["title"]) and isinstance(node["summary"], str) and (personal_workspace or user_authored or bool(node["summary"])), f"节点正文不完整: {ident}")
@@ -459,8 +461,11 @@ def node_projects(data: dict) -> dict:
 
 def saved_node_edits(data: dict, workspace: dict | None = None) -> list:
     owners = display_owners(data)
+    refs = {n["id"] for n in project_updates.visible_workspace(data)["nodes"] if n.get("reference_to")}
     for node in (workspace if workspace is not None else saved_workspace(data)).get("custom_nodes", []):
         owners[node["node_id"]] = node["project_id"]
+        if node.get("reference_to"):
+            refs.add(node["node_id"])
     records = []
     paths = (ROOT / "interactions" / "node-edits").glob("*.json")
     for path in sorted(paths, key=lambda path: path.name):
@@ -487,6 +492,10 @@ def saved_node_edits(data: dict, workspace: dict | None = None) -> list:
             and changes.keys() <= fields and changes.keys() <= base.keys(),
             f"节点编辑记录无效: {path.name}",
         )
+        if "node_tags" in changes:
+            require(ident not in refs, f"引用不能单独设置节点标签: {ident}")
+            base_store.node_tags(base["node_tags"])
+            base_store.node_tags(changes["node_tags"])
         if changes:
             snapshot = {key: record[key] for key in ("schema_version", "kind", "node_id", "project_id", "revision", "updated_at", "changes")}
             snapshot["base"] = {key: base[key] for key in sorted(changes.keys() | {"title", "intro"})}
@@ -551,6 +560,9 @@ def saved_workspace(data: dict) -> dict:
                     and type(row.get("revision")) is int and row["revision"] > 0
                     and isinstance(row.get("updated_at"), str), f"节点显示记录无效: {folder}/{path.name}")
             if kind == "custom-node":
+                if "node_tags" in row:
+                    require(not row.get("reference_to"), f"引用不能单独设置节点标签: {ident}")
+                    base_store.node_tags(row["node_tags"])
                 owners[ident] = row["project_id"]
             rows.append(row)
         if rows:

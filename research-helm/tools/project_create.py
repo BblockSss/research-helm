@@ -202,7 +202,7 @@ Identify the first specific research question with the user.
         def ui(zh, en):
             return en if request.get('ui_language') == 'en' else zh
 
-        description = intro.strip() or ui('新建研究项目，基本信息待补充。', 'New project. Add a description to get started.')
+        description = intro.strip() or ui('新建研究项目，基本信息待补充。', 'New research project. Basic information is still pending.')
         sources = []
         for suffix, name, path in [('state', ui('当前状态', 'Current State'), 'project-memory/STATE.md'),
                                    ('rules', ui('项目工作规范', 'Project Instructions'), 'AGENTS.md')]:
@@ -215,7 +215,8 @@ Identify the first specific research question with the user.
                 'summary': description, 'status': None,
                 'evidence_type': ui('用户提供的项目信息', 'Project information supplied by the user'),
                 'status_note': ui('仅初始化项目；尚未开展研究或验证。', 'Project created. No research or verification yet.'),
-                'question': '', 'progress': ui('项目刚建立，待明确第一个具体研究问题。', 'Identify the first research question.'),
+                'question': '', 'progress': ui('项目刚建立，待明确第一个具体研究问题。',
+                                               'The project has just been created. The first specific research question has yet to be defined.'),
                 'findings': [], 'next_actions': [], 'boundaries': [], 'source_ids': [s['id'] for s in sources], 'related_ids': [],
                 'last_reviewed': day, 'source_date': None}], 'sources': sources}
         candidate = copy.deepcopy(registry)

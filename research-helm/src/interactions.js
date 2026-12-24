@@ -39,7 +39,7 @@
     // Keep reconciling requests submitted by earlier pages.
     globalThis.ResearchProjectSession.create({store, notify, projectTitle: id => nodes.get(id)?.title || id});
     const rename = globalThis.ResearchInlineRename.create();
-    const editor = el('dialog', 'comment-dialog'); editor.id = 'comment-editor'; editor.setAttribute('aria-label', tr('编辑笔记或 AI 留言'));
+    const editor = el('dialog', 'comment-dialog'); editor.id = 'comment-editor'; editor.setAttribute('aria-label', tr('编辑笔记或 AI 任务'));
     const manager = el('dialog', 'comment-dialog'); manager.id = 'comment-manager'; manager.setAttribute('aria-label', tr('互动记录'));
     const menu = el('div', 'node-context-menu'); menu.id = 'node-context-menu'; menu.hidden = true; menu.setAttribute('role', 'menu'); menu.tabIndex = -1;
     const aiMenu = el('div', 'context-submenu'); aiMenu.id = 'node-ai-task-menu'; aiMenu.hidden = true;
@@ -88,11 +88,13 @@
     document.body.append(editor, manager, menu);
     const embeddedEdits = JSON.parse(document.getElementById('research-node-edits').textContent)
       .filter(record => globalThis.ResearchNodeEditor.valid(record));
-    const nodeEditor = globalThis.ResearchNodeEditor.create({nodes, store, ownerOf, nodeAddress, isDeleted, reviewedFor:id=>data.projects.find(p=>p.root_id===id)?.reviewed_inputs, jumpTo, references, embeddedEdits, refresh: refreshUI, redraw: redrawDetail, publishedRelatedFiles, notify, recordChange, markChangeUndone});
+    const embeddedWork = (embeddedWorkspace.work_status || []).filter(record => globalThis.ResearchWorkStatus.valid(record));
+    const legacyWork = id => (store.ready ? store.workStatuses : embeddedWork).find(r => r.node_id === id && r.project_id === ownerOf(id)) || null;
+    const nodeEditor = globalThis.ResearchNodeEditor.create({nodes, store, ownerOf, legacyWork, projectFor:id=>data.projects.find(p=>p.root_id===id), nodeAddress, isDeleted, reviewedFor:id=>data.projects.find(p=>p.root_id===id)?.reviewed_inputs, jumpTo, references, embeddedEdits, refresh: refreshUI, redraw: redrawDetail, publishedRelatedFiles, notify, recordChange, markChangeUndone});
     const embeddedNodes = (embeddedWorkspace.custom_nodes || []).filter(record => globalThis.ResearchCustomNodes.valid(record));
     const embeddedTrash = (embeddedWorkspace.trash || []).filter(record => globalThis.ResearchNodeTrash.valid(record));
-    const embeddedWork = (embeddedWorkspace.work_status || []).filter(record => globalThis.ResearchWorkStatus.valid(record));
-    const workStatus = globalThis.ResearchWorkStatus.create({nodes, store, ownerOf, embeddedWork});
+    const canEditTags = () => !nodeEditor.busy() && !rename.busy() && !pasting && !changingProject && !previewActive();
+    const workStatus = globalThis.ResearchWorkStatus.create({nodes, store, nodeEditor, canEdit:canEditTags, notify});
     const nodeTrash = globalThis.ResearchNodeTrash.create({store, nodes, ownerOf, branch: visibleBranch, isDeleted,
       recordChange, markChangeUndone, projectTrash, restoreProject: id => changeProjectState(id,true)});
     const canCreateChild = (id, projectId = ownerOf(id)) => nodes.has(id) && ownerOf(id) === projectId && !nodes.get(id).reference_to && !isDeleted(id);
@@ -101,7 +103,7 @@
     const nodeCreator = globalThis.ResearchCustomNodes.create({store, projectTitle: id => nodes.get(id).title,
       parentTitle: id => nodes.get(id).title, canCreateChild, notify,
       depthNotice: parent => ResearchNodeLayout.depthNotice(nodes, parent),
-      afterCreate: (id, parentId) => { jumpTo(id); notify(parentId ? tr('子分支已创建。') : tr('节点已创建，尚未连接；可拖动归类。')); },
+      afterCreate: (id, parentId) => { jumpTo(id); notify(parentId ? tr('子分支已创建。') : tr('已创建独立节点')); },
       restoreFocus: () => document.getElementById('map-viewport').focus({preventScroll: true})});
     let draft = null, dirty = false, saving = false, menuReturnFocus = null, runEffortVersion = 0;
     const publicationSignature = globalThis.ResearchInteractionStore.publicationSnapshot;
@@ -192,7 +194,7 @@
 
     const fileState = el('p', 'connection-state'); fileState.id = 'connection-files-state';
     const aiState = el('p', 'connection-state'); aiState.id = 'connection-ai-state';
-    const fileConnect = button(tr`连接${tr.brand()}目录`, 'comment-primary connection-connect', () => connectFiles(store.ready));
+    const fileConnect = button(tr('连接目录'), 'comment-primary connection-connect', () => connectFiles(store.ready));
     const chooseDirectory = button(tr('选择其他目录'), 'toolbar-button', () => connectFiles(true));
     const aiLaunch = el('a', 'agent-service-start', tr('启动本机服务')); aiLaunch.href = `${workspaceScheme}://start`;
     for (const control of [fileConnect, chooseDirectory, aiLaunch]) control.dataset.browserInput = '';
@@ -208,10 +210,13 @@
     connectionPanel.append(connectionRow(tr('本地文件'), fileState, fileConnect, chooseDirectory),
       connectionRow(tr('本机 AI 服务'), aiState, aiLaunch), launchState);
 
+    const folderHint = el('p', 'connection-detail');
+    folderHint.id = 'connection-folder-hint';
+    folderHint.style.overflowWrap = 'anywhere';
     const basicHint = el('p', 'connection-detail');
     basicHint.id = 'connection-basic-hint';
     basicHint.setAttribute('role', 'status');
-    fileState.after(basicHint);
+    fileState.after(basicHint, folderHint);
     store.basicChanged = () => {
       renderConnections();
       if (store.basicOnline()) updateNotice(store.basicStatus.program_update);
@@ -265,7 +270,7 @@
       if (control.getAttribute('aria-busy') === 'true') return;
       if (!store.ready || !store.overviewRoot) {
         showConnections();
-        notify(tr`请先连接当前网页所在的${tr.brand()}目录，再点「${control.textContent}」。`);
+        notify(tr`请先连接${tr.pageFolder()}，再点「${control.textContent}」。`);
         return;
       }
       const id = crypto.randomUUID();
@@ -309,7 +314,7 @@
       try { await store.connect(reselect); await runner.poll(); }
       catch (error) {
         renderConnections();
-        notify(error.name === 'AbortError' ? tr('已取消目录选择。') : error.message, {error: error.name !== 'AbortError'});
+        notify(message(error, false), {error: error.name !== 'AbortError'});
       } finally { fileConnect.disabled = chooseDirectory.disabled = false; }
     }
     function renderConnections() {
@@ -318,6 +323,8 @@
       const ai = runner.connectionStatus();
       fileState.dataset.state = store.ready && store.overviewRoot ? 'connected' : remembered ? 'waiting' : 'offline';
       fileState.textContent = files;
+      folderHint.hidden = !!(store.ready && store.overviewRoot);
+      folderHint.textContent = folderHint.hidden ? '' : tr.folderPrompt(store.ready);
       const interrupted = store.bridgeLost && !store.ready;
       const hint = interrupted ? tr('本机目录连接中断。') + store.recoveryHint : '';
       if (basicHint.textContent !== hint) basicHint.textContent = hint;
@@ -329,7 +336,7 @@
       connectionButton.classList.toggle('page-size-hint', !capacity.hidden);
       connectionButton.setAttribute('aria-label', tr`连接状态，本地文件 ${files}，AI 服务 ${ai.text}` +
         (basicHint.hidden ? '' : tr('，') + basicHint.textContent) + (capacity.hidden ? '' : tr('，') + capacity.textContent));
-      fileConnect.textContent = store.ready ? (store.overviewRoot ? tr('更换目录') : tr`连接${tr.brand()}目录`) : remembered ? tr('重新授权') : tr`连接${tr.brand()}目录`;
+      fileConnect.textContent = store.ready ? (store.overviewRoot ? tr('更换目录') : tr('连接目录')) : remembered ? tr('重新授权') : tr('连接目录');
       chooseDirectory.hidden = store.ready || !remembered;
       aiLaunch.hidden = ai.state === 'connected' || ai.state === 'waiting';
       aiLaunch.textContent = ai.launching ? tr('正在启动…') : tr('启动本机服务');
@@ -339,9 +346,10 @@
     }
     renderConnections();
 
-    function message(error) {
-      if (error.name === 'AbortError') return tr('已取消选择，文字仍是未保存的草稿。');
-      if (['NotAllowedError', 'SecurityError'].includes(error.name)) return tr('浏览器未允许读写，请从「连接状态」重新授权；草稿已保留。');
+    function message(error, draft = true) {
+      if (error.name === 'AbortError') return draft ? tr('已取消选择，文字仍是未保存的草稿。') : tr('已取消目录选择。');
+      if ((!draft && error.writeDenied) || ['NotAllowedError', 'SecurityError'].includes(error.name)) return draft ?
+        tr('浏览器未允许读写，请从「连接状态」重新授权；草稿已保留。') : tr('浏览器未允许读写，请从「连接状态」重新授权。');
       return error.message || String(error);
     }
     function outputIsRead(key) {
@@ -406,6 +414,21 @@
       readOutputs.add(event.key);
       if (event.key !== outputTrackingKey) { syncRecordIndicators(); decorate(); }
     });
+    function refreshFolderPrompts() {
+      if (document.getElementById('new-node-dialog')?.open) nodeCreator.refreshPrompt();
+      if (document.getElementById('work-status-dialog')?.open) workStatus.refreshPrompt();
+      refreshEditorConnection();
+    }
+    function refreshEditorConnection() {
+      if (!editor.open) return;
+      const save = editor.querySelector('#comment-save');
+      if (save) save.textContent = store.ready ? tr('保存') : tr('连接目录并保存');
+      const destination = editor.querySelector('#comment-destination');
+      if (destination) {
+        destination.hidden = store.ready;
+        destination.textContent = store.ready ? '' : tr.folderPrompt();
+      }
+    }
     function refreshUI() {
       dialogues.refresh().catch(()=>{});
       searchRecords = null;
@@ -414,25 +437,27 @@
       const workspaceChanged = syncWorkspace(store.workbench);
       const customNodesChanged = syncCustomNodes(store.ready ? store.customNodes : embeddedNodes);
       let nodeEditsChanged = nodeEditor.apply();
-      const workStatusChanged = workStatus.apply();
       nodeEditsChanged = references.sync() || nodeEditsChanged;
       syncRecordIndicators();
       const trashChanged = syncNodeTrash(store.ready ? store.nodeTrash : embeddedTrash);
       nodeTrash.refresh();
-      topButton.title = store.ready ? tr('点击管理笔记') : tr`连接${tr.brand()}目录后可保存笔记`;
+      topButton.title = store.ready ? tr('点击管理笔记') : tr`连接${tr.pageFolder()}后可保存笔记`;
+      refreshFolderPrompts();
       renderConnections();
       if (manager.open) fillManager();
       renderTaskRecords();
-      onChange({nodeEditsChanged, customNodesChanged, trashChanged, workStatusChanged, workspaceChanged});
+      onChange({nodeEditsChanged, customNodesChanged, trashChanged, workspaceChanged});
     }
     async function closeEditor(destination = null, event) {
       if (saving || draft?.targetBusy || draft?.picker?.dismiss(event)) return;
-      if (dirty && !await globalThis.ResearchDismiss.confirm(draft?.cached ? tr('有尚未写入文件的文字。关闭编辑窗口？草稿会保留在当前浏览器会话中。') : tr('有尚未保存的文字，浏览器也未能暂存草稿。关闭会丢失这些文字，仍要关闭？'), globalThis.ResearchDismiss.anchor(event), tr('关闭编辑'), {discardLabel: draft?.cached ? '' : tr('放弃并关闭')})) return;
+      if (dirty && !await globalThis.ResearchDismiss.confirm(draft?.cached ? tr('内容尚未保存。关闭后，可在当前标签页重新打开草稿继续编辑。要关闭吗？') : tr('草稿未能暂存。关闭会丢失未保存的内容，仍要关闭吗？'), globalThis.ResearchDismiss.anchor(event), tr('关闭编辑'), {discardLabel: draft?.cached ? '' : tr('放弃并关闭')})) return;
       if (draft?.images) {
         nodeEditor.detachNote();
         if (dirty && draft.cached) {
-          for (const name of draft.images.keys()) {
-            if (!draft.body.includes(name)) try { sessionStorage.removeItem(imageKey(name)); } catch (_) {}
+          for (const [name, item] of draft.images) {
+            if (!draft.body.includes(name)) {
+              try { sessionStorage.removeItem(imageKey(name)); } catch (_) {}
+            } else if (item.priorCopy) closedDraftCopies.set(name, item.priorCopy);
           }
         } else {
           releaseImages(draft);
@@ -519,12 +544,15 @@
     setInterval(() => { if (editor.open && !saving) refreshRunEffort(); }, 2000);
     // The draft owns new files until save. A tab-local copy keeps a restored
     // Markdown token usable without writing files or retaining a file handle.
+    // Keep only handles for checking uncertain copies when reopening in this page.
+    const closedDraftCopies = new Map();
     const imageKey = name => 'helm.note-image:' + name;
-    function releaseImages(current) {
+    function releaseImages(current, savedBody = null) {
       for (const name of current.images.keys()) {
+        if (savedBody !== null && !savedBody.includes(name)) continue;
+        current.images.delete(name);
         try { sessionStorage.removeItem(imageKey(name)); } catch (_) {}
       }
-      current.images.clear();
     }
     function noteFiles(id) {
       const node = nodes.get(id);
@@ -628,7 +656,8 @@
           const raw = atob(sessionStorage.getItem(imageKey(name)) || '');
           if (raw) file = new File([Uint8Array.from(raw, ch => ch.charCodeAt(0))], name);
         } catch (_) { /* Refuse to commit missing draft attachments. */ }
-        current.images.set(name, {file, cached:!!file, project:item.project || project});
+        current.images.set(name, {file, cached:!!file, project:item.project || project, priorCopy:closedDraftCopies.get(name)});
+        closedDraftCopies.delete(name);
       }
       nodeEditor.attachNote(input, () => project, {
         preview,
@@ -685,7 +714,7 @@
       draft.body = input.value;
       const saved = draft.original?.routing;
       const original = draft.original?.body || '';
-      dirty = draft.body !== original.replace(/\r\n?/g, '\n') || !!(draft.picker && draft.original && (
+      dirty = !!draft.pendingWrite || draft.body !== original.replace(/\r\n?/g, '\n') || !!(draft.picker && draft.original && (
         !ResearchDialogues.same(draft.target,saved.target) || (draft.runModel || null)!==saved.model ||
         (draft.runEffort || null)!==saved.effort));
       try {
@@ -696,11 +725,15 @@
           images, selection:images && [input.selectionStart, input.selectionEnd],
           imageProject:draft.imageProject, sourceKeys:draft.sourceKeys && [...draft.sourceKeys],
           runModel: draft.runModel, runEffort: draft.runEffort,
-          target:draft.targetChanged && draft.body.trim() ? draft.target : undefined, workspace:ResearchDialogues.workspace(),
-          revision:draft.original?.revision}));
+          target:(draft.targetChanged || draft.pendingWrite) && draft.body.trim() ? draft.target : undefined, workspace:ResearchDialogues.workspace(),
+          writeId:draft.writeId, pendingRecord:draft.pendingWrite?.next, revision:draft.original?.revision}));
         draft.cached = !images || images.every(({name}) => draft.images.get(name).cached);
       } catch (_) { draft.cached = false; }
       const state = document.getElementById('comment-save-state'); state.textContent = dirty ? tr('未保存到文件') : (draft.original ? tr('当前内容已保存') : tr('填写后点击保存')); state.dataset.state = dirty ? 'unsaved' : 'saved';
+      if (draft.pendingWrite) {
+        state.textContent = tr('尚无法确认保存结果。恢复连接后请重试，将先核对原记录。');
+        state.dataset.state = 'error';
+      }
       updateProcessButton();
     }
     async function finishDetailsBeforeTask() {
@@ -722,7 +755,12 @@
       try { cached = JSON.parse(sessionStorage.getItem(key)); } catch (_) { /* Start from the saved record. */ }
       const routed=kind==='request' && (!original || !!original.routing);
       if (cached?.workspace && (cached.workspace!==ResearchDialogues.workspace() || cached.revision!==original?.revision)) cached=null;
-      draft = {nodeId, entryId, kind, original, key, runModel: cached?.runModel ?? original?.routing?.model ?? '',
+      const pending = cached?.pendingRecord;
+      draft = {nodeId, entryId, kind, original, key,
+        writeId:cached?.writeId,
+        pendingWrite:pending && pending.node_id===nodeId && pending.kind===kind &&
+          (!original || pending.id===original.id) ? {next:pending} : null,
+        runModel: cached?.runModel ?? original?.routing?.model ?? '',
         runEffort: cached?.runEffort ?? original?.routing?.effort ?? '', body: cached?.body ?? original?.body ?? '',
         target:cached?.target || original?.routing?.target, targetChanged:!!cached?.target};
       editor.dataset.assistantNode = nodeId;
@@ -735,8 +773,9 @@
       body.append(el('p', 'comment-node-label', node?.title || original?.node_title || nodeId));
       const fieldLabel = el('label', 'comment-field-label', kind === 'note' ? tr('笔记内容') : tr('AI任务内容')); fieldLabel.htmlFor = 'comment-body';
       const input = el('textarea', 'comment-body'); input.id = 'comment-body'; input.value = draft.body; input.rows = 8;
-      input.placeholder = kind === 'note' ? tr('记录想法、线索或以后想回看的内容……') : tr('写清要做什么、范围和完成条件。保存后由 AI 接手处理。');
+      input.placeholder = kind === 'note' ? tr('请输入') : tr('请输入任务');
       input.setAttribute('aria-label', fieldLabel.textContent);
+      ResearchFields.required(input, fieldLabel);
       input.addEventListener('focus', clearPreview);
       input.addEventListener('input', () => { clearPreview(); previewScroll = null; storeDraft(); });
       const state = el('p', 'comment-save-state'); state.id = 'comment-save-state'; state.setAttribute('role', 'status');
@@ -749,16 +788,12 @@
       const area = el('div', 'comment-writing-area');
       fieldLabel.append(citationHint);
       area.append(input, preview);
-      body.append(fieldLabel, area);
+      body.append(fieldLabel, area, el('p', 'comment-help', tr('右键可插入公式、图片或材料引用。')));
       attachMessage(draft, input, cached);
-      if (kind === 'note') {
-        const destination = el('p', 'comment-help', store.ready ? tr('笔记保存在本地 data/notes/ 目录。') : tr`首次保存请选择当前 HTML 所在的${tr.brand()}文件夹，并允许浏览器读写。`);
-        destination.id = 'comment-destination'; body.append(destination);
-      } else {
-        body.append(el('p','comment-help',tr('右键插图或拖入图片。PNG、JPEG 保留原格式，其他图片转为单帧 PNG。手写链接不附图。')));
-      }
+      const destination = el('p', 'comment-help');
+      destination.id = 'comment-destination'; body.append(destination);
       const actions = el('div', 'comment-editor-actions');
-      const save = button(store.ready ? tr('保存') : tr('连接目录并保存'), 'comment-primary', () => saveEditor()); save.id = 'comment-save';
+      const save = button('', 'comment-primary', () => saveEditor()); save.id = 'comment-save';
       actions.append(save);
       if (kind === 'request') {
         const process = button(tr('保存并发送'), 'comment-primary comment-save-run', () => saveEditor(draft?.picker?'target':'project')); process.id = 'comment-save-run';
@@ -785,6 +820,7 @@
       }
       footer.append(actions); editor.append(footer);
       if (!editor.open) editor.showModal();
+      refreshEditorConnection();
       storeDraft(); input.focus({preventScroll: true}); refreshRunEffort();
       if (routed) {
         const current=draft;
@@ -859,11 +895,25 @@
         });
       }
     }
+    function bindSaved(saved, recovering = false) {
+      // Bind the confirmed revision before any fallible list read or submission.
+      const oldKey = draft.key;
+      draft.original = saved;
+      draft.key = draftKey(saved.node_id, saved.kind, saved.id);
+      draft.refreshPending = true;
+      dirty = false;
+      try { sessionStorage.removeItem(oldKey); } catch (_) { /* The disk copy is authoritative. */ }
+      releaseImages(draft, recovering ? saved.body : null);
+      if (recovering) {
+        storeDraft(); // Text or attachments may have changed while offline.
+        if (!dirty) try { sessionStorage.removeItem(draft.key); } catch (_) {}
+      }
+    }
     async function saveEditor(sessionMode = null) {
       if (!draft || saving || draft.targetPending || draft.targetBusy) return;
       const state = document.getElementById('comment-save-state'), input = document.getElementById('comment-body'), save = document.getElementById('comment-save');
-      if (!input.value.trim()) { if (!draft.afterSend) state.textContent = tr('请先填写内容。'); return; }
-      if (draft.original && !dirty && !sessionMode) { state.textContent = tr('当前内容已保存，无需重复保存。'); return; }
+      if (!ResearchFields.check(input)) return;
+      if (draft.original && !dirty && !sessionMode && !draft.refreshPending) { state.textContent = tr('当前内容已保存，无需重复保存。'); return; }
       const model = draft.runModel || undefined, effort = draft.runEffort || undefined;
       saving = true; save.disabled = true; input.disabled = true;
       if (draft.picker) draft.picker.root.inert=true;
@@ -871,8 +921,24 @@
       const connections = document.getElementById('comment-run-connections'); if (connections) connections.hidden = true;
       state.textContent = tr('正在保存……');
       const current=draft;
-      let committed = false;
+      let committed = !!current.original && !dirty;
       try {
+        if (current.pendingWrite) {
+          const observed = await store.resolveEditorWrite(current.pendingWrite, current.original);
+          current.pendingWrite = null;
+          if (observed) bindSaved(observed, true);
+          else storeDraft();
+          committed = !!current.original && !dirty;
+        }
+        if (current.refreshPending && !dirty) {
+          await store.refreshSaved(current.original);
+          current.refreshPending = false;
+          if (!sessionMode) {
+            state.textContent = tr('当前内容已保存');
+            state.dataset.state = 'saved';
+            return;
+          }
+        }
         // A lost write acknowledgement is not a failed submission. Resolve
         // the exact queue entry before writing or submitting another revision.
         if (current.unconfirmed) {
@@ -886,7 +952,7 @@
           current.unconfirmed=null;
         }
         const node = nodes.get(draft.nodeId);
-        const record = {...draft.original, id: draft.original?.id || crypto.randomUUID(), kind: draft.kind,
+        const record = {...draft.original, id: draft.original?.id || (draft.writeId ||= crypto.randomUUID()), kind: draft.kind,
           project_id: draft.original?.project_id || ownerOf(draft.nodeId), node_id: draft.nodeId,
           node_title: node?.title || draft.original?.node_title || draft.nodeId,
           ...(!draft.original || (draft.kind==='note' && !draft.original.created_at) ? {created_at:new Date().toISOString()} : {}),
@@ -920,15 +986,19 @@
           record.context = node ? {id: node.id, title: node.title, parent: node.parent, question: node.question, summary: node.summary, source_ids: node.source_ids} : draft.original?.context;
           record.target_changes ??= [];
         }
-        const saved = draft.original && !dirty ? draft.original : await store.save(record, draft.original, {rememberTarget:!!draft.picker, noteImages:draft.images});
-        releaseImages(draft);
-        committed = true;
-        try { sessionStorage.removeItem(draft.key); } catch (_) { /* The disk copy is authoritative. */ }
-        draft.original = saved; draft.key = draftKey(saved.node_id, saved.kind, saved.id);
-        dirty = false;
-        state.textContent = tr('已保存到本地文件'); state.dataset.state = 'saved'; save.textContent = tr('保存');
-        const destination = document.getElementById('comment-destination');
-        if (destination) destination.textContent = tr('笔记保存在本地 data/notes/ 目录。');
+        const newTaskSaved = !sessionMode && !draft.original && record.kind === 'request' && (!record.agent_role || record.agent_role === 'project');
+        if (!draft.original || dirty) {
+          const next = await store.save(record, draft.original, {editorSave:true, rememberTarget:!!draft.picker, noteImages:draft.images});
+          bindSaved(next);
+          committed = true;
+          await store.refreshSaved(next);
+          draft.refreshPending = false;
+        } else {
+          releaseImages(draft);
+          try { sessionStorage.removeItem(draft.key); } catch (_) {}
+        }
+        const saved = draft.original;
+        state.textContent = newTaskSaved ? tr('已保存，尚未发送。') : tr('已保存到本地文件'); state.dataset.state = 'saved';
         if (sessionMode && saved.kind === 'request') {
           state.textContent = tr('已保存，正在提交任务……');
           draft.failedRevision=null; draft.picker?.clearIssue();
@@ -942,17 +1012,35 @@
         }
         // The fixed footer already reports the completed disk write.
       } catch (error) {
+        if (error.pendingWrite || current.pendingWrite) {
+          if (error.pendingWrite) {
+            current.pendingWrite = error.pendingWrite;
+            for (const [name, handle] of error.copies) current.images.get(name).priorCopy = handle;
+          }
+          storeDraft();
+          if (!error.pendingWrite) state.textContent += ' ' + error.message;
+          return;
+        }
+        if (committed && current.refreshPending) {
+          state.textContent = current.kind === 'request'
+            ? tr('已保存，未发送。列表刷新失败，请点击“保存”重新核对。')
+            : tr('已保存。列表刷新失败，请点击“保存”重新核对。');
+          state.dataset.state = 'error';
+          if (error.message) state.textContent += ' ' + error.message;
+          return;
+        }
         if (error.unconfirmed) {
           current.unconfirmed=error.unconfirmed;
           state.textContent=error.message;
           state.dataset.state='error';
           return;
         }
-        state.textContent = committed ? tr`留言已保存，任务未提交：${error.message}` : tr`${message(error)}（尚未保存）`; state.dataset.state = 'error';
+        state.textContent = committed ? tr`已保存，未发送。${error.message}` : tr`${message(error)}（尚未保存）`; state.dataset.state = 'error';
         if (connections && error.code === 'SERVICE_OFFLINE') connections.hidden = false;
         if (error.routeError) draft.picker?.report(error.routeError);
       }
       finally {
+        refreshEditorConnection();
         saving=false; save.disabled=false; input.disabled=false;
         if (draft?.picker) draft.picker.root.inert=!!draft.targetPending;
         updateProcessButton();
@@ -1065,20 +1153,79 @@
       return assistantTaskInfo(record);
     }
     async function withdrawRecord(record, origin) {
-      const note = record.kind === 'note';
-      if (!await globalThis.ResearchDismiss.confirm(note ? tr('删除这条笔记？') : tr('撤回这条 AI 留言？'), origin, note ? tr('删除') : tr('撤回'), {removal: true})) return;
-      try { await store.save({...record, deleted: true}, record); notify(tr('记录已移出显示列表。'), {origin}); }
-      catch (error) { notify(message(error), {error: true, origin}); }
+      if (record.kind === 'note') return deleteNote(record, origin);
+      return deleteTask(record, origin, {withdraw: true});
+    }
+    // Deletion is a visibility change, local to the private note. Keep neither
+    // a second copy of the body nor a preview in shared workspace history.
+    function noteDeletionHistory(record) {
+      const rows = record.deletion_history === undefined ? [] : record.deletion_history;
+      const ids = new Set();
+      const validDate = value => typeof value === 'string' && /^\d{4}-\d\d-\d\d/.test(value) && Number.isFinite(Date.parse(value));
+      if (!Array.isArray(rows) || !rows.every((row, index) => {
+        if (row?.kind !== 'note-delete' || row.project !== record.project_id || row.nodeId !== record.node_id ||
+            row.data?.noteId !== record.id || !Number.isSafeInteger(row.data.revision) ||
+            row.data.revision < 1 || row.data.revision > record.revision ||
+            typeof row.id !== 'string' || !/^[a-z0-9-]{8,80}$/i.test(row.id) || ids.has(row.id) || !validDate(row.date) ||
+            (index > 0 && !row.undone) || (row.undone !== undefined && !validDate(row.undone))) return false;
+        ids.add(row.id);
+        return true;
+      })) return null;
+      if (record.deleted !== undefined && typeof record.deleted !== 'boolean') return null;
+      if (rows.length && !rows[0].undone) return currentNoteDeletion(record, rows[0]) ? rows : null;
+      return record.deletion_id === undefined && !(rows.length && record.deleted) ? rows : null;
+    }
+    function currentNoteDeletion(record, row) {
+      // A later deletion supersedes older redo actions even if the body never changed.
+      return record && record.deletion_history?.[0]?.id === row.id && row.data.revision === record.revision &&
+        (row.undone ? record.deleted === false && !record.deletion_id :
+          record.deleted === true && record.deletion_id === row.id);
+    }
+    const deletingNotes = new Set();
+    async function deleteNote(record, origin) {
+      if (!await ResearchDismiss.confirm(tr('删除这条笔记？可在「修改记录」中撤销。'), origin, tr('删除'), {removal: true})) return;
+      if (deletingNotes.has(record.id)) return;
+      deletingNotes.add(record.id);
+      try {
+        const previous = noteDeletionHistory(record);
+        if (!store.ready || store.loadedDirectory !== store.directory || !previous || record.deleted)
+          throw new Error(tr('笔记或修改记录已变化，请重新核对。'));
+        const history = changeHistory.record(previous, {kind: 'note-delete', project: record.project_id,
+          nodeId: record.node_id, title: nodes.get(record.node_id)?.title || record.node_id,
+          data: {noteId: record.id, revision: record.revision}});
+        await store.save({...record, deleted: true, deletion_id: history[0].id, deletion_history: history}, record, {preserveRevision: true});
+        notify(tr('笔记已删除，可在「修改记录」中撤销。'), {origin});
+      } catch (error) {
+        await store.refresh().catch(() => {});
+        notify(tr`删除未完成。${error.message}`, {error: true, origin});
+      } finally { deletingNotes.delete(record.id); }
+    }
+    async function applyNoteDeletion(entry, {redo}) {
+      const record = store.records.find(r => r.kind === 'note' && r.id === entry.data.noteId);
+      const history = record && noteDeletionHistory(record);
+      const latest = history?.[0];
+      if (!store.ready || store.loadedDirectory !== store.directory || !latest || latest.id !== entry.id ||
+          latest.undone !== entry.undone || Boolean(latest.undone) !== redo || !currentNoteDeletion(record, latest))
+        throw new Error(tr('笔记或修改记录已变化，请重新核对。'));
+      const matches = row => row.id === entry.id;
+      const next = {...record, deleted: redo, deletion_history:
+        redo ? changeHistory.markRedone(history, matches) : changeHistory.markUndone(history, matches)};
+      if (redo) next.deletion_id = entry.id;
+      else delete next.deletion_id;
+      // save checks the full displayed record against disk, including edits by other windows.
+      try { await store.save(next, record, {preserveRevision: true}); }
+      catch (error) { await store.refresh().catch(() => {}); throw error; }
     }
     function taskDeletionHistory(record) {
       if (record?.kind !== 'request' || !Array.isArray(record.deletion_history)) return [];
       return record.deletion_history.filter(row => row?.kind === 'task-delete' && typeof row.date === 'string' && row.data?.requestId === record.id);
     }
-    async function deleteTask(record, origin) {
+    async function deleteTask(record, origin, {withdraw = false} = {}) {
       const active = store.claimFor(record)?.status === 'active' || runner.hasActiveTask(record.id);
-      const question = tr('删除这条 AI 任务？可在「修改记录」撤销，已有回执和 App 对话会保留。') +
+      const question = (withdraw ? tr('撤回这条 AI 任务？可在「修改记录」撤销，已有回执和 App 对话会保留。') :
+        tr('删除这条 AI 任务？可在「修改记录」撤销，已有回执和 App 对话会保留。')) +
         (active ? tr('网页中正在处理该任务的批次会中断。') : '');
-      if (!await globalThis.ResearchDismiss.confirm(question, origin, tr('删除'), {removal: true})) return;
+      if (!await globalThis.ResearchDismiss.confirm(question, origin, withdraw ? tr('撤回') : tr('删除'), {removal: true})) return;
       if (deletingTasks.has(record.id)) return;
       deletingTasks.add(record.id);
       try {
@@ -1086,9 +1233,13 @@
           nodeId: record.node_id, title: record.node_title || nodes.get(record.node_id)?.title || 'AI 任务',
           description: record.body.trim().split('\n')[0].slice(0, 80), data: {requestId: record.id, revision: record.revision}});
         await store.save({...record, deleted: true, deletion_id: history[0].id, deletion_history: history}, record, {preserveRevision: true});
-        notify(tr('任务已删除，可从「修改记录」恢复。'), {origin});
+        notify(withdraw ? tr('任务已撤回，可从「修改记录」恢复。') : tr('任务已删除，可从「修改记录」恢复。'), {origin});
       }
-      catch (error) { notify(tr`删除未完成。${error.message}`, {error: true, origin}); }
+      catch (error) {
+        const result = error.taskVisibilitySaved || error.taskVisibilityUnknown ? error.message :
+          withdraw ? tr('撤回未完成。') + error.message : tr`删除未完成。${error.message}`;
+        notify(result, {error: true, origin});
+      }
       finally { deletingTasks.delete(record.id); }
     }
     async function applyTaskDeletion(entry, {redo}) {
@@ -1251,7 +1402,7 @@
       const terminal = result?.status === 'done' || blocked;
       let state = record.kind === 'note' ? tr('笔记') : ({done: tr('已处理'), working: tr('处理中')}[result?.status] || tr('待处理'));
       if (blocked) state = {failed: tr('处理失败'), stopped: tr('已停止')}[continuation?.status] || tr('待接续');
-      if (!terminal && claim?.status === 'active') state = matching ? tr('已认领') : tr('留言已更新，待交接');
+      if (!terminal && claim?.status === 'active') state = matching ? tr('已认领') : tr('任务已更新，待交接');
       if (!terminal && matching && claim?.status === 'released') state = tr('待接手');
       recordCards.set(details, {record, threadId: result?.thread_id});
       const summary = el('summary', '', state);
@@ -1395,7 +1546,7 @@
       } else {
         const placeholder = el('details', 'comment-group');
         placeholder.dataset.commentGroup = tr('我的笔记');
-        placeholder.append(el('summary', '', tr('我的笔记')), el('p', 'comment-help', tr('连接') + tr.brand() + tr('目录后可查看我的笔记。')));
+        placeholder.append(el('summary', '', tr('我的笔记')), el('p', 'comment-help', tr`连接${tr.pageFolder()}后可查看我的笔记。`));
         section.append(placeholder);
       }
       const actions = el('div', 'comment-quick-actions');
@@ -1409,12 +1560,14 @@
       if (store.ready) {
         if (dialogues.loaded() && store.loadedDirectory===store.directory) records.dataset.loaded='true';
         records.append(...dialogues.sections(node,group));
-      } else records.append(el('p', 'comment-help', tr`连接${tr.brand()}目录后可查看本节点的 AI 任务记录。`));
+      } else records.append(el('p', 'comment-help', tr`连接${tr.pageFolder()}后可查看本节点的 AI 任务记录。`));
       return records;
     }
     async function connect(reselect = false) {
       try { await store.connect(reselect); fillManager(); notify(tr('本地文件已连接。')); }
-      catch (error) { notify(message(error), {error: true}); }
+      catch (error) {
+        notify(message(error, false), {error: error.name !== 'AbortError'});
+      }
     }
     const scrollableRecord = '.comment-record, [data-history-id]';
     const viewSectionKey = item => item.dataset.recordId || item.dataset.historyId || item.dataset.commentGroup || item.dataset.recordSection;
@@ -1482,11 +1635,41 @@
         claim.edit_input.project_id === row.project && !claim.read_only;
     }
     let historyActionPending = false;
+    function historyText({kind, project, title, description, data}) {
+      // Saved titles and descriptions can contain UI text or delimiters.
+      if (kind === 'base-confirm' && Number.isSafeInteger(data?.revision) && data.revision > 0) {
+        if (!Object.hasOwn(data, 'review_title') && title === '基础正文 v' + data.revision)
+          title = tr('基础正文 v') + data.revision;
+        if (!data.review_node && !data.review_all && Array.isArray(data.changes)) {
+          const n = data.changes.length;
+          if (description === `采纳 ${n} 项修改`)
+            description = n === 1 ? tr('采纳 1 项修改') : tr`采纳 ${n} 项修改`;
+        }
+      } else if (kind === 'transfer' && data?.source && data.destination === project && data.source !== project) {
+        const from = nodes.get(data.source)?.title, to = nodes.get(project)?.title;
+        if (from && to && description === `从「${from}」移到「${to}」`)
+          description = tr`从「${from}」移到「${to}」`;
+      } else if (kind === 'trash' && data?.trashId && data.entry?.id === data.trashId && Array.isArray(data.entry.node_ids)) {
+        const n = data.entry.node_ids.length;
+        if (description === `共 ${n} 个节点`) description = tr`共 ${n} 个节点`;
+      } else if (kind === 'project-trash' && data?.trashId && description === '从舰桥移除项目，研究文件夹保留在原处') {
+        description = tr('从舰桥移除项目，研究文件夹保留在原处');
+      }
+      return {title, description};
+    }
     function fillHistory(body, header) {
       const taskHistory = store.records.flatMap(taskDeletionHistory);
+      const notes = new Map();
+      const noteHistory = [];
+      if (store.ready && store.loadedDirectory === store.directory) {
+        for (const record of store.records) if (record.kind === 'note' && record.deletion_history) {
+          notes.set(record.id, record);
+          for (const row of noteDeletionHistory(record) || []) noteHistory.push(row);
+        }
+      }
       const research = data.projects.flatMap(p => (store.ready && store.researchHistory?.[p.root_id]) || p.research_history || []);
       const workspaceHistory = historyEntries();
-      const events = [...workspaceHistory, ...taskHistory, ...(store.confirmationHistory || []), ...research];
+      const events = [...workspaceHistory, ...taskHistory, ...noteHistory, ...(store.confirmationHistory || []), ...research];
       const savedEdits = store.ready ? nodeEditor.legacyHistory(new Set(events.filter(row => row.kind === 'edit').map(row => row.nodeId))) : [];
       const records = [...events, ...savedEdits].filter(row=>row.kind==='project-trash' ||
         (!archived.has(row.project) && !(row.kind==='transfer' && archived.has(row.data.source))));
@@ -1498,13 +1681,13 @@
       let source = store.ready ? '' : tr('连接目录后可查看已保存的修改记录。');
       if (!store.ready && research.length) source = workspaceHistory.length ?
         tr('当前显示此 HTML 内嵌的研究更新和本浏览器保留的旧修改记录。') : tr('当前显示此 HTML 内嵌的研究更新。连接目录后可查看完整修改记录。');
-      else if (store.workbench || taskHistory.length || savedEdits.length || store.ready && research.length) source = tr`以下修改记录来自${tr.brand()}目录。`;
+      else if (store.workbench || taskHistory.length || noteHistory.length || savedEdits.length || store.ready && research.length) source = tr`以下修改记录来自${tr.brand()}目录。`;
       else if (events.length) source = tr('当前显示本浏览器保留的旧修改记录。');
       if (source) body.append(el('p', 'comment-help', source));
       const recent = el('div', 'change-history'); recent.dataset.historyAge = 'recent';
       const older = el('div', 'change-history'); older.dataset.historyAge = 'older';
       const cutoff = Date.now() - 24 * 60 * 60 * 1000;
-      const labels = {research:tr('研究更新'),'base-confirm':tr('确认变更'),layout: tr('调整节点结构'), paste:tr('粘贴节点'), transfer: tr('跨项目移动'), 'project-trash':tr('移除项目'), trash: tr('移入回收站'), edit: tr('修改节点详情'), review: tr('确认变更'), 'task-delete': tr('删除 AI 任务'), 'saved-edit': tr('已有详情修改')};
+      const labels = {research:tr('研究更新'),'base-confirm':tr('确认变更'),layout: tr('调整节点结构'), paste:tr('粘贴节点'), transfer: tr('跨项目移动'), 'project-trash':tr('移除项目'), trash: tr('移入回收站'), edit: tr('修改节点详情'), review: tr('确认变更'), 'task-delete': tr('删除 AI 任务'), 'note-delete': tr('删除笔记'), 'saved-edit': tr('已有详情修改')};
       const fieldNames = new Map(ResearchReview.fields.map(([key, label]) => [key, label]));
       fieldNames.set('@exists',tr('节点'));
       const visible = records.filter(row => !historyProject || row.project === historyProject || (row.kind === 'transfer' && row.data.source === historyProject))
@@ -1524,19 +1707,32 @@
         const project = nodes.get(row.project)?.title || archived.get(row.project)?.title || row.project;
         const stamp = Date.parse(row.date);
         const time = Number.isFinite(stamp) ? new Date(stamp).toLocaleString('zh-CN', {hour12: false}) : tr('时间未知');
-        const description = row.kind==='paste' ? tr(row.description) : row.kind === 'research' ? row.fields.map(f => fieldNames.get(f) || f).join('、') : row.description;
+        const separator = document.documentElement.lang === 'en' ? ', ' : '、';
+        const display = historyText(row);
+        const description = row.kind==='paste' ? tr(row.description) :
+          row.kind === 'research' ? row.fields.map(f => fieldNames.get(f) || f).join(separator) :
+          ['edit','saved-edit'].includes(row.kind) && row.description ? row.description.split('、').map(label=>tr(label)).join(separator) : display.description;
         const request = row.kind === 'task-delete' && store.records.find(record => record.kind === 'request' &&
           record.id === row.data.requestId && record.revision === row.data.revision);
-        if (request) {
-          const view = el('details','history-task');
+        const note = row.kind === 'note-delete' && notes.get(row.data.noteId);
+        const staleNote = row.kind === 'note-delete' && !currentNoteDeletion(note, row);
+        if (staleNote) {
+          item.append(el('p', 'history-entry-description', tr('笔记后来有改动，此记录仅供查看。')));
+        } else if (request || note) {
+          // note-record keeps both the private summary and its expanded Markdown out of assistant controls.
+          const record = request || note;
+          const view = el('details', note ? 'history-task note-record' : 'history-task');
           view.dataset.recordSection = row.id;
-          view.append(el('summary','history-entry-description',description || tr('任务')));
+          const firstLine = note && note.body.trimStart().split('\n', 1)[0];
+          const caption = note ? (firstLine.includes('![') ? tr('含图片的笔记') : firstLine.slice(0, 80) || tr('笔记')) :
+            (description || tr('任务'));
+          view.append(el('summary','history-entry-description',caption));
           view.addEventListener('toggle', () => {
-            if (view.open && view.childElementCount === 1) view.append(recordBody(request,request.node_id,true));
+            if (view.open && view.childElementCount === 1) view.append(recordBody(record,record.node_id,true));
           });
           item.append(view);
         } else if (description) item.append(el('p', 'history-entry-description', description));
-        item.append(el('p', 'comment-help history-entry-meta', [row.title, project, row.undone && tr('已撤销')].filter(Boolean).join(' · ')));
+        item.append(el('p', 'comment-help history-entry-meta', [display.title, project, row.undone && tr('已撤销')].filter(Boolean).join(' · ')));
         const footer = el('div', 'history-entry-footer');
         const timestamp = el('time', 'comment-help history-entry-time', time);
         if (row.recovered) timestamp.title = tr('从正式回执恢复，显示回执时间');
@@ -1561,9 +1757,9 @@
               if (manager.open && managerScope?.kind === 'edits') fillManager();
             }
           });
-          if (row.kind === 'paste' || row.kind === 'project-trash' || row.kind === 'research' || row.kind === 'task-delete' || row.kind === 'base-confirm' && !row.data.review_node && !row.data.review_all) action.disabled = label === tr('撤销') ? Boolean(row.undone) : !row.undone;
-          if (historyActionPending) action.disabled = true;
-          action.setAttribute('aria-label', `${label}${labels[row.kind]} ${row.title}`);
+          if (row.kind === 'paste' || row.kind === 'project-trash' || row.kind === 'research' || row.kind === 'task-delete' || row.kind === 'note-delete' || row.kind === 'base-confirm' && !row.data.review_node && !row.data.review_all) action.disabled = label === tr('撤销') ? Boolean(row.undone) : !row.undone;
+          if (staleNote || historyActionPending) action.disabled = true;
+          action.setAttribute('aria-label', `${label}${labels[row.kind]} ${display.title}`);
           actions.append(action);
         }
         if (actions.childElementCount) footer.append(actions);
@@ -1592,13 +1788,19 @@
       const header = el('div', 'comment-dialog-header'); header.append(el('h2', '', title));
       const body = el('div', 'dialog-body'); manager.append(header, body);
       const controls = el('div', 'comment-manager-controls');
-      if (scopedNode && store.ready) controls.append(button(managerScope.kind === 'note' ? tr('＋ 添加笔记') : tr('＋ 新增 AI 留言'), 'comment-primary', () => openEditor(managerScope.nodeId, managerScope.kind)));
-      else controls.append(button(store.ready ? tr('更换目录') : (store.rememberedDirectory ? tr('重新授权目录') : tr`连接${tr.brand()}目录`), 'comment-primary', () => connect(store.ready)));
+      if (scopedNode && store.ready) controls.append(button(managerScope.kind === 'note' ? tr('＋ 添加笔记') : tr('＋ 添加 AI 任务'), 'comment-primary', () => openEditor(managerScope.nodeId, managerScope.kind)));
+      else controls.append(button(store.ready ? tr('更换目录') : (store.rememberedDirectory ? tr('重新授权目录') : tr('连接目录')), 'comment-primary', () => connect(store.ready)));
       if (store.rememberedDirectory && !store.ready) controls.append(button(tr('选择其他目录'), 'toolbar-button', () => connect(true)));
-      if (store.ready) controls.append(button(tr('刷新记录'), 'toolbar-button', async () => { try { await store.refresh(); fillManager(); notify(tr('记录已更新。')); } catch (error) { notify(message(error), {error: true}); } }));
+      if (store.ready) controls.append(button(tr('刷新记录'), 'toolbar-button', async () => {
+        try { await store.refresh(); fillManager(); notify(tr('记录已更新。')); }
+        catch (error) { notify(tr('刷新记录失败。') + (error.message || String(error)), {error: true}); }
+      }));
       body.append(controls);
-      if (kind !== 'edits') body.append(el('p', 'comment-help', store.ready ? tr`已连接：${store.rememberedDirectory.name}。返回本页面时会读取 AI 的最新处理结果。` : tr`请选择当前 HTML 所在的${tr.brand()}文件夹。`));
-      const message = el('p', 'comment-save-state', store.warnings.join(tr('；'))); message.id = 'interaction-message'; message.setAttribute('role', 'status'); body.append(message);
+      if (!store.ready) body.append(el('p', 'comment-help', tr.folderPrompt()));
+      else if (kind === 'note') body.append(el('p', 'comment-help', tr`已连接：${store.rememberedDirectory.name}。`));
+      else if (kind !== 'edits') body.append(el('p', 'comment-help', tr`已连接：${store.rememberedDirectory.name}。返回本页面时会读取 AI 的最新处理结果。`));
+      const warnings = el('p', 'comment-save-state', store.warnings.join(tr('；')));
+      warnings.id = 'interaction-message'; warnings.setAttribute('role', 'status'); body.append(warnings);
       if (store.ready) {
         const filter = managerScope?.nodeId ? {nodeId: managerScope.nodeId} : {};
         if (kind === 'note') body.append(group(tr('我的笔记'), store.list({...filter, kind: 'note'}), !scopedNode, true));
@@ -1620,7 +1822,7 @@
       }, 'agent-record-filter'));
       const filter = taskRecordProject ? {projectId: taskRecordProject} : {};
       if (store.ready) host.append(...taskGroups(filter, true));
-      else host.append(el('p', 'comment-help', tr`连接${tr.brand()}目录后显示已保存的任务与处理结果。`));
+      else host.append(el('p', 'comment-help', tr('连接目录后显示已保存的任务与处理结果。')));
       restoreManagerView(saved, host);
     }
     function showManager(scope = {kind: 'note'}) {
@@ -1752,12 +1954,13 @@
       back.hidden = true;
       const add = menuItem(aiMenu, tr('添加'), () => openEditor(nodeId, 'request'));
       add.dataset.assistantAction='add-task';
-      const process = menuItem(aiMenu, tr('处理'), async () => {
+      const process = menuItem(aiMenu, tr('全部发送'), async () => {
         closeMenu();
         if (nodeEditor.busy() && !await finishDetailsBeforeTask()) return;
         await runner.start(nodeId);
       });
       process.dataset.agentAction = 'tasks';
+      process.title = tr('发送当前节点下的待处理任务');
       const records = menuItem(aiMenu, tr('记录'), () => { closeMenu(); showNodeRecords(nodeId); });
       const key = el('kbd', 'context-menu-key', 'R');
       key.setAttribute('aria-hidden', 'true'); records.setAttribute('aria-keyshortcuts', 'R');
@@ -1917,7 +2120,7 @@
       }
       if (focus) effortMenu.focus({preventScroll: true});
       const modelKey = JSON.stringify(['helm-menu-model-v1', document.documentElement.dataset.workspaceId, location.pathname, trigger.dataset.agentAction]);
-      let override = '', request = 0;
+      let override = '', request = 0, disconnected = false;
       if (hasModel) {
         try { override = localStorage.getItem(modelKey) || ''; } catch (_) { /* Session only. */ }
       }
@@ -1928,6 +2131,22 @@
           else localStorage.removeItem(modelKey);
         } catch (_) { /* Still usable for this launch. */ }
         loadChoices();
+      }
+      function showOffline() {
+        disconnected = true;
+        let message = effortMenu.querySelector('.effort-offline');
+        if (!message) {
+          const [before, label, after] = tr('请先连接[本机 AI 服务]。').split(/\[|\]/);
+          message = el('p', 'context-submenu-help effort-offline');
+          message.setAttribute('role', 'alert');
+          const link = button(label, 'effort-connect', () => { closeMenu(); showConnections(); });
+          link.setAttribute('role', 'menuitem');
+          message.append(before, link, after);
+          effortMenu.append(message);
+          positionChoices();
+        }
+        if (message.getBoundingClientRect().bottom > effortMenu.getBoundingClientRect().bottom)
+          effortMenu.scrollTop = effortMenu.scrollHeight;
       }
       async function loadChoices() {
         const reading = ++request;
@@ -1949,21 +2168,28 @@
           const restorePicker = picker && picker === document.activeElement;
           const open = picker?.getAttribute('aria-expanded') === 'true';
           effortMenu.replaceChildren(back);
+          const directory = store.directory;
+          let checking = false;
           renderEffortChoices(options, trigger.dataset.agentAction, async (value, model) => {
+            if (checking || !current()) return;
+            checking = true;
+            const live = await runner.menuService();
+            checking = false;
             if (!current()) return;
+            if (!live) { showOffline(); return; }
+            // Reconnecting must not turn a stale menu into permission to send.
+            if (disconnected || !options.online || live !== options.serviceInstance || directory !== store.directory) {
+              closeMenu();
+              notify(disconnected || !options.online ? tr('服务已连接，请重新打开菜单核对推理强度。') :
+                tr('AI 服务或设置已变化。请重新打开菜单核对后启动。'), {error:true});
+              return;
+            }
             closeMenu();
             if (assistant) return webAssistant.start({...options, modelOverride: override}, value);
             if (nodeEditor.busy() && !await finishDetailsBeforeTask()) return;
-            // Recheck the displayed model even for the inherited level. An
-            // offline menu must not silently start after reconnecting.
-            const settings = {effort: value, effortModel: options.online ? model : null};
+            const settings = {effort: value, effortModel: model};
             runner.optimize(nodeId, {...settings, model: override || undefined, serviceInstance: options.serviceInstance});
           }, override, changeModel);
-          if (!options.online) {
-            effortMenu.append(el('p', 'context-submenu-help', tr('连接本机服务后可选择具体档位。')));
-            const connect = button(tr('查看连接状态'), 'context-menu-item', () => { closeMenu(); showConnections(); });
-            connect.setAttribute('role', 'menuitem'); effortMenu.append(connect);
-          }
           positionChoices();
           const next = effortMenu.querySelector('.refinement-model');
           if (open && !next.disabled) next.click();
@@ -2139,7 +2365,8 @@
         await applyPaste(null,false,{target,source,project,origin,branch});
         notify(tr('粘贴完成。可撤销本次粘贴。'));
       } catch (error) {
-        notify(error.name==='AbortError' ? tr('已取消粘贴。') : tr('未能完成粘贴。')+error.message,{error:true});
+        notify(error.pasteCommitted || error.pasteUnknown ? error.message :
+          error.name==='AbortError' ? tr('已取消粘贴。') : tr('未能完成粘贴。')+error.message,{error:true});
       }
     }
     function openPasteMenu(target,trigger,focus,canvasProject) {
@@ -2189,7 +2416,7 @@
       const actions = nodeId ? [
         [tr('重命名'), () => { closeMenu(); startRename(nodeId, focusTarget); }],
         [tr('编辑'), () => { closeMenu(); nodeEditor.open(nodeId); }],
-        [tr('设置标签'), () => { closeMenu(true); workStatus.open(nodeId); }],
+        [tr('设置标签'), () => { closeMenu(true); if (canEditTags()) workStatus.open(nodeId); else notify(tr('请先完成当前节点编辑。'), {error:true}); }],
         [tr('添加笔记'), () => openEditor(nodeId, 'note')],
         null, [tr('AI任务'), event => openAiMenu(nodeId, event.currentTarget, true)]
       ] : [
@@ -2220,7 +2447,7 @@
         const item = menuItem(menu, text, action);
         if (text === tr('重命名') && focusTarget.closest('.project-card')) appendProjectLocator(nodeId);
         if (!nodeId && text === tr('刷新')) item.dataset.assistantRefresh = '';
-        if (text===tr('设置标签')) item.dataset.assistantAction='set-tags';
+        if (text===tr('设置标签')) { item.dataset.assistantAction='set-tags'; item.disabled=!canEditTags(); }
         if (text === tr('AI任务')) item.dataset.assistantAction='ai-tasks';
         if (text === tr('AI任务')) bindSubmenu(item, aiMenu, item => openAiMenu(nodeId, item));
         else if (text===tr('复制')) {
@@ -2344,7 +2571,7 @@
       closeMenu(); menu.replaceChildren();
       const note = record?.kind === 'note';
       if (!note && record && nodes.has(record.node_id)) menuItem(menu, tr('在节点中打开'), () => openTaskInNode(card, record));
-      else if (job?.node_id) menuItem(menu, tr('查看节点留言'), () => {
+      else if (job?.node_id) menuItem(menu, tr('查看本节点任务记录'), () => {
         closeMenu(); runner.close(); showManager({nodeId: job.node_id, kind: 'request'});
       });
       if (!note && openApp) {
@@ -2386,11 +2613,17 @@
     function openRelatedFilesMenu(target, x, y, keyboard = false) {
       const detail = target.closest('#detail-content');
       if (!detail || target.closest('input,textarea,select,[contenteditable],.source-excerpt') || (!keyboard && target.closest('a[href]'))) return false;
-      const materials = target.closest('#detail-panel-materials') ||
-        (target === detail && detail.dataset.detailTab === 'materials' && detail.querySelector('#detail-panel-materials'));
-      const empty = !detail.querySelector('#detail-sources .source-card');
-      if (target.closest('#background-files') ||
-          (!materials && !(empty && (target === detail || target.closest('.detail-title,.detail-summary'))))) return false;
+      if (target.closest('#background-files')) return false;
+      // The side padding and the space below a short list belong to the
+      // scroll container. Its header and sticky tab strip are outside the list.
+      let materials = target.closest('#detail-panel-materials:not([hidden])');
+      if (target === detail && detail.dataset.detailTab === 'materials' && !keyboard) {
+        const tabs = detail.querySelector('#detail-tabs');
+        const left = detail.getBoundingClientRect().left + detail.clientLeft;
+        if (tabs && y >= tabs.getBoundingClientRect().bottom && x >= left && x < left + detail.clientWidth)
+          materials = detail.querySelector('#detail-panel-materials:not([hidden])');
+      }
+      if (!materials) return false;
       const card = target.closest('.source-card'), entryId = detail.dataset.nodeId;
       closeMenu(); menu.replaceChildren(); menu.dataset.relatedFiles = '';
       const change = (id, folder = false) => {
@@ -2398,7 +2631,7 @@
         showMaterials();
         nodeEditor.changeRelatedFiles(entryId, id, folder);
       };
-      menuItem(menu, tr('添加相关文件'), () => change(null));
+      menuItem(menu, tr('添加材料'), () => change(null));
       menuItem(menu, tr('添加文件夹'), () => change(null, true));
         if (card && nodeEditor.canRemoveFile(card.dataset.sourceId)) {
           const unlink = menuItem(menu, card.dataset.kind === 'folder' ? tr('解除文件夹关联') : tr('解除文件关联'), () => change(card.dataset.sourceId));
@@ -2485,7 +2718,7 @@
     window.addEventListener('resize', () => closeMenu());
     document.addEventListener('scroll', event => { if (!menu.contains(event.target)) closeMenu(); }, true);
     window.addEventListener('blur', () => closeMenu());
-    window.addEventListener('focus', async () => { if (store.ready && !saving && !rename.busy() && !nodeEditor.busy() && !nodeCreator.busy() && !nodeTrash.busy() && !workStatus.busy()) { try { await store.refresh(); } catch (_) { notify(tr('互动记录读取失败，请重新连接或刷新留言。'), {error: true}); } } });
+    window.addEventListener('focus', async () => { if (store.ready && !saving && !rename.busy() && !nodeEditor.busy() && !nodeCreator.busy() && !nodeTrash.busy() && !workStatus.busy()) { try { await store.refresh(); } catch (_) { notify(tr('互动记录读取失败，请重新连接或刷新列表。'), {error: true}); } } });
     function decorate(scope = document) {
       const cards = scope.querySelectorAll('#graph-nodes > .tree-card,.outline-row');
       for (const card of cards) {
@@ -2522,7 +2755,7 @@
           control.dataset.kind = kind; control.setAttribute('aria-haspopup', 'dialog');
           control.setAttribute('aria-controls', 'comment-manager');
           control.setAttribute('aria-label', tr`${nodes.get(id).title}：查看${count}条${kind === 'note' ? tr('笔记') : tr('AI 待办')}${kind === 'request' && archived ? tr`，另有${archived}条已处理` : ''}`);
-          control.title = kind === 'note' ? tr('查看或编辑本节点笔记') : tr`查看或编辑本节点 AI 留言；${requests} 条待处理，${archived} 条已处理`;
+          control.title = kind === 'note' ? tr('查看或编辑本节点笔记') : tr`查看或编辑本节点 AI 任务；${requests} 条待处理，${archived} 条已处理`;
           actions.append(control);
         }
         // These buttons are siblings of the node's main button, never nested
@@ -2535,8 +2768,7 @@
       });
     }
     renderTaskRecords();
-    if (embeddedEdits.length) nodeEditor.apply();
-    if (embeddedWork.length) workStatus.apply();
+    nodeEditor.apply();
     references.sync();
     store.refreshPage = refreshPage;
     const storage = ResearchStorage.create({store, data, nodes, notify, busy: () => dirty || saving || pasting || changingProject ||
@@ -2551,12 +2783,14 @@
     return {store, refreshLanguage() {
         searchRecords = null;
         nodeEditor.refreshLanguage();
+        refreshFolderPrompts();
+        if (manager.open) fillManager();
         taskRecordsSignature = null;
         renderTaskRecords();
         nodeTrash.refresh();
         runner.refreshLanguage();
         renderConnections();
-        topButton.title = store.ready ? tr('点击管理笔记') : tr`连接${tr.brand()}目录后可保存笔记`;
+        topButton.title = store.ready ? tr('点击管理笔记') : tr`连接${tr.pageFolder()}后可保存笔记`;
       }, recordSearchEntries, rebaseEditor:nodeEditor.rebase, detailAddButton, notesSection, taskSection, decorate, markOutputsRead, openEditor, locateFile, canTrackMaterial: () => store.overviewRoot && store.materialServiceOnline(), bindRevert: reverter.bind, openTrash: nodeTrash.open, deleteMapNode, workControl: workStatus.control,
       startAssistant: (actions, view) => globalThis.ResearchAssistant?.start(store, {
         ...actions, ...storage.actions, paste:assistantPaste, link:assistantLink,
@@ -2577,7 +2811,7 @@
         const record = nodeEditor.recordFor(id);
         return record ? `interactions/node-edits/${record.node_id}.json` : undefined;
       },
-      applyPaste, clipboardKey, applyRecordedEdit: nodeEditor.applyRecordedEdit, applyTaskDeletion, restoreTrashedEntry: nodeTrash.restoreEntry, redoTrashEntry: nodeTrash.redoEntry,
+      applyPaste, clipboardKey, applyRecordedEdit: nodeEditor.applyRecordedEdit, applyTaskDeletion, applyNoteDeletion, restoreTrashedEntry: nodeTrash.restoreEntry, redoTrashEntry: nodeTrash.redoEntry,
       updateWorkspace: change => store.updateWorkspace(change),
       refreshHistory: () => { if (manager.open && managerScope?.kind === 'edits') fillManager(); },
       applyProjectTrash: (row,redo)=>changeProjectState(row.project,!redo,null,row),

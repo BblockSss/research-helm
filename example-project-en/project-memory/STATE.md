@@ -4,4 +4,4 @@ The map has two main branches, Feature Tour and Research Example. Research Examp
 
 Result 1 and Result 2 are generic names. To practice tracing findings back to materials, use [Data 1](../Folder-1/Data-1.csv) and [Data 2](../Folder-2/Data-2.csv), which give means of 4 and 5 respectively. These data are for practice only.
 
-Next, swap the two group sizes in Exploration 2, check the result and update the conclusion on the original node.
+Next, you can swap the two group sizes in Exploration 2, check the result and update the conclusion on the original node.

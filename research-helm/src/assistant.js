@@ -1,7 +1,7 @@
 (() => {
   'use strict';
   const controlSelector = 'button,a[href],summary,input,textarea,select,[role=button],[role=tab],[role=menuitem],[contenteditable=true]';
-  const contextSelector = '.tree-card,.outline-row,.project-card,.project-tab,.comment-record,.agent-job,.source-item,#detail-panel-materials,#detail-content:not(:has(#detail-sources .source-card)) :is(.detail-title,.detail-summary),[data-editor-insert],#map-viewport,#outline-viewport';
+  const contextSelector = '.tree-card,.outline-row,.project-card,.project-tab,.comment-record,.agent-job,.source-item,#detail-panel-materials,[data-editor-insert],#map-viewport,#outline-viewport';
   const identifier = /^[a-zA-Z0-9-]{1,100}$/;
   const browserControl = '[data-browser-input],input[type=file]';
   const refreshKey = 'research-atlas-assistant-refresh-v1';

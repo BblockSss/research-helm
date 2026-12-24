@@ -224,7 +224,7 @@
           if (error.recovery) reset();
           notes.hidden = true;
           summary.textContent = error.recovery ? tr('查看恢复说明') : tr('查看详情');
-          reasonText.textContent = error.detail;
+          reasonText.textContent = tr.service(error.detail, 'update-detail');
           details.open = details.hidden = false;
           message(reason, true);
         } else if (action === 'install' && error.redownload) {

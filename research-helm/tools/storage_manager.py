@@ -155,6 +155,31 @@ def day(date):
     return ''
 
 
+def valid_note_history(record):
+    rows = record.get('deletion_history', [])
+    if not isinstance(rows, list):
+        return False
+    seen = set()
+    for i, event in enumerate(rows):
+        if not isinstance(event, dict):
+            return False
+        data = event.get('data')
+        ident = event.get('id')
+        if (event.get('kind') != 'note-delete' or event.get('project') != record['project_id']
+                or event.get('nodeId') != record['node_id'] or not isinstance(ident, str)
+                or not re.fullmatch(ID, ident) or ident in seen or not day(event.get('date'))
+                or not isinstance(data, dict) or data.get('noteId') != record['id']
+                or type(data.get('revision')) is not int or not 1 <= data['revision'] <= record['revision']
+                or ('undone' in event and not day(event['undone'])) or (i and 'undone' not in event)):
+            return False
+        seen.add(ident)
+    if rows and 'undone' not in rows[0]:
+        return (record.get('deleted') and record.get('deletion_id') == rows[0]['id']
+                and rows[0]['data']['revision'] == record['revision'])
+    # Legacy deleted notes have no event and no recovery pointer.
+    return 'deletion_id' not in record and (not rows or not record.get('deleted'))
+
+
 def filters(args):
     require(isinstance(args, dict) and set(args) <= {'category', 'status', 'project', 'since', 'before', 'query', 'ids'},
             '筛选参数无效。')
@@ -247,12 +272,13 @@ class Inventory:
         require(regular(path.lstat()))
         return self.load(name)
 
-    def load(self, name):
+    def load(self, name, *, track=True):
         raw = (self.root / name).read_bytes()
         self.hashes[name] = digest(raw)
         self.lengths[name] = len(raw)
         value = parse(raw)
-        self.references(value)
+        if track:
+            self.references(value)
         return value
 
     def references(self, value):
@@ -358,6 +384,7 @@ class Inventory:
                         content=(event.get('description', ''), event['kind'], event.get('data', {})), kind=event['kind'])
 
     def collect_snapshots(self):
+        self.generated_confirmations = set()
         bases = safe_path(self.root, 'data/bases')
         for directory in sorted(bases.iterdir()):
             project = directory.name
@@ -383,9 +410,12 @@ class Inventory:
                     events[rev] = dict(bytes=size, tx=tx)
             for rev, event in events.items():
                 tx = event['tx']
-                self.add('history', f'confirm:{project}:{rev}', project, 'undone' if event.get('undone') else 'recorded',
-                         tx.get('date'), tx.get('review_title', f'确认 v{rev}'), event['bytes'],
-                         '确认、撤销及快照重放依据', kind='base-confirm', content=(tx['changes'],))
+                key = f'confirm:{project}:{rev}'
+                row = self.add('history', key, project, 'undone' if event.get('undone') else 'recorded',
+                               tx.get('date'), tx.get('review_title', f'确认 v{rev}'), event['bytes'],
+                               '确认、撤销及快照重放依据', kind='base-confirm', content=(tx['changes'],))
+                if row and 'review_title' not in tx:
+                    self.generated_confirmations.add(key)
 
             # Prove that omitted intermediate files can be replayed byte for byte.
             versions = {int(Path(n).stem[1:]): (n, s) for n, s in files(self.root, prefix.rstrip('/'))
@@ -439,10 +469,11 @@ class Inventory:
         related_history = {}
         for name, size in files(self.root, 'data/notes'):
             try:
-                r = self.load(name)
+                r = self.load(name, track=False)
             except (ValueError, UnicodeError):
                 r = {}
             if not all(isinstance(r.get(k), str) for k in ('id','node_id','project_id','body')):
+                self.references(r)
                 self.add('notes', 'file:' + Path(name).name, '', 'unknown', '', Path(name).name, size,
                          '无法核实笔记格式，保留原件')
                 continue
@@ -450,11 +481,25 @@ class Inventory:
             ok = (re.fullmatch(ID, ident) and name == 'data/notes/' + ident + '.json' and r.get('kind') == 'note'
                   and r.get('schema_version') == 1 and isinstance(r.get('body'), str)
                   and type(r.get('revision')) is int and r['revision'] > 0 and r.get('node_id')
-                  and type(r.get('deleted', False)) is bool)
+                  and type(r.get('deleted', False)) is bool and valid_note_history(r))
+            history = r.get('deletion_history', []) if ok else []
+            if history:
+                # Only the verified owner pointer is internal. All other references,
+                # including references inside unknown metadata, remain protective.
+                self.references({k:v for k,v in r.items() if k != 'deletion_history'})
+                for event in history:
+                    self.references(dict(event, data={k:v for k,v in event['data'].items() if k != 'noteId'}))
+                    amount = len(encode(event))
+                    size -= amount
+                    linked = self.event('note-history', event, amount, '随所属笔记一起清理，不能单独清除')
+                    if linked:
+                        related_history[linked['key']] = 'note:' + ident
+            else:
+                self.references(r)
             self.add('notes', 'note:' + ident, r['project_id'], 'deleted' if r.get('deleted') else 'saved',
                      r.get('updated_at'), r.get('node_title') or r['node_id'], size,
                      '' if ok else '笔记格式无法核实', content=(r['body'], r['node_id'], r.get('author', '')),
-                     targets=[name], excerpt=r['body'][:100])
+                     targets=[name], deletions=len(history), excerpt=r['body'][:100])
         bundles = defaultdict(dict)
         for folder in ('requests', 'results', 'claims'):
             for name, size in files(self.root, 'interactions/' + folder):
@@ -632,11 +677,11 @@ class Inventory:
                 row['reason'] = '其他内容仍引用记录文件'
             else:
                 self.changes.update(dict.fromkeys(targets))
-        # A task carries its deletion history. Never call that history 'retained'
-        # when the whole bundle is selected, or add its bytes to the release twice.
-        chosen = {row['key'] for row in self.rows if row['category'] == 'tasks' and not row['reason']}
+        # Notes and tasks carry their own history. Never call it 'retained'
+        # when the owner is selected, or add its bytes to the release twice.
+        chosen = {r['key'] for r in self.rows if r['category'] in ('notes', 'tasks') and not r['reason']}
         self.rows = [row for row in self.rows if self.related_history.get(row['key']) not in chosen]
-        self.plan_images(chosen)
+        self.plan_images({key for key in chosen if key.startswith('task:')})
         self.release = sum(self.lengths[n] - len(data or b'') for n, data in self.changes.items())
         self.rows.sort(key=lambda r: (not r['reason'], r['date'], r['key']), reverse=True)
         self.count = sum(not row['reason'] for row in self.rows)
@@ -769,6 +814,10 @@ class Service:
         require(op in ('summary', 'query', 'preview'), '未知存储操作。')
         plan = Inventory(root, payload)
         result = plan.result(op == 'summary')
+        if op == 'preview' and plan.generated_confirmations:
+            # Mark only display copies. A saved title may equal the generated fallback.
+            result['rows'] = [dict(row, generated_title=True) if row['key'] in plan.generated_confirmations else row
+                              for row in result['rows']]
         if op == 'preview' and plan.count:
             token = secrets.token_hex(32)
             with self.mutex:

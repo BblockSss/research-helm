@@ -37,6 +37,7 @@
   function bodyOf(node,ids,origin,nodeSources) {
     const body=ResearchNodeEditor.snapshot(node);
     body.status=status(node.status);
+    body.node_tags=ResearchWorkStatus.tagsOf(node).filter(tag=>!ResearchWorkStatus.workTags.includes(tag));
     const related=new Set(body.related_ids.map(key=>ids.get(key) || key));
     if (node.reference_to) related.add(node.reference_to);
     related.delete(ids.get(node.id));
@@ -130,8 +131,6 @@
         content[field]=keepImageLinks(content[field],origin);
       }
       records.push({...record,...content});
-      const extra_tags=ResearchWorkStatus.tagsOf(original).filter(tag=>!ResearchWorkStatus.workTags.includes(tag));
-      if (extra_tags.length) records.push({...common,kind:'work-status',node_id,base_work_status:'',work_status:'',extra_tags});
       for (const message of messages.get(original.id) || []) {
         const {kind,body,author}=message;
         records.push({...common,id:crypto.randomUUID(),kind,node_id,node_title:node.title,body,deleted:false,

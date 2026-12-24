@@ -377,7 +377,7 @@ def confirm(old, new, project, en, same):
     import ctypes
     text = (f'Project ID   {project}\n\nPrevious folder\n{old}\n\nSelected folder\n{new}\n\n' +
             ('' if same else 'The original folder ID could not be verified. Check the project carefully.\n') +
-            'Use this folder? This will not move or rename any files.' if en else
+            'Link to this folder? No files will be moved or renamed.' if en else
             f'项目编号   {project}\n\n原位置\n{old}\n\n新位置\n{new}\n\n' +
             ('' if same else '未能核对原文件夹编号，请仔细确认项目身份。\n') +
             '确认关联到这个文件夹吗？不会移动或重命名任何文件。')

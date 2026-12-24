@@ -264,6 +264,10 @@
     return folder.getFileHandle(parts.at(-1), {create});
   }
 
+  function imageImportError(describe) {
+    return Object.assign(Error(describe()), {describeImageImport: describe});
+  }
+
   async function ensureNodeImages(root, projectId, content) {
     let sourceDirectory;
     const checked = new Set();
@@ -277,13 +281,13 @@
       try {
         if ((await (await imageHandle(root, target)).getFile()).size) continue;
       } catch (error) { if (error.name !== 'NotFoundError') throw error; }
-      if (managed(parts)) throw new Error(tr('图片文件缺失，请用「插图」重新导入：') + key);
+      if (managed(parts)) throw imageImportError(() => tr('图片文件缺失，请用「插入图片」重新导入：') + key);
       if (!sourceDirectory) {
         const data = JSON.parse(document.getElementById('research-data').textContent);
         const project = data.projects.find(p => p.root_id === projectId);
         if (!project) throw new Error(tr('无法确定图片所属的研究项目。'));
         try { sourceDirectory = await window.showDirectoryPicker({mode: 'read', startIn: root.launcher ? undefined : root}); }
-        catch (error) { throw new Error(tr('复制插图需要读取研究项目目录。请重新保存并选择 ') + project.directory + tr('，或用「插图」导入图片。')); }
+        catch (error) { throw imageImportError(() => tr('复制插图需要读取研究项目目录。请重新保存并选择 ') + project.directory + tr('，或用「插入图片」导入图片。')); }
         if (sourceDirectory.name !== project.directory.split('/').at(-1)) throw new Error(tr('请选择研究项目目录：') + project.directory);
       }
       const file = await (await imageHandle(sourceDirectory, parts)).getFile();

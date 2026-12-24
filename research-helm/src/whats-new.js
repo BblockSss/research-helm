@@ -314,7 +314,8 @@
         }
         if (!parents.length) crumbs.append(el('span','',tr('当前项目 / 脑图全貌')));
         const tags = el('div','detail-tags');
-        tags.append(badge(evidenceStatus(node.status)), el('span','evidence-type',node.evidence_type));
+        ResearchWorkStatus.tagsOf(node).forEach(tag=>tags.append(badge(tag)));
+        tags.append(el('span','evidence-type',node.evidence_type));
         const body = el('div','detail-tab-panel');
         panel.append(crumbs, el('h2','detail-title',node.title),
           proseField(el('p','detail-summary',node.intro ?? node.summary)), tags, body);

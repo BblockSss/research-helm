@@ -12,11 +12,21 @@
     notes:['deleted','saved','unknown']
   };
   const kinds = {get layout() { return tr('层级'); }, get edit() { return tr('详情'); }, get transfer() { return tr('跨项目移动'); }, get trash() { return tr('移入回收站'); }, get 'project-trash'() { return tr('移除项目'); },
-    get 'base-confirm'() { return tr('确认变更'); }, get research() { return tr('研究提交'); }, get 'task-delete'() { return tr('任务删除'); }, get review() { return tr('确认'); }};
+    get 'base-confirm'() { return tr('确认变更'); }, get research() { return tr('研究提交'); }, get 'task-delete'() { return tr('任务删除'); }, get 'note-delete'() { return tr('笔记删除'); }, get review() { return tr('确认'); }};
   const guidance = () => tr('请先在网页点击「存储管理」连接本机服务，或双击本目录的「SetupOrRepair.cmd」。');
   function size(n) {
     const unit = Math.min(4, Math.floor(Math.log(Math.max(n,1)) / Math.log(1024)));
     return (n / 1024**unit).toFixed(unit ? 1 : 0) + ' ' + ['B','KiB','MiB','GiB','TiB'][unit];
+  }
+  function previewTitle(row) {
+    const match = /^(base|confirm):([A-Za-z0-9][A-Za-z0-9-]{0,119}):([1-9]\d{0,7})$/.exec(row.key);
+    if (!match || match[2] !== row.project) return row.title;
+    const revision = match[3];
+    if (match[1] === 'base' && row.category === 'snapshots' && row.kind == null &&
+        row.title === '基础快照 v' + revision) return tr`基础快照 v${revision}`;
+    if (match[1] === 'confirm' && row.category === 'history' && row.kind === 'base-confirm' &&
+        row.generated_title === true && row.title === '确认 v' + revision) return tr`确认 v${revision}`;
+    return row.title;
   }
   function el(tag, text, cls = '') {
     const item = document.createElement(tag);
@@ -237,7 +247,7 @@
         if (!store.ready || warned) return;
         const work = store.workbench?.history || [];
         const events = [work, store.confirmationHistory || [], ...Object.values(store.researchHistory || {})];
-        for (const r of store.records) if (r.deletion_history) events.push(r.deletion_history);
+        for (const r of store.records) if (Array.isArray(r.deletion_history)) events.push(r.deletion_history);
         const count = events.reduce((sum, group) => sum + group.length, 0);
         let bytes = 0;
         if (count < 10000) {
@@ -331,8 +341,8 @@
     }
     function describe(f) {
       return [categories[f.category] || tr('全部类别'), names[f.project] || f.project || tr('全部项目'),
-        statuses[f.status] || tr('全部状态'), f.since && f.since + tr(' 起'), f.before && f.before + tr(' 之前'),
-        f.query && tr('包含「') + f.query + '」', f.ids && tr('限定 ') + f.ids.length + tr(' 个编号')].filter(Boolean).join(' · ');
+        statuses[f.status] || tr('全部状态'), f.since && tr('{} 起', f.since), f.before && tr('{} 之前', f.before),
+        f.query && tr('包含「{}」', f.query), f.ids && tr('限定 ') + f.ids.length + tr(' 个编号')].filter(Boolean).join(' · ');
     }
     function page(rows, offset = 0) {
       const list = $('.storage-list'), controls = $('.storage-page');
@@ -348,9 +358,10 @@
         const item = el('article','','storage-row');
         const label = [categories[row.category], kinds[row.kind], statuses[row.status],
           names[row.project] || row.project, row.date || tr('日期未知'), size(row.bytes)].filter(Boolean);
+        if (row.category === 'notes' && row.deletions) label.push(tr`${row.deletions} 条删除历史`);
         if (row.category === 'tasks') label.push(tr`${row.receipts} 份回执 · ${row.deletions} 条删除历史`);
         item.append(el('strong', row.reason ? tr('保留 · ') + tr.service(row.reason) : tr('清理'),row.reason ? '' : 'storage-accent'),
-          el('span',label.join(' · ')), el('div',row.title + (row.excerpt ? ' — ' + row.excerpt : '')), el('small',row.key));
+          el('span',label.join(' · ')), el('div',previewTitle(row) + (row.excerpt ? ' — ' + row.excerpt : '')), el('small',row.key));
         if (row.images?.length) {
           const details = el('details');
           details.append(el('summary',tr`图片明细（${row.images.length}）`));
@@ -373,10 +384,10 @@
       $('section#storage-review h3').textContent = ai ? tr('助手申请清理，请核对本批') : tr('核对本批记录');
       $('.storage-criteria').textContent = describe(info.filters);
       const chosen = info.rows.filter(r => !r.reason);
-      const effects = {notes:tr('笔记永久移除'), tasks:tr('移除原文、全部版本回执、认领和删除历史，失去恢复入口'),
+      const effects = {notes:tr('永久移除所选笔记及其删除历史，无法恢复'), tasks:tr('移除原文、全部版本回执、认领和删除历史，失去恢复入口'),
         history:tr('所列修改不能再撤销或重做，保留当前正文与结构'), snapshots:tr('移除可重放的中间快照，保留确认日志')};
-      $('.storage-effects').textContent = [...new Set(chosen.map(r => effects[r.category]))].join('。') +
-        (chosen.length ? '。' : '') + tr('保留所有研究文件、项目文件夹和 App 对话。');
+      const sentences = [...new Set(chosen.map(r => effects[r.category])), tr('保留所有研究文件、项目文件夹和 App 对话。')];
+      $('.storage-effects').textContent = sentences.join(document.documentElement.lang === 'en' ? '. ' : '。');
       const images = info.task_images;
       if (images?.count || images?.kept) {
         $('.storage-effects').append(el('strong','\n' + tr`图片副本 · 清理 ${images.count} 张（${size(images.bytes)}） · 保留 ${images.kept} 张`),
