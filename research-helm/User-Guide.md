@@ -535,6 +535,8 @@ Both choices initially use **Use Global Settings**. This browser remembers the a
 
 Each launch creates a separate Codex conversation using the selected model and effort with the global approval setting. The assistant receives the [local assistant guide](OVERVIEW_ASSISTANT.md), confirms readiness and waits for your question. Research Helm sends no node content, notes or task records with this introduction. Project and editing conversations stay connected.
 
+Once the assistant is ready, Research Helm names the conversation `Helm AI Web Assistant · YYYY-MM-DD` using your computer’s local date at launch. Conversations started on the same day can share a name.
+
 Once the first turn finishes and the service releases that conversation, the initiating page tries to open it in Codex once. Your browser may ask for permission. If you need to open the same conversation manually, choose **Open in Codex** beside the map controls or above the list of projects. After a reload or an uncertain submission, the page can check the existing request without starting another conversation or opening the app automatically. If the assistant stops unexpectedly or the service cannot confirm a clean handoff, Research Helm shows an error and offers no link. Check Codex before starting again. Research Helm will not resend the request automatically.
 
 You can ask the assistant to [copy a node or branch](#copying-and-pasting-nodes). Name the source and specify a parent for the copy or a project for a standalone copy. For a one-way link, say which node should point to the other. A copy can include private notes and unsent questions. Neither operation sends a task.
@@ -575,6 +577,8 @@ Closing the page leaves running tasks active. Reopen the page and reconnect to v
 ### Refining Node Details
 
 Right-click a node and open **Refine Node Details**. Check the selected model and reasoning effort and choose **Start Refinement** to send the node to an independent Research Helm editor. The [editing guidelines](agents/overview-editor/AGENTS.md) keep the main findings in Research Helm and detailed derivations in the supporting materials. The existing results are presented with bold conclusion subheadings and brief body text, highlighting the research thread, core insights, and significance, as well as current progress. Only the selected node is processed, with references to the original node, without automatically handling subtrees or existing AI tasks.
+
+New refinement conversations in Codex use the name `Helm Node Refiner · <project name>`. The project name is the one currently shown on the project tab, including any saved changes. This also applies when refinement continues in a new conversation. Reusing or resuming an existing conversation preserves its name.
 
 Only **Start Refinement** saves and submits the automatic request for the original node. The global approval setting still applies. If submission fails, retry from **Refine Node Details → Start Refinement**. Research Helm can reuse an unchanged pending template, including one saved by an older page. If you edited the request or added instructions, open and submit that saved task directly. If the service lacks editing support, update it before retrying.
 

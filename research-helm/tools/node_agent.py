@@ -663,6 +663,19 @@ class CodexClient:
         self.log.close()
 
 
+def name_new_thread(client, thread_id, title):
+    """Best-effort metadata on the verified new writer. Never reopen or retry a turn."""
+    try:
+        client.rpc("thread/name/set", {"threadId": thread_id, "name": title}, timeout=3)
+        result = client.rpc("thread/read", {"threadId": thread_id, "includeTurns": False}, timeout=2)
+        if dialogue_control.verify_thread(result, thread_id).get("name") != title:
+            raise ValueError()
+    except Stopped:
+        raise
+    except Exception as exc:
+        logging.warning("New conversation title unconfirmed (%s)", type(exc).__name__)
+
+
 class WebAssistantSessions:
     """One short-lived writer per explicit request. Never enter the task or project registries."""
     fields = {"schema_version", "kind", "id", "page_id", "service_instance", "created_at",
@@ -829,6 +842,7 @@ class WebAssistantSessions:
                         answers[params.get("turnId")] = item.get("text")
             if tasks.read(path) != request:
                 raise ValueError()
+            started = datetime.now()
             client = service.client_factory(service.command, service.root, service.local / "web-assistant" / path.with_suffix(".log").name)
             with service.guard:
                 if any(client is existing for existing in service.sessions.values()):
@@ -858,10 +872,13 @@ class WebAssistantSessions:
                 raise ValueError()
             turn = client.turn(prompt, service.root, [], effort, reviewer, model, read_only=True)
             tick()
-            if (turn.get("status") != "completed" or turn.get("error") or not client.turn_id
+            if (client.thread_id != ident or turn.get("status") != "completed" or turn.get("error") or not client.turn_id
                     or turn.get("id") != client.turn_id or answers.get(client.turn_id, "").strip() != "Ready."):
                 raise ValueError()
             ready = True
+            # Set the explicit title after first-turn auto-naming, on this writer only.
+            if not thread.get("name") and safe_read(path) == request and service.instance == request["service_instance"]:
+                name_new_thread(client, ident, "Helm AI Web Assistant · " + started.date().isoformat())
         except Exception:
             logging.warning("Web assistant %s failed at %s", path.stem, error)
         finally:
@@ -1421,6 +1438,26 @@ Summarize the wording changes. There is no need to start the original research a
     def cancelled(self, ident):
         return (safe_read(self.data / "agent-controls" / f"{ident}.json") or {}).get("action") == "stop"
 
+    def refiner_project_title(self, project_id):
+        # The tab displays the current root title, including an unincorporated
+        # personal rename. A request's address or directory is not authoritative.
+        try:
+            node = self.nodes[project_id]
+            if node.get("parent") or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]{0,119}", project_id):
+                return None
+            title = node.get("title")
+            edit = tasks.read(self.data / "node-edits" / (project_id + ".json"))
+            if (edit and edit.get("project_id") == edit.get("node_id") == project_id
+                    and "title" in edit.get("changes", {})):
+                key = json.dumps(["edit", project_id, "title"], separators=(",", ":"))
+                reviewed = self.projects[project_id].get("reviewed_inputs", {})
+                value = edit["changes"]["title"]
+                if key not in reviewed or json.loads(reviewed[key]) != [edit["base"].get("title"), value]:
+                    title = value
+            return title.strip() if isinstance(title, str) else None
+        except (KeyError, TypeError, ValueError, AttributeError, OSError):
+            return None
+
     def session(self, project_id, job, on_tick=None):
         if job.get('binding_id'):
             return self.target_session(job,on_tick or (lambda:None))
@@ -1505,6 +1542,15 @@ Summarize the wording changes. There is no need to start the original research a
                     tasks.atomic_json(self.session_file, registry)
                     self.registry = registry
                 self.sessions[key] = client
+            # Name a new editor before exposing it to the user. A later manual
+            # rename must survive long-running turns, reuse, and exact resumes.
+            thread = result["thread"]
+            fresh = forked or (not previous and not thread.get("turns") and not thread.get("name"))
+            if role == EDITOR_ROLE and not independent and fresh and not thread.get("ephemeral"):
+                title = self.refiner_project_title(project_id)
+                if title:
+                    name_new_thread(client, client.thread_id, "Helm Node Refiner · " + title)
+                    client.on_tick()
             if forked:
                 self.write_status(job, continued_from_thread_id=previous,
                                   message="原会话正在其他客户端使用，已从保存的历史接续独立后台会话")
