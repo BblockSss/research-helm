@@ -153,7 +153,7 @@ def check_write_page(page, requested, directory):
     # A write must not follow focus to a different tab, or use a copied HTML
     # file connected to this folder. Compare local paths without opening the URL.
     if not requested or page.get("page") != requested:
-        raise ValueError("Use an explicit --page ID from pages for paste or link.")
+        raise ValueError("Use an explicit --page ID from pages for changes or batch checks.")
     url = urlsplit(page.get("url") or "")
     expected = directory.parent / read_workspace(directory.parent)["html"]
     if (url.scheme != "file" or url.netloc or not url.path.startswith("/")
@@ -188,13 +188,101 @@ def check_link_receipt(reply, args):
         raise ValueError("Link result is uncertain. Check the source node before retrying.")
 
 
+def batch_input(args, update=False):
+    def unique(items):
+        row = dict(items)
+        if len(row) != len(items):
+            raise ValueError("Duplicate JSON field in batch.")
+        return row
+
+    if not node_id(args["project"]) or ("under" in args and not node_id(args["under"])):
+        raise ValueError("Use exact project and parent IDs.")
+    filename = Path(args.pop("file"))
+    if not filename.is_file():
+        raise ValueError("Provide a UTF-8 JSON file.")
+    with filename.open("rb") as stream:
+        data = stream.read(524289)
+    if len(data) > 524288:
+        raise ValueError("Batch JSON exceeds 512 KiB.")
+    try:
+        batch = json.loads(data.decode("utf-8-sig"), object_pairs_hook=unique)
+        json.dumps(batch, ensure_ascii=False, allow_nan=False).encode("utf-8")
+    except (RecursionError, UnicodeError, json.JSONDecodeError) as exc:
+        raise ValueError("Invalid or excessively nested UTF-8 JSON.") from exc
+    if not (isinstance(batch, dict) and {"batch_id", "nodes"} <= batch.keys() <= {"batch_id", "nodes", "files"}
+            and isinstance(batch["batch_id"], str) and UUID.fullmatch(batch["batch_id"])
+            and batch["batch_id"] == batch["batch_id"].lower()):
+        raise ValueError("Supply batch_id (lowercase UUID), nodes and optional files.")
+    args.update(batch)
+    parents = {}
+    files = batch.get("files", [])
+    keys = set()
+    if not isinstance(files, list) or len(files) > 1000:
+        raise ValueError("Invalid files list.")
+    for item in files:
+        if (not isinstance(item, dict) or not node_id(item.get("key")) or item["key"] in keys or
+                item.keys() - {"key", "path", "title", "description", "kind"} or not isinstance(item.get("path"), str)):
+            raise ValueError("Local files require distinct keys and paths.")
+        keys.add(item["key"])
+    fields = {"title", "intro", "question", "progress", "findings", "next_actions", "boundaries",
+              "reference_links", "related_ids", "source_ids", "node_tags", "personal_next_step"}
+    if update:
+        rows = batch["nodes"]
+        if not isinstance(rows, list) or not 1 <= len(rows) <= 200:
+            raise ValueError("Use 1 to 200 updates.")
+        for row in rows:
+            if (not isinstance(row, dict) or not node_id(row.get("id")) or row["id"] in parents or
+                    not isinstance(row.get("expected"), str) or not re.fullmatch("[0-9a-f]{64}", row["expected"]) or
+                    row.keys() - fields - {"id", "expected", "replace"} or not row.keys() & fields):
+                raise ValueError("Supply distinct IDs, expected from inspect-nodes, and only the requested fields.")
+            parents[row["id"]] = None
+        return parents
+
+    def visit(rows, parent=None, depth=1):
+        if not isinstance(rows, list) or (depth == 1 and not rows) or (rows and depth > 100):
+            raise ValueError("Provide a nonempty tree of at most 100 levels.")
+        for row in rows:
+            if not isinstance(row, dict) or not node_id(row.get("key")) or row["key"] in parents:
+                raise ValueError("Every node needs a unique key (letters, digits or hyphens).")
+            if "reference_to" in row:
+                if set(row) != {"key", "reference_to"}:
+                    raise ValueError("A shared leaf accepts only key and reference_to.")
+            elif (row.keys() - fields - {"key", "children"} or not isinstance(row.get("title"), str)
+                  or not row["title"].strip()):
+                raise ValueError("Check the node title and supported fields.")
+            parents[row["key"]] = parent
+            if len(parents) > 200:
+                raise ValueError("A batch can contain at most 200 nodes.")
+            if "children" in row:
+                visit(row["children"], row["key"], depth + 1)
+    visit(batch["nodes"])
+    return parents
+
+
+def check_batch_receipt(reply, args, parents):
+    mapping = reply.get("mapping") if isinstance(reply, dict) else None
+    if (isinstance(mapping, dict) and mapping.keys() == parents.keys()
+            and reply.get("status") in ("created", "already_created")
+            and reply.get("batch_id") == args["batch_id"] and reply.get("project_id") == args["project"]
+            and "parent_id" in reply and reply["parent_id"] == args.get("under")
+            and reply.get("html_synced") is True and type(reply.get("count")) is int
+            and reply["count"] == len(parents)
+            and all(isinstance(v, str) and v.startswith("user-") and UUID.fullmatch(v[5:])
+                    and v not in (args["project"], args.get("under")) for v in mapping.values())
+            and len(set(mapping.values())) == len(parents)
+            and reply.get("node_ids") == [mapping[k] for k in parents]
+            and reply.get("parent_ids") == [mapping[p] if p else args.get("under") for p in parents.values()]):
+        return
+    raise ValueError("Invalid batch receipt. Check Change History and retry only the identical batch.")
+
+
 class SingleOption(argparse.Action):
     """Reject ambiguous write destinations before creating any page request."""
 
     def __call__(self, parser, namespace, values, option_string=None):
         if getattr(namespace, self.dest, None) is not None:
             raise argparse.ArgumentError(self, "specify this option only once")
-        setattr(namespace, self.dest, values)
+        setattr(namespace, self.dest, True if self.nargs == 0 else values)
 
 
 def parser():
@@ -221,6 +309,31 @@ def parser():
     nodes.add_argument("--query")
     nodes.add_argument("--tag")
     nodes.add_argument("--project", help=f"{label}返回的项目根节点 ID")
+    batch = actions.add_parser("create-nodes", allow_abbrev=False,
+        help="Create one tree or forest in the active project. Requires an explicit --page.",
+        description="Create personal nodes as one undoable batch on the specified connected page. "
+                    "Use the same file, destination and batch_id to check an uncertain result.",
+        epilog='UTF-8 JSON: {"batch_id":"d3806edd-c888-40ac-8ed5-8ee34333a969","nodes":'
+               '[{"key":"n","title":"Topic","children":[{"key":"c","title":"Example"}]}]}. '
+               'See OVERVIEW_ASSISTANT.md for supported detail fields and limits.')
+    batch.add_argument("--project", required=True, action=SingleOption, metavar="PROJECT_ROOT_ID")
+    place = batch.add_mutually_exclusive_group(required=True)
+    place.add_argument("--under", action=SingleOption, metavar="PARENT_ID")
+    place.add_argument("--free", action=SingleOption, nargs=0, help="Create free roots in this project.")
+    batch.add_argument("--file", required=True, action=SingleOption, metavar="BATCH_JSON")
+    for name, help_text in (
+        ("inspect-nodes", "Read exact IDs and expected digests before editing. No tasks or notes."),
+        ("update-nodes", "Update named fields of existing nodes in one undoable batch. Use inspect-nodes first."),
+        ("batch-status", "Check saved batch, offline synchronization and local preview permissions without prompting."),
+        ("batch-preview", "Ask the user once on this computer to allow previews of the saved files. Poll batch-status.")):
+        command = actions.add_parser(name, allow_abbrev=False, help=help_text, description=help_text)
+        command.add_argument("--project", required=True, action=SingleOption, metavar="PROJECT_ROOT_ID")
+        if name == "inspect-nodes":
+            command.add_argument("ids", nargs="+", metavar="NODE_ID")
+        elif name == "update-nodes":
+            command.add_argument("--file", required=True, action=SingleOption, metavar="BATCH_JSON")
+        else:
+            command.add_argument("--batch-id", required=True, action=SingleOption, metavar="UUID")
     paste = actions.add_parser("paste", allow_abbrev=False,
         help="Copy a saved node by ID. Requires --page PAGE_ID before paste. Does not use the clipboard.")
     paste.add_argument("source", metavar="SOURCE_ID")
@@ -266,15 +379,54 @@ def main(argv=None):
             matching = next((page for page in pages if not requested_page or page["page"] == requested_page), None)
             if not matching:
                 raise ValueError("没有已连接的标签页。请打开本目录的网页，连接目录后切回该页一次。")
-            if action in ("paste", "link"):
+            if action in ("paste", "link", "create-nodes", "inspect-nodes", "update-nodes", "batch-status", "batch-preview"):
                 check_write_page(matching, requested_page, directory)
             if parsed.pop("boolean", False):
                 if parsed["value"] not in ("true", "false"):
                     raise ValueError("--boolean 需要 true 或 false。")
                 parsed["value"] = parsed["value"] == "true"
             args = {key: value for key, value in parsed.items() if value is not None}
-            result = request(directory, matching["page"], action, args, timeout=100 if action.startswith("storage") or action == "paste" else REPLY_TIMEOUT)
-            if action == "paste":
+            batch = action in ("create-nodes", "update-nodes")
+            query = action in ("inspect-nodes", "batch-status", "batch-preview")
+            if batch:
+                parents = batch_input(args, update=action == "update-nodes")
+            if query:
+                if not node_id(args["project"]):
+                    raise ValueError("Specify the exact project root ID.")
+                if action == "inspect-nodes":
+                    ids = args["ids"]
+                    if not (1 <= len(ids) <= 200 and len(ids) == len(set(ids)) and all(map(node_id, ids))):
+                        raise ValueError("Specify 1 to 200 distinct IDs.")
+                elif not UUID.fullmatch(args["batch_id"]) or args["batch_id"] != args["batch_id"].lower():
+                    raise ValueError("Specify the lowercase batch UUID.")
+            timeout = 100 if action.startswith("storage") or action == "paste" or batch or query else REPLY_TIMEOUT
+            try:
+                result = request(directory, matching["page"], action, args, timeout=timeout)
+            except OSError as exc:
+                if batch or action == "batch-preview":
+                    raise ValueError("Batch result unknown. Verify history or retry only the identical batch.") from exc
+                raise
+            if action == "create-nodes":
+                check_batch_receipt(result, args, parents)
+            elif action == "update-nodes":
+                if not (isinstance(result, dict) and result.get("status") in ("updated", "already_updated")
+                        and result.get("batch_id") == args["batch_id"] and result.get("project_id") == args["project"]
+                        and result.get("node_ids") == list(parents) and result.get("html_synced") is True
+                        and type(result.get("count")) is int and result["count"] == len(parents)):
+                    raise ValueError("Unverified update. Use batch-status before retrying.")
+            elif query:
+                if not isinstance(result, dict) or result.get("project_id") != args["project"]:
+                    raise ValueError("Unverified project.")
+                if action == "inspect-nodes":
+                    rows = result.get("nodes")
+                    if (not isinstance(rows, list) or not all(isinstance(r, dict) and isinstance(r.get("expected"), str)
+                            and re.fullmatch("[0-9a-f]{64}", r["expected"]) for r in rows)
+                            or [r.get("id") for r in rows] != ids):
+                        raise ValueError("Unverified node response.")
+                elif result.get("batch_id") != args["batch_id"] or result.get("status") not in (
+                        "created", "updated", "undone", "not_found", "changed", "incomplete", "awaiting_user"):
+                    raise ValueError("Unverified batch response.")
+            elif action == "paste":
                 check_paste_receipt(result, args)
             elif action == "link":
                 check_link_receipt(result, args)

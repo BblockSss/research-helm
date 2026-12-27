@@ -105,8 +105,16 @@
       if (k === 'personal_next_step') return validValue(k,base);
       if (k === 'related_files') return validValue(k,base) && v.every(file => manualFile(file)
         ? true : base.some(source => source.id === file.id && source.kind === file.kind));
-      return !['findings','next_actions','reference_links','process_flow','boundaries'].includes(k) || (validValue(k,base) &&
-        (k==='boundaries'?v.length===base.length:equal(metadata(k,v),metadata(k,base))));
+      // Personal additions may follow published rows. Existing result and action
+      // metadata remains immutable, and no extra row can carry evidence or execution state.
+      if (['boundaries','next_actions','reference_links'].includes(k)) {
+        if (!validValue(k,base) || v.length<base.length) return false;
+        if (k==='boundaries') return true;
+        return equal(metadata(k,v.slice(0,base.length)),metadata(k,base)) &&
+          v.slice(base.length).every(row=>k==='reference_links'?Object.keys(row).length===2:
+            Object.keys(row).length===3 && row.origin==='suggestion' && !row.source_ids.length);
+      }
+      return !['findings','process_flow'].includes(k) || (validValue(k,base) && equal(metadata(k,v),metadata(k,base)));
     });
   }
   function valid(record, name=`${record?.node_id}.json`) {
@@ -1175,6 +1183,15 @@
       else if(event.key==='Escape'){consume(event);if(activeBox)finishBox();else discard(event);}
     },true);
     window.addEventListener('beforeunload',event=>{if(dirty()||saving){event.preventDefault();event.returnValue='';}});
+    function batchState(id) {
+      const before=direct(id),base=bases.get(id),project=ownerOf(id);
+      if (!base || identity(id)!==id || hasCachedDraft(id) || draft || saving ||
+          (effectiveEdits(store.nodeEdits,project,identity).get(id)||null)!==before)
+        throw Error(tr('请先完成当前操作。'));
+      const reviewed=Object.fromEntries(Object.entries(reviewedFor(project)||{}).filter(([key])=>
+        key.startsWith(JSON.stringify(['edit',id]).slice(0,-1)+',')));
+      return {base,before,reviewed,...resolve(base,pendingEdit(before,reviewed))};
+    }
     function legacyHistory(excluded) {
       return store.nodeEdits.filter(record => Object.keys(record.changes).length && !excluded.has(record.node_id)).map(record => ({
         id: `saved-edit-${record.node_id}`, kind: 'saved-edit', nodeId: record.node_id, project: record.project_id,
@@ -1182,7 +1199,7 @@
         description: Object.keys(record.changes).map(key => labels[key]).filter(Boolean).join('、')
       }));
     }
-    return {attachNote:insert.attach,detachNote:insert.detachNote,refreshLanguage,rebase:(id,node)=>bases.set(id,baseSnapshot(node)),apply,open,prepareRename,tagPlan,saveTags,mount,legacyHistory,changeRelatedNode,relatedBlock,linkSaved,changeRelatedFiles,canRemoveFile,applyRecordedEdit,busy:()=>saving||!!draft,save,recordFor,keepDetail:id=>!!draft&&draft.entryId===id,editing:()=>!!draft};
+    return {batchState,attachNote:insert.attach,detachNote:insert.detachNote,refreshLanguage,rebase:(id,node)=>bases.set(id,baseSnapshot(node)),apply,open,prepareRename,tagPlan,saveTags,mount,legacyHistory,changeRelatedNode,relatedBlock,linkSaved,changeRelatedFiles,canRemoveFile,applyRecordedEdit,busy:()=>saving||!!draft,save,recordFor,keepDetail:id=>!!draft&&draft.entryId===id,editing:()=>!!draft};
   }
   globalThis.ResearchNodeEditor={create,effectiveEdits,editMark,pendingEdit,valid,validValue,validNodeId,resolve,snapshot,relatedFileHref};
 })();

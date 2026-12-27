@@ -39,6 +39,91 @@ On a connected page, `node` and `locate` accept a node ID, an exact title or a f
 
 Use `open-task` to expand the saved record in the browser. Only `open-app` requires an existing conversation link. The result `app_open_requested` means Windows accepted the request. Verify the destination before reporting that the chat opened. Opening a saved record does not submit a new task.
 
+## Creating multiple nodes in one operation
+
+When the user requests a new outline, use `create-nodes` to add sibling branches and their descendants in one operation. Use only the research and destinations the user authorized. Inspect `pages`, match this workspace’s HTML URL and page ID, and check the project root ID and parent ID with `node`. Use `--page PAGE_ID locate PARENT_ID` if necessary. After rapid reloads, `pages` may briefly list stale page IDs. Verify the active tab, its URL and its advancing heartbeat instead of assuming the first entry is current. The project must be active in that connected tab. Finish edits and leave preview mode first. Never approve a folder prompt on the user’s behalf.
+
+Prepare one UTF-8 JSON file. Choose a fresh lowercase UUID for each new batch, for example with `[guid]::NewGuid().ToString()` in PowerShell. Keep the ID and the file for verification. This example creates two siblings and one child.
+
+```json
+{
+  "batch_id": "8aae14eb-2c63-43e8-a161-89680d9eb92c",
+  "nodes": [
+    {
+      "key": "a", "title": "Research direction", "intro": "Compare the two methods.",
+      "question": "Which assumptions matter?", "progress": "Initial comparison drafted.",
+      "findings": [{"title": "Observation", "text": "The examples use different inputs."}],
+      "next_actions": ["Compare the same inputs."], "boundaries": ["Only two examples."],
+      "children": [{"key": "a1", "title": "First example"}]
+    },
+    {"key": "b", "title": "Follow-up", "related_ids": ["@a1"]}
+  ]
+}
+```
+
+Run one of these commands with the actual IDs and file path. Use `--free` only if the user wants standalone roots. It preserves the hierarchy below each root.
+
+```powershell
+& $py -B -X utf8 $assistant --page PAGE_ID create-nodes --project PROJECT_ROOT_ID --under PARENT_ID --file .\batch.json
+& $py -B -X utf8 $assistant --page PAGE_ID create-nodes --project PROJECT_ROOT_ID --free --file .\batch.json
+```
+
+- Use unique local keys of 1–120 letters (ASCII), digits or hyphens, beginning with a letter or digit. Each non-reference node needs a title. Titles may repeat. The limits are 120 characters per title, 4,000 per introduction, 512 KiB per JSON request file, 200 nodes per batch, 100 nested levels and 500 levels including existing ancestors.
+- Use `findings` for personal results. Each entry is a string or an object with `text`, optional `title` and optional `section` (`result` or `history`). Use strings for next steps and limits. State uncertainties explicitly. Creating personal nodes does not certify claims, confirm changes, edit existing nodes, create tasks or write notes.
+- For one-way links, use `related_ids` with existing live node IDs in this project or `@key` references within the batch. A shared leaf takes only `{"key":"alias","reference_to":"@a1"}` and must point to an ordinary node in this batch. A shared leaf cannot have children.
+- Use `reference_links` with `{"title":"Paper","url":"https://example.org/paper"}` for HTTP(S) references. For published project materials already available on a node, list exact IDs in `source_ids` before citing them as `[[source:ID]]`. For local files use the batch keys below. Never pass inline images, permission tokens, verification fields, tasks or notes.
+
+### Migrating local research and updating existing nodes
+
+Prepare the input yourself from the user’s request. Use separate batches for creation and updates, each with its own UTF-8 JSON file and lowercase UUID. Verify the active project on the selected page and, for creation under a parent, the parent ID. Confirm the intended hierarchy and sources from the user's request. Do not infer verification, change a research publication, or include private notes, tasks or credentials. Split large operations only as needed to meet the limits. Do not simulate repeated right-clicks.
+
+Declare each local file or folder once in the top-level `files` list (up to 1,000 entries). Use absolute Windows drive paths without `..` segments or network shares. A title and a description are optional. For a folder add `"kind":"folder"`. Linking a folder does not grant access to its contents. Include each `"@key"` in `source_ids` on every node that uses it. Omit unused entries. Use `[[source:@key]]` or `[[source:@key,@other]]` in the body. The page leaves originals in place and shares each new file ID across the nodes that use it. If a node already has a matching manual link, the page can reuse that link’s ID. Use exact published source IDs without `@`. On an existing node use its own available material IDs. Use only user-specified `node_tags` from `TODO`, `WORKING`, `OPEN`, `VERIFIED`, `QUESTIONED`, `UNKNOWN`, `CONFLICT` and `INVALIDATED`. Tags do not certify a result.
+
+```json
+{
+  "batch_id":"fd268a9b-ff41-41ea-81cf-23d4c8930f02",
+  "files":[{"key":"paper","path":"D:/Research/Article.pdf","title":"Article"}],
+  "nodes":[{"key":"a","title":"Study","node_tags":["TODO"],"source_ids":["@paper"],
+    "question":"Which assumptions matter? [[source:@paper]]",
+    "children":[{"key":"x","title":"Example","source_ids":["@paper"]}]}]
+}
+```
+
+Use `create-nodes` as above for that tree. Before `update-nodes`, run `inspect-nodes` on 1–200 distinct original nodes in the active project. Review their current content and copy each exact `id` and `expected` digest to the update file. An inspection returns personal display fields and material IDs, never notes or task history. Update only what the user requested. If any target is stale, conflicted, deleted, in another project, a shared leaf or being edited, stop and verify the original and the user's intentions. Never refetch a digest simply to force through an earlier change.
+
+```powershell
+& $py -B -X utf8 $assistant --page PAGE_ID inspect-nodes --project ROOT_ID NODE_A NODE_B
+& $py -B -X utf8 $assistant --page PAGE_ID update-nodes --project ROOT_ID --file .\updates.json
+& $py -B -X utf8 $assistant --page PAGE_ID batch-status --project ROOT_ID --batch-id BATCH_UUID
+```
+
+```json
+{
+  "batch_id":"40234141-4327-4864-b225-d9bfbc9d349e",
+  "files":[{"key":"notes","path":"D:/Research/Results.txt"}],
+  "nodes":[
+    {"id":"NODE-A","expected":"COPY_THE_FIRST_DIGEST","progress":"Measurements collected. [[source:@notes]]","source_ids":["@notes"]},
+    {"id":"NODE-B","expected":"COPY_THE_SECOND_DIGEST","findings":["Additional observation."]}
+  ]
+}
+```
+
+Updates use a flat list. They preserve IDs, parents, order and omitted fields. A supplied title, intro, question, progress, personal_next_step or tag set replaces that field. Associations and local materials are additive. Findings, next actions, boundaries and web links append by default. Only with explicit permission, use `"replace":["findings"]` on that node to supply its entire personal findings list instead. The same option accepts `next_actions`, `boundaries` and `reference_links` subject to published-row protections. Verify `updated` or `already_updated`, the project and batch IDs, the ordered `node_ids` and `html_synced: true`. The receipt’s `count` includes all targets. Use `changed` for the number modified by the original update. A new update batch must change at least one node.
+
+Check `materials` from `inspect-nodes` for each saved ID, title, original path and resolved address. Cite an existing ID directly, for example `[[source:user-file-…]]`. A saved address can still track an original that has moved. Never assume that a same-name replacement is that original. If spellings differ only by case, check the IDs with the user when the intended file is unclear. Avoid duplicate file declarations.
+
+If a compatible material service is connected when the batch is first saved, it tries to identify local files using metadata alone. Check `identity` in the save receipt. With `partial` or `path_only`, ask the user to verify the current files before allowing preview. A replay returns `check_required` and cannot establish the original identities. Even `tracked` does not grant preview access. If an older bridge cannot update a batch, use the latest page and reconnect the workspace folder. No AI service restart is required.
+
+Request preview access only if the user asks. Run `batch-preview` once for the saved batch. If prompted, have the user select **Connect Local Material Service**. The local prompt lists the distinct files that still need permission. Only the user may choose **Allow Preview** or **Cancel**. Never approve on the user’s behalf.
+
+```powershell
+& $py -B -X utf8 $assistant --page PAGE_ID batch-preview --project ROOT_ID --batch-id BATCH_UUID
+```
+
+If the response says `awaiting_user`, tell the user immediately. Poll `batch-status` without reopening the prompt. Check `status` for the saved operation and `preview` separately for access. Only `preview: authorized` confirms registration. It cannot guarantee that a file is still available or supported for preview. A declined or unavailable preview leaves all links saved. Do not reopen a declined prompt without permission. Check `batch-status` on the correct page after a timeout or reload. A changed, incomplete, missing or undone batch needs review. Never create a replacement batch to resolve an uncertain result.
+
+For `create-nodes`, verify `created` or `already_created`, `html_synced: true`, the batch and destination IDs, `count`, `mapping` (key to new node ID), and `node_ids` with their matching `parent_ids` in preorder. A free root has a null parent. Each creation or update batch has one Change History entry. Undo and Redo apply to the batch and protect subsequent changes. After a timeout or an uncertain response, reconnect if necessary and check the original batch ID against Change History and the saved nodes. Retry only the identical file and destination with the same batch ID. Never generate a new ID to bypass a conflict. For an undone batch, use Redo with the user's authorization.
+
 ## Pasting and Linking by ID
 
 Use these commands only for a requested change. Run `pages` and match the tab’s URL to this workspace’s own HTML file. Even with one connected tab, put `--page` before the command. Check both paths and use exact IDs from the connected page. Preserve drafts and wait for editing, dialogs and other operations to finish. Leave the read-only preview before writing.
@@ -99,18 +184,19 @@ Pages opened via "SetupOrRepair.cmd" reuse the folder connection. When directly 
 ## Other Browser Actions
 
 - **Rename**. Open the context menu on a project tab, home card, map node or outline row. Choose **Rename** to select the current title in place. Press Enter or Ctrl+S, or click outside with the pointer to save. That click only saves the title. Esc cancels. Verify the saved title on the original node when renaming a reference. The project tab and home card share the root node’s personal title. Its folder, published title, project ID and AI session are unchanged. Use the current display name to locate the control and the stable ID to verify the target.
-- **Copy and paste.** Distinguish a text path, a one-way link and an independent copy. For a requested copy, verify the source and destination project, entry and scope. [Paste → Node or Branch](User-Guide.md#copying-and-pasting-nodes) on a node creates children. Use the blank map menu for a standalone copy. Check the new IDs before further edits. Copies can include private notes and eligible pending questions with references to saved images. Keep notes private and leave copied requests unsent unless the user authorizes submission.
+- **Copy and paste.** Distinguish a text path, a one-way link and an independent copy. For a requested copy, verify the source and destination project, entry and scope. [Paste → Node or Branch](User-Guide.md#copying-and-pasting-nodes) on a node creates children. Check the source name beside **Node** or the node count beside **Branch**. Use the blank map menu for a standalone copy. Check the new IDs before further edits. Copies can include private notes and eligible pending questions with references to saved images. Keep notes private and leave copied requests unsent unless the user authorizes submission.
 - **References and materials.** A copied reference shares content only if its original was copied with it. Otherwise it becomes independent and links back to the original. Follow the actual `reference_to` and material provenance. Across projects, verify the source project and file identity before relying on a citation. After an interruption, reconnect and check the destination and Change History before repeating a paste.
 - **Set Tags.** Finish editing first. Verify the original node’s `node_tags` with `node NODE_ID`. This is the complete set of [node tags](User-Guide.md#work-markers), shared by references. A finding’s evidence status is separate. Preserve legacy records and omit the retired `OVERVIEW` marker from new tags. Quick choices replace the work tags immediately and keep other saved tags. **Clear Work Status** removes WORKING, TODO and OPEN. To change individual tags, expand `work-status-more-toggle` if needed, match `context.tag`, check the boolean `checked` value and change only the requested boxes. Use `work-status-save-tags`, then read `node_tags` again. Tag edits can await confirmation alongside text edits. Changing tags grants no permission to confirm changes or run AI tasks.
 - **Locate Project Folder** is a local user action on a project tab or home card. If a location check fails, ask the user to verify the proposed path or select the original project folder and confirm in Windows. Do not pick or approve folders, rename directories, modify registrations or infer a new working directory from the display title. After a change, reread the active project by ID before using any paths.
 - **Project bar**. The project tabs and description are expanded by default when a project opens or the page refreshes. Use `controls` to locate the target project tab. Click the current project name at the upper left only if the bar is collapsed. “Collapse project bar” means it is already expanded. Navigation is temporarily hidden in full-page mode. To [reorder tabs](User-Guide.md#switching-projects), drag a tab within the bar or focus it and press Alt+Left or Alt+Right. Check the saved tab order separately from the home cards, whose order stays unchanged.
 - **Filter by Tag.** Check the active tag before clicking. Selecting it again or choosing **All** removes only the tag filter. A different tag replaces it. Collapsing the row preserves the filter. **Clear Filters** also clears the search text.
-- **Find a task.** Use `open-task TASK_ID` and verify the node and expanded record. On a current task card, **View Tasks for This Node** opens the node’s task list. Node Details groups tasks by scope, conversation and status. Look in **Other Conversations** for older tasks, retired branch targets, one-time tasks and unlinked records. Search hits and **Open in Node** reveal the path to the record. A completion receipt may precede the answer. Check the current revision for a nonblank `result.app_answer` before reporting a new answer. Opening one answer marks just that answer as read. The red count highlights unread tasks with their answers folded. The red count, **R** and **AI Tasks → Task History** mark the node’s unread answers as read. Use these group actions only when requested. Title-only cards hide counts.
+- **Find a task.** Use `open-task TASK_ID` and verify the node and expanded record. The project filter in **AI Tasks** includes **In Progress**. Use **View Tasks for This Node** where available. A saved task status alone does not establish whether it is queued. Check the live task card and match the ID and revision. Node Details groups tasks by scope, conversation and status. Look in **Other Conversations** for older tasks, retired branch targets, one-time tasks and unlinked records. Search hits and **Open in Node** reveal the path to the record. A completion receipt may precede the answer. Check the current revision for a nonblank `result.app_answer` before reporting a new answer. Opening one answer marks just that answer as read. The red count highlights unread tasks with their answers folded. The red count, **R** and **AI Tasks → Task History** mark the node’s unread answers as read. Use these group actions only when requested. Title-only cards hide counts.
 
 - **Draft a note or task.** Use `controls --query comment-body` for the Markdown source field. Moving focus elsewhere in the dialog can show a [preview](User-Guide.md#notes-and-ai-tasks) without saving or sending. The preview, private note contents and image viewer are excluded from `controls`. Preserve existing text and image markers. Use the field’s context menu for equations, images or existing node citations. Leave file selection and dragging to the user. Keep notes private, including in [Change History](User-Guide.md#writing-notes). Only undo or redo a note deletion at the user’s request. If the entry is read-only, check for a later edit or deletion.
 - **Check task images.** An inserted or dropped image can be sent with the Markdown source. A citation supplies a link even when the material is an image. A typed path does not attach a file. If image checks fail, report the affected task and leave retry or skipping to the user. Check saved and queued records separately before retrying.
 
-- **Target Conversation.** Follow the [task guide](User-Guide.md#adding-an-ai-task). Verify the original node. For same-name `dialogue-choose` rows, match both `context.scope` and `context.binding`. Check the selected row (`selected` is the string `"true"`) against `dialogue-toggle`. Ask if the intended target is unclear. Only node and project conversations are reusable. Scope controls visibility and grants no additional access. Only create, rename or unlink conversations within the user’s explicit instructions. **Save** can change the node default. After a requested save, find the task by ID in `tasks --node NODE_ID` and check `target.kind` and, for reusable conversations, `target.id`. A one-time target has only `kind` set to `once`. Do not infer a missing target from the current default. **Save and Send** submits one task. Never send a task to verify a selection. **AI Tasks → Send All** immediately submits eligible pending tasks with their individual targets and settings. Never use it to inspect options or send just one selected task. If submission is uncertain, reconnect and check the original request before any authorized retry. For a batch error, check each task separately. Leave conflict redirection to the user.
+- **Target Conversation.** Follow the [task guide](User-Guide.md#adding-an-ai-task). Verify the original node. For same-name `dialogue-choose` rows, match both `context.scope` and `context.binding`. Check the selected row (`selected` is the string `"true"`) against `dialogue-toggle`. Ask if the intended target is unclear. Only node and project conversations are reusable. Scope controls visibility and grants no additional access. Only create, rename or unlink conversations within the user’s explicit instructions. Activity labels beside a conversation name reflect matching tasks, not its identity. A missing label does not establish availability. **Save** in the regular task editor can change the node default. After a requested save, find the task by ID in `tasks --node NODE_ID` and check `target.kind` and, for reusable conversations, `target.id`. A one-time target has only `kind` set to `once`. Do not infer a missing target from the current default. **Save and Send** submits one task. **Send** on a pending card submits the saved revision without any unsaved draft. Never send a task to verify a selection. **AI Tasks → Send All** immediately submits eligible pending tasks with their individual targets and settings. Never use it to inspect options or send just one selected task. If submission is uncertain, reconnect and check the original request before any authorized retry. For a batch error, check each task separately. Leave conflict redirection to the user.
+- **Manage an existing submission.** Follow the [queue guide](User-Guide.md#managing-the-queue). Act only on the requested task. Editing a queued task pauses it. Saving requeues the edited text and closing a valid session without saving requeues the original, even if a draft remains in the tab. Do not open the editor just to inspect the request. **Cancel Send** returns the task to Pending. Use **Interrupt Task** for active work and verify that it stopped. Never substitute deletion or a batch interruption for either action. Check an uncertain stop or receipt before retrying. Copying handoff instructions does not release a claim.
 
 1. Run `& $py -B -X utf8 $assistant controls --query "Button name"`. The query term can also be omitted to list currently visible controls and right-click menu targets. Returned items include label, current availability, and associated node or task.
 2. Pass the returned control ID to `click CONTROL_ID`. To open the right-click menu, get the target ID from `context_targets`, run `context TARGET_ID`, then use `controls` to find the menu item. For input boxes and dropdowns, use `fill CONTROL_ID "value"`; for checkboxes, pass the value to `fill CONTROL_ID true --boolean`. Retrieve the control again as needed after page changes.

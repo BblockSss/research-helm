@@ -48,7 +48,20 @@ def atomic_json(path, value, *, deadline=None):
         temporary.write_text(json.dumps(value, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         if deadline is not None and time.monotonic() >= deadline:
             raise TimeoutError('写入等待超时，请重试。')
-        temporary.replace(path)
+        # A reader on Windows may briefly deny replacement. Keep the same
+        # complete temporary file and respect the caller's original deadline.
+        retries = (0.02, 0.05, 0.1) if path.parent.name in ('agent-jobs', 'claims', 'results') else ()
+        for delay in (*retries, None):
+            try:
+                temporary.replace(path)
+                break
+            except OSError as error:
+                if (delay is None or getattr(error, 'winerror', None) not in (5, 32, 33)
+                        or (deadline is not None and time.monotonic()+delay >= deadline)):
+                    raise
+                time.sleep(delay)
+                if deadline is not None and time.monotonic() >= deadline:
+                    raise TimeoutError('写入等待超时，请重试。')
     finally:
         temporary.unlink(missing_ok=True)
 
@@ -236,13 +249,25 @@ def service_batch_id(owner):
     return batch_id if owner.startswith('atlas-') and UUID.fullmatch(batch_id) else None
 
 
+def job_record(directory, batch_id):
+    """Prefer the latest revision if a Windows reader pinned the old file."""
+    root = directory / "agent-jobs"
+    main = read(root / (batch_id + ".json"))
+    pending = read(root / (batch_id + ".pending.json"))
+    if (pending and pending.get('id') == batch_id and pending.get('status_seq', 0) > 0 and
+            (not main or (pending.get('service_instance') == main.get('service_instance') and
+                          pending['status_seq'] > main.get('status_seq', 0)))):
+        return pending
+    return main
+
+
 def request_job(directory, record, owner):
     """Find the service job bound to this owner and this exact task revision."""
     batch_id = service_batch_id(owner)
     if not batch_id:
         return None
     try:
-        job = read(directory / "agent-jobs" / f"{batch_id}.json")
+        job = job_record(directory, batch_id)
     except (OSError, ValueError):
         return None  # Optional metadata must never block a result.
     if not isinstance(job, dict) or job.get("id") != batch_id or job.get("project_id") != record.get("project_id"):
@@ -259,6 +284,52 @@ def request_job(directory, record, owner):
 def result_thread_id(directory, record, owner):
     thread_id = (request_job(directory, record, owner) or {}).get('thread_id')
     return thread_id if isinstance(thread_id, str) and UUID.fullmatch(thread_id) else None
+
+
+def completion_path(directory, owner, ident):
+    # Only service-owned jobs have a worker to reconcile the two writes.
+    batch = service_batch_id(owner)
+    request_path(directory, ident)
+    return directory.parent / "local/node-agent/completions" / (batch + "-" + ident + ".json") if batch else None
+
+
+class CompletionConflict(ValueError):
+    """Another writer changed the receipt. Do not finalize or release it."""
+
+
+def finish_completion(directory, owner, ident):
+    """Under .queue.lock, finish an authenticated done command, never a model turn."""
+    path = completion_path(directory, owner, ident)
+    pending = read(path) if path else None
+    if not pending:
+        return
+    result = pending['result']
+    record = read(request_path(directory, ident))
+    claim = read(claim_path(directory, ident))
+    if (not claim or not record or record.get('deleted') or result.get('status') != 'done'
+            or result.get('request_id') != ident or result.get('owner') != owner
+            or record.get('revision') != result.get('request_revision')
+            or claim.get('request_sha256') != digest(record) or claim.get('owner') != owner
+            or claim.get('status') != 'active' or digest(claim) != pending['claim']):
+        path.unlink(missing_ok=True)
+        return
+    target = directory / 'results' / f"{ident}.r{record['revision']}.json"
+    previous = read(target)
+    if previous != result:
+        if digest(previous) != pending['before'] or (previous or {}).get('status') == 'done':
+            raise CompletionConflict("The receipt changed during recovery")
+        atomic_json(target, result)
+    seal_claim(directory, claim, result)
+    path.unlink(missing_ok=True)
+
+
+def seal_claim(directory, value, result):
+    updated = dict(value, updated_at=result['updated_at'])
+    if result['status'] == "done":
+        updated['status'] = 'done'
+        updated['history'] = [*value['history'], {"event":"done", "owner":value["owner"],
+            "revision":result['request_revision'], "at":result['updated_at']}]
+    atomic_json(claim_path(directory, result['request_id']), updated)
 
 
 def write_result(directory: Path, ident: str, revision: int, status: str, response: str, token=None, *, written_files=()):
@@ -282,12 +353,20 @@ def write_result(directory: Path, ident: str, revision: int, status: str, respon
                 result["thread_id"] = thread_id
         if read(request_path(directory, ident)) != record:
             raise ValueError("Request changed during result writing; no completion was published")
-        atomic_json(directory / "results" / f"{ident}.r{revision}.json", result)
-        value["updated_at"] = result["updated_at"]
-        if status == "done":
-            value["status"] = "done"
-            value["history"].append({"event": "done", "owner": value["owner"], "revision": revision, "at": value["updated_at"]})
-        atomic_json(claim_path(directory, ident), value)
+        dest = directory / "results" / f"{ident}.r{revision}.json"
+        outstanding = completion_path(directory, value['owner'], ident)
+        previous = read(dest)
+        if (previous or {}).get('status') == 'done' or (outstanding and outstanding.exists()):
+            raise ValueError('Completion already recorded or awaiting confirmation')
+        try:
+            atomic_json(dest, result)
+            seal_claim(directory, value, result)
+        except OSError:
+            # Preserve only a fully validated submission. The hash includes the
+            # claim token, so even a takeover with the same owner invalidates it.
+            if status == 'done' and outstanding:
+                atomic_json(outstanding, dict(claim=digest(value), before=digest(previous), result=result))
+            raise
         return result
 
 

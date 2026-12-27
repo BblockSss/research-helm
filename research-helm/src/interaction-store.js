@@ -887,7 +887,24 @@
       this.refreshPage(plan.destination);
       return true;
     }
+    async verifyBatchPage(entry) {
+      const file=await (await this.overviewRoot.getFileHandle(overviewFilename)).getFile();
+      const html=await file.text();
+      if (entry.data.batch_update) {
+        const records=JSON.parse(html.match(embeddedEditsSlot)?.[2]||'null');
+        return Array.isArray(records) && entry.data.pairs.every(({node,after})=>{
+          const row=records.find(r=>r.node_id===node);
+          return after && Object.keys(after.changes).length ?
+            row?.revision===after.revision && row.project_id===entry.project && same(row.changes,after.changes) &&
+            Object.keys(row.changes).every(k=>same(row.base[k],after.base[k])) : !row;
+        });
+      }
+      const rows=JSON.parse(html.match(embeddedWorkspaceSlot)?.[2]||'{}').custom_nodes?.filter(r=>r.paste_id===entry.id)||[];
+      rows.sort((a,b)=>a.paste_order-b.paste_order);
+      return await AtlasVersions.digest(JSON.stringify(rows))===entry.data.digest;
+    }
     async pasteNodes(context) {
+      let batch=!!(context?.request?.batch || context?.entry?.data?.batch_signature);
       const root=this.overviewRoot, directory=this.directory;
       if (!this.ready || !root) throw Error(tr('请先连接当前舰桥根目录。'));
       const commit=async()=>{
@@ -898,17 +915,33 @@
         try {
           return await withOverviewWrite(root,async reservedAt=>{
             if (directory!==this.directory || root!==this.overviewRoot) throw Error(tr('连接目录已更换，请重新操作。'));
-            const io={read:readJSON,write:(dir,name,value,expected)=>writeJSON(dir,name,value,reservedAt,expected),
+            const io={read:readJSON,write:(dir,name,value,expected)=>writeJSON(dir,name,value,reservedAt,expected,value?.kind==='node-edit'),
               publish:()=>writeOverview(root,directory,reservedAt)};
-            if (context) return ResearchNodePaste.run(this,context,io);
+            if (context) {
+              const entry=await ResearchNodePaste.run(this,context,io);
+              if (context.request?.batch) {
+                // A successful reply also certifies the offline snapshot, not just the journal commit.
+                const saved=await readJSON(directory,workspaceFile);
+                if (!saved?.history?.some(h=>h.id===entry.id && !h.undone && h.data?.digest===entry.data.digest) ||
+                    !await this.verifyBatchPage(entry))
+                  throw Error('Cannot verify the saved batch and offline page. Reconnect and check the same batch ID.');
+              }
+              return entry;
+            }
             const pending=await readJSON(directory,'pending-branch-transfer.json');
-            if (pending?.kind==='node-paste') await ResearchNodePaste.recover(this,io,pending);
+            if (pending?.kind==='node-paste') {
+              batch=pending.batch===true || this.workbench?.history?.some(row=>row.id===pending.id && row.data?.batch_signature);
+              await ResearchNodePaste.recover(this,io,pending);
+            }
           });
         } catch(error) {
           if (await readJSON(directory,'pending-branch-transfer.json').catch(()=>true)) {
             this.ready=false;
-            throw Object.assign(Error(tr('操作中断，请重新连接目录核对粘贴结果。')), {pasteUnknown:true});
+            throw Object.assign(Error(batch ? tr('操作中断，请重新连接目录核对这批节点，勿重复操作。') :
+              tr('操作中断，请重新连接目录核对粘贴结果。')), {pasteUnknown:true});
           }
+          if (batch && error.pasteConflict)
+            throw Error(tr('这批节点已有后续修改、引用或任务活动。为保留这些记录，未执行此次操作。'));
           throw error;
         } finally {this.transferring=false;}
       };
@@ -919,7 +952,8 @@
         try {await this.refresh();}
         catch (_) {
           this.ready=false;
-          throw Object.assign(Error(tr('操作已保存，但刷新失败。请重新连接目录后查看，勿重复粘贴。')), {pasteCommitted:true});
+          throw Object.assign(Error(batch ? tr('操作已保存，但刷新失败。请重新连接目录查看这批节点，勿重复操作。') :
+            tr('操作已保存，但刷新失败。请重新连接目录后查看，勿重复粘贴。')), {pasteCommitted:true});
         }
       }
       return entry;
@@ -1189,8 +1223,19 @@
     }
     list({nodeId, projectId, kind, archived = false} = {}) {
       const identity = this.nodeIdentity || (id => id);
-      return this.records.filter(record => !record.deleted && (!nodeId || identity(record.node_id) === identity(nodeId)) && (!projectId || record.project_id === projectId) && (!kind || record.kind === kind) && (record.kind !== 'request' || (this.resultFor(record)?.status === 'done') === archived))
-        .sort((a, b) => b.updated_at.localeCompare(a.updated_at));
+      const records = this.records.filter(record => !record.deleted && (!nodeId || identity(record.node_id) === identity(nodeId)) && (!projectId || record.project_id === projectId) && (!kind || record.kind === kind) && (record.kind !== 'request' || (this.resultFor(record)?.status === 'done') === archived));
+      const bySaved = (a, b) => b.updated_at.localeCompare(a.updated_at);
+      if (!archived || kind !== 'request') return records.sort(bySaved);
+      // Use only this revision's receipt. Keep the previous order for ties and undated history.
+      const completed = new Map();
+      for (const record of records) {
+        const value = this.resultFor(record).updated_at;
+        const stamp = typeof value === 'string' && /^(\d{4}-\d\d-\d\d)T(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d+)?)?(?:Z|[+-](?:[01]\d|2[0-3]):?[0-5]\d)$/i.exec(value);
+        const time = stamp ? Date.parse(value) : NaN;
+        // Date.parse can normalize an impossible date such as February 30.
+        completed.set(record, Number.isFinite(time) && new Date(stamp[1]).toISOString().startsWith(stamp[1]) ? time : -Infinity);
+      }
+      return records.sort((a, b) => completed.get(b) - completed.get(a) || bySaved(a, b));
     }
     async saveReviewRevert(request) {
       if (!this.ready || !validId(request.id) || request.kind !== 'review-revert') throw new Error(tr('撤销请求无效或目录未连接'));

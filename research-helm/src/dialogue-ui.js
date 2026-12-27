@@ -18,7 +18,7 @@
     return tr(errors[code] || '无法核对对话，请检查服务和关联后重试。');
   }
   const fail = code => Object.assign(new Error(message(code)),{routeError:code});
-  function create({store,nodes,ownerOf,nodeAddress,el,button,notify,changed}) {
+  function create({store,nodes,ownerOf,nodeAddress,el,button,notify,changed,activity}) {
     const page = crypto.randomUUID();
     const ctx = node => ({node,project:ownerOf(node),path:nodeAddress(node).map(n => n.id).filter(Boolean)});
     let view, directory, lastRead = Promise.resolve();
@@ -215,7 +215,9 @@
         render();
         if (!panel.hidden) synchronize();
       });
-      toggle.append(el('span','',tr('目标对话')),name,el('span','','⌄'));
+      const selection=el('span','dialogue-selection dialogue-line');
+      selection.append(name);
+      toggle.append(el('span','',tr('目标对话')),selection,el('span','','⌄'));
       panel.hidden = true;
       warning.setAttribute('role','status');
       root.append(toggle,panel,warning);
@@ -239,6 +241,31 @@
       // Sort a copy once per opening. Keep the actual controls in place when
       // the catalogue changes so a pointer or keyboard action retains its ID.
       let frozen=null;
+      function refreshActivity() {
+        if (!activity || !root.isConnected) return;
+        const cat=catalog(node), snapshot=activity(cat);
+        function updateStatus(host,row) {
+          let badge=host.querySelector('.dialogue-activity');
+          const state=row?.id && !cat.issue(row) && snapshot?.get(row.id);
+          const labels=[state?.running && tr('执行中'),state?.queued && tr('排队中')].filter(Boolean);
+          const busy=state?.busy && tr('对话被占用');
+          if (!labels.length && !busy) { badge?.remove();return; }
+          if (!badge) {
+            badge=el('em','dialogue-activity');
+            host.firstChild.after(badge);
+          }
+          const en=document.documentElement.lang==='en';
+          const start=(en?' (':'（')+labels.join(' · ')+(busy && labels.length?' · ':'');
+          const end=en?')':'）';
+          if (badge.textContent===start+(busy||'')+end) return;
+          if (busy) badge.replaceChildren(start,el('b','queue-occupied',busy),end);
+          else badge.textContent=start+end;
+        }
+        updateStatus(selection,cat.lookup(user.target));
+        if (!panel.hidden) for (const card of panel.querySelectorAll('.dialogue-row[data-kind]')) {
+          updateStatus(card.querySelector('.dialogue-line'),cat.lookup({kind:card.dataset.kind,id:card.dataset.binding}));
+        }
+      }
       function updateHeader(cat) {
         const current=cat.lookup(user.target);
         const problem=user.target && cat.issue(user.target);
@@ -264,11 +291,12 @@
           const current=cat.lookup(target);
           const problem=cat.issue(target);
           const choose=card.querySelector('.dialogue-choose');
+          const label=choose.querySelector('.dialogue-line').firstChild;
           const hint=problem || (current?.reserved?'reserved':D.same(current,user.target)?issue:'');
           const small=choose.querySelector('small');
           // A reservation may arrive with no label change. Keep its original
           // slot on both transitions, including when the warning disappears.
-          if (card.offsetHeight && (!current || title(current)!==choose.firstChild.textContent ||
+          if (card.offsetHeight && (!current || title(current)!==label.textContent ||
               (hint?message(hint):'')!==(small?.textContent || '')))
             card.style.height=card.offsetHeight+'px';
           choose.disabled=!!problem;
@@ -278,10 +306,10 @@
           card.querySelector('.dialogue-more').disabled=!current || !!current.reserved;
           if (current) {
             const text=title(current);
-            choose.firstChild.textContent=text;
+            label.textContent=text;
             card.querySelector('.dialogue-more').setAttribute('aria-label',tr('更多操作')+' · '+text);
           }
-          choose.title=choose.firstChild.textContent+' · '+(current?.thread_id || target.id);
+          choose.title=label.textContent+' · '+(current?.thread_id || target.id);
           if (hint) choose.title+=' · '+message(hint);
           if (small && hint) small.textContent=message(hint);
           else if (small) small.remove();
@@ -295,6 +323,7 @@
           shown=view;
           updateHeader(cat);
           if (!panel.hidden) updateRows(cat);
+          refreshActivity();
         }
         if (editing || pop) return;
         if (!panel.hidden && !document.hidden && Date.now()-lastSync>60000) synchronize();
@@ -455,7 +484,9 @@
         item.dataset.binding=row.id || 'once';
         item.classList.toggle('selected',selected);
         const choose=button('','dialogue-choose',()=>select(row));
-        choose.append(el('span','',title(row)));
+        const line=el('span','dialogue-line');
+        line.append(el('span','',title(row)));
+        choose.append(line);
         choose.title=title(row)+(row.id ? ' · '+(row.thread_id || row.id) : '');
         choose.setAttribute('aria-pressed',String(selected));
         if (problem) choose.append(el('small','dialogue-warning',message(problem)));
@@ -477,7 +508,7 @@
         shown=view;
         const cat=catalog(node);
         updateHeader(cat);
-        if (panel.hidden) { frozen=null; return; }
+        if (panel.hidden) { frozen=null; refreshActivity();return; }
         frozen ||= ordered(cat,node);
         const scroll=panel.scrollTop;
         panel.replaceChildren();
@@ -508,6 +539,7 @@
         grid.append(card(D.once,cat));
         once.append(grid);
         panel.append(once);
+        refreshActivity();
         panel.scrollTop=scroll;
       }
       function report(code) {
@@ -518,7 +550,7 @@
         (target || toggle).scrollIntoView({block:'nearest'});
       }
       render();
-      return {root,render,redraw,report,dismiss,dispose,clearIssue:()=>{ if (issue) { issue=''; render(); } }};
+      return {root,render,redraw,refreshActivity,report,dismiss,dispose,clearIssue:()=>{ if (issue) { issue=''; render(); } }};
     }
     // Only an original task timestamp can move a conversation up. Ignore
     // missing or malformed dates, including days normalized by Date.parse.
@@ -591,7 +623,7 @@
             mountDetailPin(block.firstChild,owner,v.row,pins.includes(v.row.id));
           if (v.row?.thread_id) block.firstChild.title=v.row.thread_id;
           if (total) v.states.forEach((records,index)=>{
-            const status=group([tr('待处理'),tr('待接续'),tr('已处理')][index],records,false,index===2,node.id);
+            const status=group([tr('待处理'),tr('已中断'),tr('已处理')][index],records,false,index===2,node.id);
             status.dataset.commentGroup=key+':'+index;
             status.dataset.taskStatus=['pending','blocked','done'][index];
             block.append(status);

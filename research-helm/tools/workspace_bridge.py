@@ -16,7 +16,8 @@ import storage_manager as storage
 
 ROOT = Path(__file__).resolve().parents[1]
 LIMIT = 128 * 1024 * 1024
-MATERIAL_OPS = {'material-preview', 'material-pick', 'material-prepare', 'material-commit', 'material-allow', 'material-info'}
+MATERIAL_OPS = {'material-preview', 'material-pick', 'material-prepare', 'material-commit', 'material-allow', 'material-info',
+                'material-batch-status', 'material-batch-allow', 'material-batch-track'}
 QUEUES = {'basic-material-requests', 'material-requests', 'file-locations', 'project-actions', 'program-actions'}
 # Permissions apply to individual record types, never a tree of arbitrary files.
 RECORDS = set(('agent-clients agent-controls agent-replies agent-requests agent-settings '
@@ -185,6 +186,27 @@ def remove_paste(root, parts, row):
     return True
 
 
+def rollback_batch_edit(root, parts, row):
+    # Only a pristine, newly added edit in this open transaction can be removed.
+    ident = row['node_id']
+    if (parts != ['interactions', 'node-edits', ident + '.json'] or row.get('kind') != 'node-edit'
+            or not re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9-]{0,119}', ident)
+            or row.get('schema_version') != 2 or row.get('revision') != 1 or row.get('previous') is not None
+            or row.get('edit_history') or not re.fullmatch('[a-f0-9-]{36}', row['batch_id'])):
+        raise PermissionError
+    with storage.locks(root):
+        plan = json.loads(safe_path(root, 'interactions/pending-branch-transfer.json').read_bytes())
+        if (plan.get('kind') != 'node-paste' or not plan.get('batch') or plan.get('id') != row['batch_id']
+                or plan.get('destination') != row['project_id'] or safe_path(root, storage.PENDING).exists()
+                or not any(p['node'] == ident and p['before'] is None and p['after'] == row for p in plan['pairs'])):
+            raise PermissionError
+        path = safe_path(root, '/'.join(parts))
+        if json.loads(path.read_bytes()) != row:
+            raise PermissionError
+        path.unlink()
+    return True
+
+
 class Handler(BaseHTTPRequestHandler):
     protocol_version = 'HTTP/1.1'
     timeout = 15
@@ -231,6 +253,10 @@ class Handler(BaseHTTPRequestHandler):
             if op == 'basic' and parts == [] and not data:
                 from basic_service import ensure
                 result = ensure(server.root)
+            elif op == 'batch-edit-ready' and parts == [] and not data:
+                result = True
+            elif op == 'batch-edit-remove':
+                result = rollback_batch_edit(server.root, parts, json.loads(data))
             elif op == 'paste-ready' and parts == [] and not data:
                 result = True
             elif op == 'paste-remove':
@@ -257,7 +283,7 @@ class Handler(BaseHTTPRequestHandler):
                     if safe_path(server.root, storage.PENDING).exists():
                         raise PermissionError
                     if op == 'compare-write':
-                        if not (parts[:2] in (['data','notes'], ['interactions','requests']) or
+                        if not (parts[:2] in (['data','notes'], ['interactions','requests'], ['interactions','node-edits']) or
                                 parts == ['interactions','workbench-state.json']):
                             raise PermissionError
                         message = json.loads(data)

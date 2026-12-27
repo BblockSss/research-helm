@@ -196,6 +196,12 @@
       async pasteReady() {
         try {return await call('paste-ready',[]);} catch (_) {return false;}
       }
+      async batchReady() {
+        try {return await call('batch-edit-ready',[]);} catch (_) {return false;}
+      }
+      removeBatchEdit(name,record) {
+        return call('batch-edit-remove',[...this.parts,name],JSON.stringify(record));
+      }
       removePaste(name,record) {
         return call('paste-remove',[...this.parts,name],JSON.stringify(record));
       }

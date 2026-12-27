@@ -17,7 +17,8 @@
     const readOutputs = new Set(), unreadByNode = new Map(), countsByNode = new Map();
     store.nodeIdentity = references.identity;
     const reverter = globalThis.ResearchReviewRevert.create({store, notify, refreshPage, onComplete: onRevertComplete});
-    const dialogues = ResearchDialogueUI.create({store,nodes,ownerOf,nodeAddress,el,button,notify,changed:()=>{
+    const dialogues = ResearchDialogueUI.create({store,nodes,ownerOf,nodeAddress,el,button,notify,
+      activity:catalog=>runner.dialogueActivity(catalog),changed:()=>{
       draft?.picker?.redraw();
       redrawDetail();
     }});
@@ -32,7 +33,7 @@
     }
     const runner = globalThis.ResearchNodeAgent.create({store,dialogues,routeFailure, nodes, ownerOf, nodeAddress, taskReview, activeProject, notify,
       showRecords: (nodeId, recordId) => recordId && nodes.has(nodeId) ? showNodeRecords(nodeId, recordId) : showManager({nodeId, kind: 'request'}),
-      showConnections, onConnectionChange: renderConnections,
+      showConnections, onConnectionChange: renderConnections, onJobsChange: jobsChanged,
       onPublicationCheck: requestPublicationCheck});
     store.materialServiceOnline = () => (store.basicOnline() && store.basicStatus.material_tracking) || runner.materialTracking();
     const webAssistant = globalThis.ResearchWebAssistantSession.create({store, showConnections});
@@ -422,7 +423,7 @@
     function refreshEditorConnection() {
       if (!editor.open) return;
       const save = editor.querySelector('#comment-save');
-      if (save) save.textContent = store.ready ? tr('保存') : tr('连接目录并保存');
+      if (save && !draft?.session) save.textContent = store.ready ? tr('保存') : tr('连接目录并保存');
       const destination = editor.querySelector('#comment-destination');
       if (destination) {
         destination.hidden = store.ready;
@@ -444,12 +445,13 @@
       topButton.title = store.ready ? tr('点击管理笔记') : tr`连接${tr.pageFolder()}后可保存笔记`;
       refreshFolderPrompts();
       renderConnections();
-      if (manager.open) fillManager();
       renderTaskRecords();
+      if (manager.open) fillManager();
       onChange({nodeEditsChanged, customNodesChanged, trashChanged, workspaceChanged});
     }
     async function closeEditor(destination = null, event) {
       if (saving || draft?.targetBusy || draft?.picker?.dismiss(event)) return;
+      if (draft?.session) return finishQueue(false);
       if (dirty && !await globalThis.ResearchDismiss.confirm(draft?.cached ? tr('内容尚未保存。关闭后，可在当前标签页重新打开草稿继续编辑。要关闭吗？') : tr('草稿未能暂存。关闭会丢失未保存的内容，仍要关闭吗？'), globalThis.ResearchDismiss.anchor(event), tr('关闭编辑'), {discardLabel: draft?.cached ? '' : tr('放弃并关闭')})) return;
       if (draft?.images) {
         nodeEditor.detachNote();
@@ -494,7 +496,7 @@
       if (model) model.disabled = saving || !!submitted || !draft?.runModelReady;
     }
     async function refreshRunEffort({modelChanged = false} = {}) {
-      if (!editor.open || !draft || draft.kind !== 'request' || saving) return;
+      if (!editor.open || !draft || draft.session || draft.kind !== 'request' || saving) return;
       const current = draft, version = ++runEffortVersion;
       current.picker?.redraw();
       if (modelChanged) { current.runOptionsPending = true; updateProcessButton(); }
@@ -603,7 +605,7 @@
     // Switch only for a real click in the dialog or focus on another option.
     function previewMessage(event) {
       const target = event.target;
-      if (!editor.open || !draft || saving || !preview.hidden || target.closest('dialog') !== editor ||
+      if (!editor.open || !draft || draft.session || saving || !preview.hidden || target.closest('dialog') !== editor ||
           target.closest('.comment-writing-area,.comment-field-label,#inline-insert-menu,#inline-image-file') ||
           (event.type === 'focusin' && target === editor)) return;
       editor.classList.remove('choosing-image');
@@ -708,10 +710,147 @@
       }
       return [...aliases];
     }
+    const operating = new Set();
+    let liveTasks=new Map();
+    function updateLiveTasks() {
+      const rows=runner.processing();
+      liveTasks=new Map(rows.filter(row=>row.record).map(row=>[row.record.id,row]));
+      return rows;
+    }
+    function queueIdentity({job,item}) {
+      return JSON.stringify([job.service_instance,job.id,item?.id,item?.revision,job.queue_generation ?? 0]);
+    }
+    function queueButtons(row,host) {
+      host.dataset.queueKey=queueIdentity(row);
+      for (const [label,cls,action] of [[tr('编辑'),'comment-edit','pause'],[tr('取消发送'),'queue-cancel','cancel']]) {
+        const control=button(label,'toolbar-button '+cls,()=>queueCommand(row,action));
+        control.disabled=operating.has(row.item.id);
+        host.append(control);
+      }
+    }
+    const queuedKey=record=>draftKey(record.node_id,'request',record.id)+':queued';
+    function queuedDraft(record) {
+      try {
+        const saved=JSON.parse(sessionStorage.getItem(queuedKey(record)));
+        if (saved?.workspace===ResearchDialogues.workspace() && saved.revision===record.revision &&
+            saved.updated_at===record.updated_at && typeof saved.body==='string') return saved;
+      } catch (_) {}
+    }
+    async function syncQueue() {
+      await runner.refreshQueue();
+      if (store.loading) await store.loading;
+      await store.refresh();
+    }
+    async function queueCommand(row,action) {
+      const {record}=row;
+      if (operating.has(record.id) || saving || editor.open) return;
+      if (action==='pause' && nodeEditor.busy() && !await finishDetailsBeforeTask()) return;
+      if (operating.has(record.id) || editor.open) return;
+      const origin=runner.isOpen()?runner.recordsHost:manager.open?manager:document;
+      operating.add(record.id);
+      let confirmed=false;
+      try {
+        const session=runner.queueSession(row);
+        await runner.queueAction(session,action);
+        confirmed=true;
+        if (action==='pause') {
+          if (editor.open || (origin===manager && !manager.open) || (origin===runner.recordsHost && !runner.isOpen()) ||
+              (origin===document && document.querySelector('dialog[open]'))) {
+            await runner.queueAction(session,'resume');
+          } else await openEditor(record.node_id,'request',record,'',session);
+        }
+        await syncQueue();
+        if (action==='cancel') notify(tr('已取消发送，任务已回到待处理。'));
+      } catch (error) {
+        notify(confirmed && !error.queueCode ? tr('操作已确认，请刷新任务记录核对。') : error.message,{error:true});
+        await runner.refreshQueue().catch(()=>{});
+      } finally {
+        operating.delete(record.id);
+        for (const card of document.querySelectorAll('.queue-actions'))
+          if (card.dataset.requestId===record.id) for (const b of card.children) b.disabled=false;
+      }
+    }
+    function queueLeaseLost(current,error) {
+      if (current!==draft) return;
+      clearInterval(current.lease);
+      current.expired=error.message;
+      editor.querySelector('.queue-editor-help').textContent=tr('本次编辑已失效。关闭不会重新排队，请核对任务记录。');
+      const state=editor.querySelector('#comment-save-state');
+      state.textContent=current.expired;
+      state.dataset.state='error';
+      editor.querySelector('#comment-save').disabled=true;
+    }
+    function maintainQueue(current) {
+      current.lease=setInterval(async()=>{
+        if (current!==draft || saving || current.renewing || current.expired) return;
+        try { await (current.renewing=runner.queueAction(current.session,'renew')); }
+        catch(error) { queueLeaseLost(current,error); }
+        finally { current.renewing=null; }
+      },45000);
+    }
+    async function finishQueue(saveChanges) {
+      const current=draft, session=current.session;
+      if (saving || (saveChanges && current.expired)) return;
+      const input=editor.querySelector('#comment-body'), state=editor.querySelector('#comment-save-state');
+      if (saveChanges && !ResearchFields.check(input)) return;
+      if (!saveChanges && dirty && !current.cached &&
+          !await ResearchDismiss.confirm(tr('草稿未能暂存。关闭会丢失未保存的内容，仍要关闭吗？'),null,tr('关闭编辑'),{discardLabel:tr('放弃并关闭')})) return;
+      if (draft!==current || saving) return;
+      saving=true; input.readOnly=true;
+      editor.querySelector('#comment-save').disabled=true;
+      try {
+        if (current.renewing) await current.renewing.catch(()=>{});
+        if (current.expired && saveChanges) return;
+        if (!current.expired) {
+          state.textContent=saveChanges?tr('正在保存……'):tr('正在恢复排队……');
+          await runner.queueAction(session,saveChanges?'save':'resume',
+            input.value===session.body.replace(/\r\n?/g,'\n')?session.body:input.value);
+          if (saveChanges) try { sessionStorage.removeItem(current.key); } catch (_) {}
+        }
+        clearInterval(current.lease);
+        clearPreview();
+        editor.close(); draft=null; dirty=false;
+        const top=editorReturnAgent, scope=editorReturnScope;
+        editorReturnAgent=false; editorReturnScope=undefined;
+        let feedback=current.expired || (saveChanges?tr('已保存，任务已按原顺序恢复排队。'):
+          tr('已按原文恢复排队，未发送草稿。'));
+        try { await syncQueue(); }
+        catch (_) { if (!current.expired) feedback=tr('操作已确认，请刷新任务记录核对。'); }
+        if (top) await runner.open();
+        else if (scope) showManager(scope);
+        notify(feedback,{error:!!current.expired});
+      } catch (error) {
+        if (current!==draft) return;
+        if (['image','invalid'].includes(error.queueCode) && saveChanges) {
+          state.textContent=error.message; state.dataset.state='error';
+        } else queueLeaseLost(current,error);
+        await runner.refreshQueue().catch(()=>{});
+      } finally {
+        saving=false;
+        if (current===draft) {
+          input.readOnly=false;
+          editor.querySelector('#comment-save').disabled=!!current.expired;
+        }
+      }
+    }
+
     function storeDraft() {
       if (!draft) return;
       const input = document.getElementById('comment-body');
       draft.body = input.value;
+      if (draft.session) {
+        dirty=draft.body!==draft.original.body.replace(/\r\n?/g,'\n');
+        try {
+          if (dirty) sessionStorage.setItem(draft.key,JSON.stringify({body:draft.body,workspace:ResearchDialogues.workspace(),
+            revision:draft.original.revision,updated_at:draft.original.updated_at}));
+          else sessionStorage.removeItem(draft.key);
+          draft.cached=true;
+        } catch (_) {draft.cached=false;}
+        const state=editor.querySelector('#comment-save-state');
+        state.textContent=draft.expired || (dirty?tr('未保存到文件'):tr('此任务已暂停，其他任务可继续处理。'));
+        state.dataset.state=draft.expired?'error':dirty?'unsaved':'saved';
+        return;
+      }
       const saved = draft.original?.routing;
       const original = draft.original?.body || '';
       dirty = !!draft.pendingWrite || draft.body !== original.replace(/\r\n?/g, '\n') || !!(draft.picker && draft.original && (
@@ -741,8 +880,13 @@
       notify(tr('节点详情尚未保存，请完成保存后再提交 AI 任务。'), {error: true});
       return false;
     }
-    async function openEditor(entryId, kind, original = null, problem = '') {
-      if (saving) return;
+    async function openEditor(entryId, kind, original = null, problem = '', session = null) {
+      if (saving || editor.open) return;
+      if (!session && kind==='request' && original) {
+        try { await runner.guardEdit(original); }
+        catch (error) { notify(error.message,{error:true}); return; }
+        if (saving || editor.open) return;
+      }
       if (kind === 'request' && nodeEditor.busy() && !await finishDetailsBeforeTask()) return;
       editorReturnAgent = runner.isOpen(); if (editorReturnAgent) runner.close();
       editorReturnScope = manager.open && managerScope ? {...managerScope} : undefined;
@@ -750,13 +894,16 @@
       const node = nodes.get(entryId);
       if (node) jumpTo(entryId);
       const nodeId = original?.node_id || references.identity(entryId);
-      const key = draftKey(nodeId, kind, original?.id);
+      const key = session ? queuedKey(original) : draftKey(nodeId, kind, original?.id);
       let cached;
       try { cached = JSON.parse(sessionStorage.getItem(key)); } catch (_) { /* Start from the saved record. */ }
-      const routed=kind==='request' && (!original || !!original.routing);
+      const routed=!session && kind==='request' && (!original || !!original.routing);
       if (cached?.workspace && (cached.workspace!==ResearchDialogues.workspace() || cached.revision!==original?.revision)) cached=null;
+      if (session) cached=queuedDraft(original);
+      else if (!cached && original && kind==='request' && queuedDraft(original)) cached={...queuedDraft(original),
+        target:original.routing?.target, runModel:original.routing?.model,runEffort:original.routing?.effort};
       const pending = cached?.pendingRecord;
-      draft = {nodeId, entryId, kind, original, key,
+      draft = {nodeId, entryId, kind, original, key, session,
         writeId:cached?.writeId,
         pendingWrite:pending && pending.node_id===nodeId && pending.kind===kind &&
           (!original || pending.id===original.id) ? {next:pending} : null,
@@ -788,14 +935,19 @@
       const area = el('div', 'comment-writing-area');
       fieldLabel.append(citationHint);
       area.append(input, preview);
-      body.append(fieldLabel, area, el('p', 'comment-help', tr('右键可插入公式、图片或材料引用。')));
-      attachMessage(draft, input, cached);
+      body.append(fieldLabel, area, el('p', session?'comment-help queue-editor-help':'comment-help', session ?
+        tr('保存后按原顺序恢复排队。直接关闭会按原文排队，草稿保留在本页。请保留原有图片及顺序。') :
+        tr('右键可插入公式、图片或材料引用。')));
+      if (!session) attachMessage(draft, input, cached);
       const destination = el('p', 'comment-help');
       destination.id = 'comment-destination'; body.append(destination);
       const actions = el('div', 'comment-editor-actions');
       const save = button('', 'comment-primary', () => saveEditor()); save.id = 'comment-save';
       actions.append(save);
-      if (kind === 'request') {
+      if (session) {
+        save.textContent=tr('保存');
+        maintainQueue(draft);
+      } else if (kind === 'request') {
         const process = button(tr('保存并发送'), 'comment-primary comment-save-run', () => saveEditor(draft?.picker?'target':'project')); process.id = 'comment-save-run';
         actions.append(process);
         const connections = button(tr('查看连接状态'), 'toolbar-button', event => closeEditor('connections', event));
@@ -803,7 +955,7 @@
       }
       if (kind==='note') actions.append(el('span', 'comment-help', tr('Ctrl + S 保存')));
       const footer = el('div', 'dialog-footer'); footer.append(state);
-      if (kind === 'request') {
+      if (!session && kind === 'request') {
         const settings = el('div', 'comment-run-settings');
         const modelLabel = el('label', '', tr('模型')), modelSelect = el('select'); modelSelect.id = 'comment-run-model';
         modelSelect.title = routed ? tr('设置随任务保存，沿用全局时在发送时取值。') : tr('仅用于本次提交；全局默认值在右上角「AI任务」中设置。');
@@ -911,6 +1063,7 @@
     }
     async function saveEditor(sessionMode = null) {
       if (!draft || saving || draft.targetPending || draft.targetBusy) return;
+      if (draft.session) return finishQueue(true);
       const state = document.getElementById('comment-save-state'), input = document.getElementById('comment-body'), save = document.getElementById('comment-save');
       if (!ResearchFields.check(input)) return;
       if (draft.original && !dirty && !sessionMode && !draft.refreshPending) { state.textContent = tr('当前内容已保存，无需重复保存。'); return; }
@@ -988,7 +1141,12 @@
         }
         const newTaskSaved = !sessionMode && !draft.original && record.kind === 'request' && (!record.agent_role || record.agent_role === 'project');
         if (!draft.original || dirty) {
-          const next = await store.save(record, draft.original, {editorSave:true, rememberTarget:!!draft.picker, noteImages:draft.images});
+          const write=async()=>{
+            if (draft.original && record.kind==='request') await runner.guardEdit(draft.original);
+            return store.save(record, draft.original, {editorSave:true, rememberTarget:!!draft.picker, noteImages:draft.images});
+          };
+          const next = draft.original && record.kind==='request' && navigator.locks ?
+            await navigator.locks.request('atlas-task-submit',write) : await write();
           bindSaved(next);
           committed = true;
           await store.refreshSaved(next);
@@ -1099,6 +1257,7 @@
       const text = handoffText(record);
       try { await navigator.clipboard.writeText(text); notify(tr('接手说明已复制，可粘贴到目标对话。')); }
       catch (_) {
+        if (card.matches('details')) card.open=true;
         let field = card.querySelector('.comment-handoff-text');
         if (!field) { field = el('textarea', 'comment-body comment-handoff-text'); field.readOnly = true; field.setAttribute('aria-label', tr('接手说明，可手动复制')); card.append(field); }
         field.value = text; field.focus(); field.select(); notify(tr('浏览器未允许自动复制，接手说明已选中，请按 Ctrl+C。'));
@@ -1151,10 +1310,6 @@
       const target = document.getElementById('node-ai-task-records')?.querySelector(selector);
       if (!target?.open) throw new Error(tr('节点已定位，任务记录未能展开。'));
       return assistantTaskInfo(record);
-    }
-    async function withdrawRecord(record, origin) {
-      if (record.kind === 'note') return deleteNote(record, origin);
-      return deleteTask(record, origin, {withdraw: true});
     }
     // Deletion is a visibility change, local to the private note. Keep neither
     // a second copy of the body nor a preview in shared workspace history.
@@ -1220,12 +1375,11 @@
       if (record?.kind !== 'request' || !Array.isArray(record.deletion_history)) return [];
       return record.deletion_history.filter(row => row?.kind === 'task-delete' && typeof row.date === 'string' && row.data?.requestId === record.id);
     }
-    async function deleteTask(record, origin, {withdraw = false} = {}) {
+    async function deleteTask(record, origin) {
       const active = store.claimFor(record)?.status === 'active' || runner.hasActiveTask(record.id);
-      const question = (withdraw ? tr('撤回这条 AI 任务？可在「修改记录」撤销，已有回执和 App 对话会保留。') :
-        tr('删除这条 AI 任务？可在「修改记录」撤销，已有回执和 App 对话会保留。')) +
-        (active ? tr('网页中正在处理该任务的批次会中断。') : '');
-      if (!await globalThis.ResearchDismiss.confirm(question, origin, withdraw ? tr('撤回') : tr('删除'), {removal: true})) return;
+      const question = tr('删除这条 AI 任务？可在「修改记录」撤销，已有回执和 App 对话会保留。') +
+        (active ? tr('如果任务仍在执行，删除可能会中断整个批次。') : '');
+      if (!await globalThis.ResearchDismiss.confirm(question, origin, tr('删除'), {removal: true})) return;
       if (deletingTasks.has(record.id)) return;
       deletingTasks.add(record.id);
       try {
@@ -1233,11 +1387,11 @@
           nodeId: record.node_id, title: record.node_title || nodes.get(record.node_id)?.title || 'AI 任务',
           description: record.body.trim().split('\n')[0].slice(0, 80), data: {requestId: record.id, revision: record.revision}});
         await store.save({...record, deleted: true, deletion_id: history[0].id, deletion_history: history}, record, {preserveRevision: true});
-        notify(withdraw ? tr('任务已撤回，可从「修改记录」恢复。') : tr('任务已删除，可从「修改记录」恢复。'), {origin});
+        notify(tr('任务已删除，可从「修改记录」恢复。'), {origin});
       }
       catch (error) {
         const result = error.taskVisibilitySaved || error.taskVisibilityUnknown ? error.message :
-          withdraw ? tr('撤回未完成。') + error.message : tr`删除未完成。${error.message}`;
+          tr`删除未完成。${error.message}`;
         notify(result, {error: true, origin});
       }
       finally { deletingTasks.delete(record.id); }
@@ -1257,18 +1411,56 @@
       else delete next.deletion_id;
       await store.save(next, record, {preserveRevision: true});
     }
+    const sendingCards=new Set();
+    async function sendPending(entryId, record, control) {
+      if (sendingCards.has(record.id) || !control.isConnected || editor.open || previewActive()) return;
+      const origin=globalThis.ResearchDismiss.anchor(null,control);
+      sendingCards.add(record.id);
+      control.disabled=true;
+      try {
+        const submitted=await runner.start(entryId,record,{fromCard:true,
+          sessionMode:record.session_mode==='new'?'new':'project'});
+        if (!submitted) throw new Error(tr('暂时无法确认任务是否已提交。请先查看顶部「AI任务」中的记录，勿重复提交。'));
+        notify(tr('已提交 1 条任务，可在顶部“AI任务”中查看进度。'),{origin});
+      } catch (error) {
+        notify(message(error,false),{error:true,origin});
+      } finally {
+        sendingCards.delete(record.id);
+        control.disabled=false;
+      }
+    }
     async function retryTask(entryId, record, result, control, origin) {
-      if (!await globalThis.ResearchDismiss.confirm(tr('重新提交这条任务？之前写入的文件会保留，AI 会重新读取当前节点和任务。'), origin, tr('重新提交'))) return;
+      if (!await globalThis.ResearchDismiss.confirm(tr('继续处理这项任务？AI 会核对已有进展，接着完成剩余工作。'), origin, tr('继续'))) return;
       control.disabled = true;
       try {
-        await runner.start(entryId, record, {sessionMode: result.continuation?.session_mode === 'new' ? 'new' : 'project', retryResult: result});
-        notify(tr('已提交重试，可从顶部「AI任务」查看进度。'), {origin});
+        const submitted = await runner.start(entryId, record, {sessionMode: result.continuation?.session_mode === 'new' ? 'new' : 'project', retryResult: result});
+        if (!submitted) throw new Error(tr('暂时无法确认任务是否已提交。请先查看顶部「AI任务」中的记录，勿重复提交。'));
+        notify(tr('已请求继续处理，可从顶部「AI任务」查看进度。'), {origin});
       } catch (error) {
         notify(message(error), {error: true, origin});
         if (error.code === 'SERVICE_OFFLINE') showConnections();
       } finally { control.disabled = false; }
     }
     // These entries are only for the connected user's search, never the assistant or HTML snapshot.
+    // The progress field is service-owned. An answer, error or executor
+    // receipt can contain the very same words and must remain verbatim.
+    const progressLabels = new Set(['正在回复','正在执行命令','正在修改文件','正在调用工具','正在检索','正在处理任务',
+      '正在开启独立新对话','正在连接项目会话','正在连接独立' + document.documentElement.dataset.workspaceLabel + '编辑会话']);
+    function interruptionReason(reason, code) {
+      if (code === 'incomplete' && reason === 'Codex 本轮未完成' ||
+          code === 'missing' && reason === '本轮未取得有效完成回执。' ||
+          code === 'stopped' && reason === '任务已停止；已写入的修改保留，不会自动重启') return tr(reason);
+      const partial = code === 'partial' && /^已完成 (\d+\/\d+) 条留言；部分留言尚未有有效完成回执，请查看节点留言的处理结果$/.exec(reason);
+      return partial ? tr('已完成 {} 条留言；部分留言尚未有有效完成回执，请查看节点留言的处理结果', partial[1]) : reason;
+    }
+    function receiptText(result) {
+      const {response, interruption_notice:code} = result;
+      const note = '已有文件修改保留；尚未完成的部分需要核对后再继续。';
+      if (!code || result.status !== 'blocked' || !result.interrupted_answer || result.continuation?.reason ||
+          typeof response !== 'string' || !response.endsWith('\n' + note)) return response;
+      const before = response.slice(0, -note.length - 1), start = before.lastIndexOf('\n') + 1;
+      return before.slice(0, start) + interruptionReason(before.slice(start), code) + '\n' + tr(note);
+    }
     let searchRecords = null;
     const answerText = new WeakMap();
     const recordKey = (record, part) => record.kind + '-' + record.id + '-' + part;
@@ -1335,7 +1527,7 @@
               return answerText.get(result);
             }
           });
-          add('receipt', answer ? tr('补充记录') : tr('处理记录'), result.response);
+          add('receipt', answer ? tr('补充记录') : tr('处理记录'), receiptText(result));
         }
       }
       return searchRecords.get(references.identity(nodeId)) || [];
@@ -1389,7 +1581,7 @@
       preview.append(row);
       return preview;
     }
-    function recordCard(record, showNode = false, entryId = record.node_id) {
+    function recordCard(record, showNode = false, entryId = record.node_id, processingRow = null) {
       const searchable = (element, part) => {
         element.dataset.searchKey = recordKey(record, part);
         return element;
@@ -1401,17 +1593,21 @@
       const blocked = result?.status === 'blocked', continuation = blocked ? result.continuation : null;
       const terminal = result?.status === 'done' || blocked;
       let state = record.kind === 'note' ? tr('笔记') : ({done: tr('已处理'), working: tr('处理中')}[result?.status] || tr('待处理'));
-      if (blocked) state = {failed: tr('处理失败'), stopped: tr('已停止')}[continuation?.status] || tr('待接续');
+      if (blocked) state = {failed: tr('处理失败'), stopped: tr('已停止')}[continuation?.status] || tr('已中断');
       if (!terminal && claim?.status === 'active') state = matching ? tr('已认领') : tr('任务已更新，待交接');
       if (!terminal && matching && claim?.status === 'released') state = tr('待接手');
-      recordCards.set(details, {record, threadId: result?.thread_id});
+      const row=processingRow || (isTask ? liveTasks.get(record.id) : null);
+      const pending=isTask && !row && !terminal;
+      if (row) state=processingRow?tr('任务'):row.state;
+      recordCards.set(details, {record, threadId: row?.job?.thread_id || result?.thread_id, row, pending});
       const summary = el('summary', '', state);
       const content = searchable(recordBody(record, entryId, showNode), 'body');
       summary.append(recordPreview(record, content));
       details.append(summary);
       if (showNode) {
         if (nodes.has(record.node_id)) {
-          if (isTask) details.append(button(record.node_title, 'comment-node-link', () => openTaskInNode(details, record)));
+          if (pending) details.append(el('p','comment-help',record.node_title));
+          else if (isTask) details.append(button(record.node_title, 'comment-node-link', () => openTaskInNode(details, record)));
           else summary.append(el('span', 'note-node-name', record.node_title));
         }
         else details.append(el('p', 'comment-help', tr`原节点：${record.node_title}（当前图中已不存在，记录仍保留）`));
@@ -1434,7 +1630,7 @@
         if (terminal && showNode && nodes.has(record.node_id)) {
           meta.append(button(tr('在节点中打开'), 'source-open-button comment-open-node', () => openTaskInNode(details, record)));
         }
-        const openApp = globalThis.ResearchNodeAgent.appLink(result?.thread_id);
+        const openApp = terminal && !row && globalThis.ResearchNodeAgent.appLink(result?.thread_id);
         if (openApp) {
           openApp.classList.replace('toolbar-button', 'source-open-button');
           meta.append(openApp);
@@ -1485,11 +1681,20 @@
         const report = el('div', 'comment-result');
         if (blocked) {
           report.append(el('strong', '', tr('接续记录')));
-          if (continuation?.reason) report.append(el('p', 'comment-receipt-text', continuation.reason));
-          if (continuation?.last_progress) report.append(el('p', 'comment-help', tr`最后进度：${continuation.last_progress}`));
+          if (typeof result.interrupted_answer === 'string' && result.interrupted_answer.trim()) {
+            report.append(el('p', 'comment-help', result.answer_batch_size > 1 ?
+              tr('中断前收到的本批回答（未确认完成）') : tr('中断前收到的回答（未确认完成）')),
+              el('p', 'comment-receipt-text', result.interrupted_answer));
+          }
+          if (continuation?.reason) report.append(el('p', 'comment-receipt-text',
+            interruptionReason(continuation.reason, result.interrupted_answer && result.interruption_notice)));
+          if (continuation?.last_progress) {
+            const progress = continuation.last_progress;
+            report.append(el('p', 'comment-help', tr`最后进度：${progressLabels.has(progress) ? tr.service(progress, 'editor-status') : progress}`));
+          }
           if (continuation?.reply_forwarded_at) report.append(el('p', 'comment-help', tr('本机服务曾转交回复给 Codex。')));
         }
-        report.append(searchable(el('p', 'comment-receipt-text', result.response), 'receipt'));
+        report.append(searchable(el('p', 'comment-receipt-text', receiptText(result)), 'receipt'));
         details.append(report);
       }
       if (result?.status === 'done') {
@@ -1503,13 +1708,32 @@
         if (actions.childElementCount) details.append(actions);
         return details;
       }
-      if (isTask) actions.append(button(tr('复制接手说明'), 'toolbar-button comment-handoff', () => copyTask(record, details)));
+      if (row) {
+        if (!processingRow && row.editable) {
+          actions.classList.add('queue-actions');actions.dataset.requestId=record.id;
+          queueButtons(row,actions);
+          details.append(actions);
+        }
+        return details;
+      }
+      if (pending) {
+        const send=button(tr('发送'),'toolbar-button comment-send',()=>sendPending(entryId,record,send));
+        send.disabled=!!result || claim?.status==='active' || (matching && claim?.status==='done') ||
+          !nodes.has(record.node_id) || runner.hasActiveTask(record.id);
+        actions.append(send);
+      }
       if (blocked && claim?.status !== 'active' && nodes.has(record.node_id)) {
-        const retry = button(tr('重新提交'), 'toolbar-button comment-retry', event => retryTask(entryId, record, result, retry, globalThis.ResearchDismiss.anchor(event)));
+        const retry = button(tr('继续'), 'toolbar-button comment-retry', event => retryTask(entryId, record, result, retry, globalThis.ResearchDismiss.anchor(event)));
         actions.append(retry);
       }
-      actions.append(button(tr('编辑'), 'toolbar-button comment-edit', () => openEditor(entryId, record.kind, record)),
-        button(record.kind === 'note' ? tr('删除') : tr('撤回'), 'toolbar-button comment-delete', event => withdrawRecord(record, globalThis.ResearchDismiss.anchor(event))));
+      actions.append(button(tr('编辑'), 'toolbar-button comment-edit', () => openEditor(entryId, record.kind, record)));
+      if (!isTask) actions.append(button(tr('删除'), 'toolbar-button comment-delete', event => deleteNote(record, globalThis.ResearchDismiss.anchor(event))));
+      if (isTask && !pending) {
+        const handoff = button(tr('复制接手说明'), 'toolbar-button comment-handoff', () => copyTask(record, details));
+        handoff.title = tr('粘贴到 AI 对话以继续任务。');
+        handoff.setAttribute('aria-description', handoff.title);
+        actions.append(handoff);
+      }
       if (!isTask) actions.append(stamp);
       details.append(actions); return details;
     }
@@ -1521,14 +1745,14 @@
       if (!records.length) wrapper.append(el('p', 'comment-help', tr('暂无记录。')));
       return wrapper;
     }
-    function taskGroups(filter, showNode, entryId, includeEmptyCompleted = true) {
-      const active = store.list({...filter, kind: 'request'});
-      const done = store.list({...filter, kind: 'request', archived: true});
+    function taskGroups(filter, showNode, entryId, exclude = new Set()) {
+      const active = store.list({...filter, kind: 'request'}).filter(record=>!exclude.has(record.id));
+      const done = store.list({...filter, kind: 'request', archived: true}).filter(record=>!exclude.has(record.id));
       const pending = [], blocked = [];
       for (const record of active) (store.resultFor(record)?.status === 'blocked' ? blocked : pending).push(record);
-      const groups = [group(tr('AI任务 · 待处理'), pending, showNode, true, entryId),
-        group(tr('待接续'), blocked, showNode, true, entryId)];
-      if (done.length || includeEmptyCompleted) groups.push(group(tr('已处理'), done, showNode, true, entryId));
+      const groups = [group(tr('待处理'), pending, showNode, true, entryId),
+        group(tr('已中断'), blocked, showNode, true, entryId)];
+      groups.push(group(tr('已处理'), done, showNode, true, entryId));
       return groups;
     }
     function detailAddButton(label, className, action) {
@@ -1581,7 +1805,8 @@
       const focused = document.activeElement;
       return {top: body.scrollTop, open: [...body.querySelectorAll('details')].map(item => [viewSectionKey(item), item.open]),
         anchors: candidates.map(item => ({id: item.id, offset: item.rect.top - bounds.top})),
-        focus: container.contains(focused) ? {id: focused.id, record: viewSectionKey(focused.closest(scrollableRecord) || focused), tag: focused.tagName, text: focused.textContent} : null};
+        focus: container.contains(focused) ? {id: focused.id, queue:focused.closest('[data-queue-key]')?.dataset.queueKey,
+          section:viewSectionKey(focused.closest('details') || focused), record: viewSectionKey(focused.closest(scrollableRecord) || focused), tag: focused.tagName, text: focused.textContent} : null};
     }
     function restoreManagerView(saved, container = manager) {
       if (!saved) return;
@@ -1602,10 +1827,16 @@
         }
       }
       if (saved.focus) {
-        const scope = saved.focus.record ? records.get(saved.focus.record) : container;
-        const byId = saved.focus.id && document.getElementById(saved.focus.id);
-        const target = byId && container.contains(byId) ? byId : [...(scope?.querySelectorAll('button,summary') || [])].find(item => item.tagName === saved.focus.tag && (saved.focus.tag === 'SUMMARY' || item.textContent === saved.focus.text));
-        (target?.getBoundingClientRect().height ? target : container).focus({preventScroll: true});
+        const {id,record,queue,tag,text,section}=saved.focus;
+        // Identical labels on different jobs must never redirect a keyboard action.
+        const scope=queue ? [...container.querySelectorAll('[data-queue-key]')].find(e=>e.dataset.queueKey===queue)
+          : record ? records.get(record) : container;
+        const byId=id && document.getElementById(id);
+        const target=byId && scope?.contains(byId) ? byId : [...(scope?.querySelectorAll('button,summary,h3,a') || [])].find(item=>
+          item.tagName===tag && item.closest('[data-queue-key]')?.dataset.queueKey===queue &&
+          (tag==='SUMMARY' ? viewSectionKey(item.parentElement)===section : item.textContent===text));
+        const fallback=queue ? container.querySelector('.agent-processing > summary') : null;
+        (!target?.disabled && target?.getBoundingClientRect().height ? target : fallback || container).focus({preventScroll:true});
       }
     }
     function projectPicker(id, selection, projectIds, onChange, className) {
@@ -1670,7 +1901,7 @@
       const research = data.projects.flatMap(p => (store.ready && store.researchHistory?.[p.root_id]) || p.research_history || []);
       const workspaceHistory = historyEntries();
       const events = [...workspaceHistory, ...taskHistory, ...noteHistory, ...(store.confirmationHistory || []), ...research];
-      const savedEdits = store.ready ? nodeEditor.legacyHistory(new Set(events.filter(row => row.kind === 'edit').map(row => row.nodeId))) : [];
+      const savedEdits = store.ready ? nodeEditor.legacyHistory(new Set(events.flatMap(row=>row.kind==='edit'?[row.nodeId]:row.data?.batch_update&&!row.undone?row.data.members:[]))) : [];
       const records = [...events, ...savedEdits].filter(row=>row.kind==='project-trash' ||
         (!archived.has(row.project) && !(row.kind==='transfer' && archived.has(row.data.source))));
       header.append(projectPicker('history-project-filter', historyProject, records.map(row => row.project), selection => {
@@ -1696,7 +1927,8 @@
         const item = el('section', 'node-edit-list-item');
         item.dataset.historyId = row.id;
         item.dataset.historyKind = row.kind;
-        const kind = (row.kind === 'review' && !row.nodeId || row.kind === 'base-confirm' && row.data.review_all) ? tr('确认全部变更') : labels[row.kind];
+        const kind = row.kind==='paste' && row.data?.batch_signature ? (row.data.batch_update?tr('批量更新节点'):tr('批量创建节点')) :
+          (row.kind === 'review' && !row.nodeId || row.kind === 'base-confirm' && row.data.review_all) ? tr('确认全部变更') : labels[row.kind];
         const heading = el('p', 'history-entry-title', kind);
         if (historyEditedByAI(row)) {
           const badge = el('span', 'history-ai-badge', 'AI');
@@ -1709,7 +1941,8 @@
         const time = Number.isFinite(stamp) ? new Date(stamp).toLocaleString('zh-CN', {hour12: false}) : tr('时间未知');
         const separator = document.documentElement.lang === 'en' ? ', ' : '、';
         const display = historyText(row);
-        const description = row.kind==='paste' ? tr(row.description) :
+        const description = row.kind==='paste' && row.data?.batch_signature ? tr`共 ${row.data.members.length} 个节点` :
+          row.kind==='paste' ? tr(row.description) :
           row.kind === 'research' ? row.fields.map(f => fieldNames.get(f) || f).join(separator) :
           ['edit','saved-edit'].includes(row.kind) && row.description ? row.description.split('、').map(label=>tr(label)).join(separator) : display.description;
         const request = row.kind === 'task-delete' && store.records.find(record => record.kind === 'request' &&
@@ -1759,7 +1992,10 @@
           });
           if (row.kind === 'paste' || row.kind === 'project-trash' || row.kind === 'research' || row.kind === 'task-delete' || row.kind === 'note-delete' || row.kind === 'base-confirm' && !row.data.review_node && !row.data.review_all) action.disabled = label === tr('撤销') ? Boolean(row.undone) : !row.undone;
           if (staleNote || historyActionPending) action.disabled = true;
-          action.setAttribute('aria-label', `${label}${labels[row.kind]} ${display.title}`);
+          const actionName = row.kind === 'paste' && row.data?.batch_signature ?
+            row.data.batch_update ? (className === 'history-undo'?tr('撤销批量更新节点'):tr('重做批量更新节点')) :
+            (className === 'history-undo' ? tr('撤销批量创建节点') : tr('重做批量创建节点')) : label + labels[row.kind];
+          action.setAttribute('aria-label', `${actionName} ${display.title}`);
           actions.append(action);
         }
         if (actions.childElementCount) footer.append(actions);
@@ -1810,18 +2046,65 @@
       if (feedback) manager.append(feedback);
       restoreManagerView(saved);
     }
-    function renderTaskRecords() {
-      const signature = JSON.stringify([store.ready, taskRecordProject, store.records.filter(r => r.kind === 'request'), store.results, store.claims]);
-      if (signature === taskRecordsSignature) return;
+    let queueSignature='';
+    function jobsChanged() {
+      const rows=updateLiveTasks();
+      draft?.picker?.refreshActivity();
+      const key=JSON.stringify(rows.map(r=>[r.item?.id,r.item?.revision,r.state,r.editable,r.job.queue_generation,r.job.thread_id]));
+      if (key!==queueSignature) {
+        queueSignature=key;
+        if (manager.open && managerScope?.kind==='request') fillManager();
+        if (document.getElementById('node-ai-task-records')) redrawDetail();
+      }
+      renderTaskRecords(true);
+    }
+    function processingGroup(rows) {
+      const current=el('details','comment-group agent-processing');
+      current.dataset.commentGroup=tr('处理中'); current.open=true;
+      current.append(el('summary','',tr`处理中 · ${rows.length}`));
+      runner.jobWarnings(current,taskRecordProject);
+      const rendered=new Set();
+      for (const row of rows) {
+        const card=runner.jobCard(row,!rendered.has(row.job.id));
+        rendered.add(row.job.id);
+        card.dataset.queueKey=queueIdentity(row);
+        const {record,item,job}=row;
+        if (record) {
+          recordCards.set(card,{record,threadId:job.thread_id,row});
+          const details=recordCard(record,false,record.node_id,row);
+          card.insertBefore(details,card.children[1] || null);
+        } else if (item?.body) card.append(el('p','comment-task-body',item.body));
+        if (row.editable) {
+          const actions=el('div','queue-actions');
+          actions.dataset.requestId=record.id;
+          queueButtons(row,actions); card.append(actions);
+        }
+        current.append(card);
+      }
+      return current;
+    }
+    function renderTaskRecords(progress = false) {
+      const rows=updateLiveTasks().filter(r=>!taskRecordProject || r.job.project_id===taskRecordProject);
+      const ids=new Set(rows.map(r=>r.item?.id).filter(Boolean));
+      const signature = JSON.stringify([store.ready, taskRecordProject, [...ids], store.records.filter(r => r.kind === 'request'), store.results, store.claims]);
+      const host=runner.recordsHost;
+      if (signature === taskRecordsSignature) {
+        if (progress && store.ready) {
+          const saved=captureManagerView(host);
+          host.querySelector('.agent-processing')?.replaceWith(processingGroup(rows));
+          restoreManagerView(saved,host);
+        }
+        return;
+      }
       taskRecordsSignature = signature;
-      const host = runner.recordsHost, saved = captureManagerView(host);
+      const saved = captureManagerView(host);
       host.replaceChildren(el('h3', '', tr('任务记录')));
       host.append(projectPicker('agent-record-project', taskRecordProject, store.records.filter(record => record.kind === 'request').map(record => record.project_id), selection => {
         taskRecordProject = selection;
         renderTaskRecords();
       }, 'agent-record-filter'));
       const filter = taskRecordProject ? {projectId: taskRecordProject} : {};
-      if (store.ready) host.append(...taskGroups(filter, true));
+      if (store.ready) host.append(processingGroup(rows),...taskGroups(filter, true, undefined, ids));
       else host.append(el('p', 'comment-help', tr('连接目录后显示已保存的任务与处理结果。')));
       restoreManagerView(saved, host);
     }
@@ -2270,7 +2553,7 @@
       try {
         if (!store.ready) await store.connect();
         const result=await store.pasteNodes({
-          entry,redo,request,nodes,ownerOf,references,isDeleted,visibleBranch,canPasteAt,nodeSources,
+          entry,redo,request,nodes,ownerOf,references,isDeleted,visibleBranch,canPasteAt,nodeSources,nodeEditor,
           data, runner, publication:()=>loadedPublication,
           check:()=>!previewActive() && !nodeEditor.busy() && !rename.busy() && !changingProject && !dirty && !saving &&
             (!request || (activeProject()===project && canPasteAt(request.target,request.project) &&
@@ -2280,7 +2563,7 @@
         // project. Keep navigation and both clipboard histories untouched.
         if (assistantGuard) return result;
         if (!previewActive() && activeProject()===project && result.project===project && !nodeEditor.busy() && !rename.busy()) {
-          if (!entry || redo) jumpTo(result.nodeId);
+          if (!entry || redo || entry.data.batch_update) jumpTo(result.nodeId);
           else if (nodes.has(result.data.parent)) jumpTo(result.data.parent);
         }
       } finally { pasting=false; }
@@ -2316,6 +2599,185 @@
           !nodes.get(id)?.related_ids.includes(target))
         throw Error('Link result is uncertain. Check the source node before retrying.');
       return {status:'linked',source_id:source,target_id:target,node_id:id,project_id:project,revision};
+    }
+    const approvalInFlight=new Map();
+    const {previewCount}=ResearchBatch;
+    async function previewHint(entry,current) {
+      const count=previewCount(entry);
+      if (!count) return {};
+      const project=entry.project, batch_id=entry.id, guard=batchGuard(project,current);
+      // Best-effort metadata only, after verified persistence. A replay, a poll,
+      // or a page reload must never register a later file at the same address.
+      let identity=entry.replayed?'check_required':'path_only';
+      if (!entry.replayed && guard()) {
+        try {
+          const root=await ResearchMaterialConnect(store,false);
+          if (root && guard()) {
+            const result=await root.material('batch-track',{project,batch_id},AbortSignal.timeout(12000));
+            if (['tracked','partial'].includes(result?.identity)) identity=result.identity;
+          }
+        } catch (_) { /* Links remain usable without the local preview service. */ }
+      }
+      return {local_files:count,preview:'check_required',identity,instruction:
+        (identity==='tracked'?'Links saved. ':'Links saved. Original file identity is not confirmed for every link. Verify the current files. ')+
+        'Use batch-status to check access. Only the user can approve batch-preview.'};
+    }
+    function batchGuard(project,current) {
+      const safe=assistantWriteGuard(current);
+      return ()=>safe() && activeProject()===project && canPasteAt(null,project) && !nodeEditor.busy() && !store.transferring;
+    }
+    async function batchRead(args,current,inspect) {
+      const {project,batch_id,ids}=args;
+      const guard=batchGuard(project,current);
+      if (!ResearchNodeEditor.validNodeId(project) || !guard() || pasteBlocked() ||
+          Object.keys(args).some(k=>k!=='project' && k!==(inspect?'ids':'batch_id')) ||
+          !inspect && !(typeof batch_id==='string' && /^[a-f0-9-]{36}$/.test(batch_id)))
+        throw Error('Check project, batch and active page. Finish edits before proceeding.');
+      await store.loading;
+      await store.refresh();
+      if (!guard() || pasteBlocked() || store.pasteReadIssue || await store.agentRead(null,'pending-branch-transfer.json') ||
+          (await store.publishedContent())?.snapshot!==loadedPublication || !guard())
+        throw Error('Workspace changed. Check the connected page and saved records.');
+      const ctx={nodes,nodeEditor,ownerOf,isDeleted,nodeSources};
+      if (inspect) {
+        const result=await ResearchBatch.inspect(ctx,project,ids);
+        if (!guard()) throw Error('The active page changed.');
+        return result;
+      }
+      const base={project_id:project,batch_id},entries=store.workbench.history.filter(h=>h.id===batch_id);
+      if (!entries.length) return {...base,status:'not_found'};
+      const [entry]=entries;
+      if (entries.length!==1 || entry.project!==project || entry.kind!=='paste' || !entry.data?.batch_signature)
+        throw Error('Check the batch and project IDs.');
+      if (entry.undone) return {...base,status:'undone'};
+      const {members,digest,batch_update:update,batch_keys:keys}=entry.data;
+      if (members.some(id=>!nodes.has(id)||isDeleted(id)||ownerOf(id)!==project))
+        return {...base,status:'changed'};
+      if (update) {
+        if (await ResearchBatch.hash(entry.data.pairs)!==digest ||
+            entry.data.pairs.some(p=>!ResearchReview.equal(p.after,store.nodeEdits.find(r=>r.node_id===p.node)||null)))
+          return {...base,status:'changed'};
+      } else {
+        const rows=store.customNodes.filter(r=>r.paste_id===batch_id).sort((a,b)=>a.paste_order-b.paste_order);
+        if (rows.length!==members.length || await AtlasVersions.digest(JSON.stringify(rows))!==digest ||
+            rows.some((r,i)=>r.node_id!==members[i] || r.parent_id!==nodes.get(r.node_id)?.parent))
+          return {...base,status:'changed'};
+        base.mapping=Object.fromEntries(keys.map((k,i)=>[k,members[i]]));
+      }
+      const synced=await store.verifyBatchPage(entry);
+      return {...base,status:!synced?'incomplete':update?'updated':'created',count:members.length,node_ids:members,
+        parent_ids:members.map(id=>nodes.get(id).parent??null),html_synced:synced,local_files:previewCount(entry)};
+    }
+    async function batchPreview(args,current,ask) {
+      const {batch_id:id,project}=args;
+      const prior=approvalInFlight.get(id);
+      const previous=prior?.project===project && prior.root===store.overviewRoot ? prior : null;
+      // This page's connection dialog blocks normal operations. Only report
+      // the matching outstanding request, without refreshing or authorizing.
+      if (previous?.dialog?.open && current() && store.ready && activeProject()===project &&
+          !previewActive() && Object.keys(args).length===2)
+        return {project_id:project,batch_id:id,status:'awaiting_user',preview:'awaiting_user',
+          instruction:'The user needs to connect the local material service. Poll batch-status.'};
+      const receipt=await batchRead(args,current,false);
+      if (!receipt.html_synced || !receipt.local_files) return receipt;
+      const check=batchGuard(project,current);
+      const result=(preview,extra={})=>({...receipt,preview,...extra});
+      if (previous?.pending) return result('awaiting_user');
+      let root;
+      try {root=await ResearchMaterialConnect(store,false);} catch (_) {}
+      if (!check()) throw Error('The active page changed.');
+      if (!root && !ask) return result(previous?.status==='declined'?'declined':'service_unavailable');
+      if (root) {
+        let state;
+        try {state=await root.material('batch-status',args,AbortSignal.timeout(12000));} catch (_) {}
+        if (!check()) throw Error('The active page changed.');
+        if (!state || !['authorized','awaiting_user','not_authorized'].includes(state.preview))
+          return result('unverified',{reason:state?.error||'Reconnect an updated local material service.'});
+        if (state.preview==='authorized') approvalInFlight.delete(id);
+        if (state.preview!=='not_authorized') return result(state.preview);
+        if (!ask) return result(previous?.status==='declined'&&!previous.cancelledConnection?'declined':state.preview,
+          {identity:state.identity,...(previous?.reason?{reason:previous.reason}:{})});
+      }
+      // User consent runs outside the write lock and outside the assistant
+      // request lifetime. A status query or an identical batch never prompts.
+      const pageRoot=store.overviewRoot;
+      const pending={pending:true,root:pageRoot,project};
+      approvalInFlight.set(id,pending);
+      const samePage=batchGuard(project,()=>store.ready && store.overviewRoot===pageRoot);
+      (async()=>{
+        try {
+          if (!root) {
+            const dialog=el('dialog','comment-dialog'),go=button(tr('连接本机材料服务'),'toolbar-button',e=>{
+              if (e.isTrusted) dialog.close('connect');
+            });
+            go.dataset.browserInput='The user must connect the material service and approve any local prompt.';
+            dialog.append(el('p','comment-help',tr('材料关联已保存。连接后，请在本机核对需要预览的文件。')),
+              go,button(tr('取消'),'toolbar-button',()=>dialog.close()));
+            pending.dialog=dialog;
+            document.body.append(dialog);
+            try {
+              await new Promise(resolve=>{dialog.onclose=resolve;dialog.showModal();});
+              if (dialog.returnValue!=='connect') {pending.cancelledConnection=true;pending.status='declined';return;}
+            } finally {dialog.remove();delete pending.dialog;}
+            if (!samePage()) throw Error('Page changed.');
+            root=await ResearchMaterialConnect(store,true);
+          }
+          if (!samePage()) throw Error('Page changed.');
+          const answer=await root.material('batch-allow',{...args,en:document.documentElement.lang==='en'});
+          pending.status=['authorized','declined'].includes(answer?.preview)?answer.preview:'unverified';
+          if (answer?.error) pending.reason=answer.error;
+        } catch (_) {pending.status='unverified';}
+        finally {
+          pending.pending=false;
+          if (pending.status==='authorized' && approvalInFlight.get(id)===pending) approvalInFlight.delete(id);
+          if (samePage()) notify(pending.status==='authorized'?tr('已完成本批材料的预览授权。'):
+            pending.status==='declined'?tr('未授权预览，材料关联已保留。'):tr('未能核实预览授权，请核对本批材料。'),
+            {error:pending.status==='unverified'});
+        }
+      })();
+      return result('awaiting_user',{instruction:'Ask the user to review the local prompt. Poll batch-status. Never approve for the user.'});
+    }
+    async function assistantUpdateNodes(args,_refresh,current) {
+      const {project,batch_id}=args;
+      if (!ResearchNodeEditor.validNodeId(project) || Object.keys(args).some(k=>!['project','batch_id','nodes','files'].includes(k)))
+        throw Error('Specify only project, batch_id, nodes and optional files.');
+      const safe=assistantWriteGuard(current);
+      const guard=()=>safe() && activeProject()===project && canPasteAt(null,project);
+      if (pasteBlocked() || !guard()) throw Error('Open the project and finish pending edits before updating nodes.');
+      const entry=await applyPaste(null,false,{project,target:null,origin:project,update:true,batch:args},guard);
+      const {members,pairs,digest}=entry.data;
+      if (!current() || entry.id!==batch_id || entry.project!==project ||
+          !store.workbench.history.some(r=>r.id===batch_id && !r.undone && r.data.digest===digest) ||
+          pairs.some(p=>!ResearchReview.equal(p.after,store.nodeEdits.find(r=>r.node_id===p.node)||null)))
+        throw Error('Uncertain update. Check batch-status before retrying.');
+      return {status:entry.replayed?'already_updated':'updated',project_id:project,batch_id,node_ids:members,
+        count:members.length,changed:pairs.filter(p=>!ResearchReview.equal(p.before,p.after)).length,
+        html_synced:true,...await previewHint(entry,current)};
+    }
+    async function assistantCreateNodes(args, _refresh, current) {
+      const {project,batch_id}=args;
+      const free=Object.hasOwn(args,'free'), target=free ? null : args.under;
+      const valid=ResearchNodeEditor.validNodeId;
+      if (free===Object.hasOwn(args,'under') || (free ? args.free!==true : !valid(target)) ||
+          !valid(project) || Object.keys(args).some(k=>!['project','under','free','batch_id','nodes','files'].includes(k)))
+        throw Error('Specify project and either under NODE_ID or free.');
+      const safe=assistantWriteGuard(current);
+      const guard=()=>safe() && activeProject()===project && canPasteAt(null,project) && canPasteAt(target,project);
+      if (pasteBlocked() || !guard())
+        throw Error('Open the specified project, check the parent and finish any pending operation before creating nodes.');
+      const row=await applyPaste(null,false,{target,project,origin:project,batch:args},guard);
+      const {members,batch_keys:keys,digest}=row.data;
+      const saved=store.workbench?.history?.find(h=>h.id===batch_id);
+      const copies=store.customNodes.filter(r=>r.paste_id===batch_id).sort((a,b)=>a.paste_order-b.paste_order);
+      if (!current() || row.id!==batch_id || !saved || saved.undone || saved.data.digest!==digest ||
+          saved.project!==project || !members.length || copies.length!==members.length ||
+          await AtlasVersions.digest(JSON.stringify(copies))!==digest ||
+          !copies.every((r,i)=>r.node_id===members[i] && r.project_id===project && !isDeleted(r.node_id) &&
+            ownerOf(r.node_id)===project && nodes.get(r.node_id)?.parent===r.parent_id))
+        throw Error('Cannot verify the created nodes. Check Change History and retry only the identical batch.');
+      return {status:row.replayed?'already_created':'created',batch_id,project_id:project,parent_id:target,
+        node_ids:members,parent_ids:copies.map(r=>r.parent_id),count:members.length,html_synced:true,
+        mapping:Object.fromEntries(keys.map((k,i)=>[k,members[i]])),...await previewHint(row,current)};
     }
     async function assistantPaste(args, _refresh, current) {
       const {source,branch=false}=args;
@@ -2382,7 +2844,7 @@
         item.dataset.paste=branch?'branch':'node';
         return item;
       };
-      const first=count && add(tr('节点'),false);
+      const first=count && add(tr`节点（${nodes.get(source)?.title || source}）`,false);
       if (count>1) add(tr`分支（共 ${count} 个节点）`,true);
       if (!count) pasteMenu.append(el('p','context-submenu-state',tr('请先复制一个可用节点。')));
       pasteMenu.hidden=false;
@@ -2582,10 +3044,17 @@
         }, 0));
         menu.append(openApp);
       }
+      if ((saved?.row || saved?.pending) && record) {
+        const copy=menuItem(menu,tr('复制接手说明'),()=>{
+          closeMenu(true); copyTask(record,card);
+        },'context-menu-item comment-handoff');
+        copy.title=tr('粘贴到 AI 对话以继续任务。');
+        copy.setAttribute('aria-description',copy.title);
+      }
       if (record) menuItem(menu, tr('删除'), event => {
         const origin = globalThis.ResearchDismiss.anchor(event, menuReturnFocus);
         closeMenu(true);
-        if (note) withdrawRecord(record, origin);
+        if (note) deleteNote(record, origin);
         else deleteTask(record, origin);
       });
       if (!menu.childElementCount) return false;
@@ -2793,7 +3262,11 @@
         topButton.title = store.ready ? tr('点击管理笔记') : tr`连接${tr.pageFolder()}后可保存笔记`;
       }, recordSearchEntries, rebaseEditor:nodeEditor.rebase, detailAddButton, notesSection, taskSection, decorate, markOutputsRead, openEditor, locateFile, canTrackMaterial: () => store.overviewRoot && store.materialServiceOnline(), bindRevert: reverter.bind, openTrash: nodeTrash.open, deleteMapNode, workControl: workStatus.control,
       startAssistant: (actions, view) => globalThis.ResearchAssistant?.start(store, {
-        ...actions, ...storage.actions, paste:assistantPaste, link:assistantLink,
+        ...actions, ...storage.actions, paste:assistantPaste, link:assistantLink, 'create-nodes':assistantCreateNodes,
+        'update-nodes':assistantUpdateNodes,
+        'inspect-nodes':(args,_,current)=>batchRead(args,current,true),
+        'batch-status':(args,_,current)=>batchPreview(args,current,false),
+        'batch-preview':(args,_,current)=>batchPreview(args,current,true),
         tasks: args => assistantTasks(args).map(assistantTaskInfo),
         task: ({id}) => {
           const record = assistantTask(id), result = store.resultFor(record);

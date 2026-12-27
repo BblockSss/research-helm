@@ -2,7 +2,7 @@
 (() => {
   'use strict';
   const categories = {get notes() { return tr('笔记'); }, get tasks() { return tr('AI 任务及回执'); }, get history() { return tr('修改记录'); }, get trash() { return tr('回收站'); }, get snapshots() { return tr('历史及当前快照'); }};
-  const statuses = {get deleted() { return tr('已删除'); }, get saved() { return tr('已保存'); }, get done() { return tr('已完成'); }, get pending() { return tr('待处理'); }, get blocked() { return tr('待接续'); },
+  const statuses = {get deleted() { return tr('已删除'); }, get saved() { return tr('已保存'); }, get done() { return tr('已完成'); }, get pending() { return tr('待处理'); }, get blocked() { return tr('已中断'); },
     get active() { return tr('认领或批次中'); }, get recorded() { return tr('已记录'); }, get undone() { return tr('已撤销'); }, get historical() { return tr('历史版本'); }, get current() { return tr('当前版本'); }, get unknown() { return tr('未知'); }};
   const categoryStatuses = {
     tasks:['deleted','done','pending','blocked','active','unknown'],
@@ -360,7 +360,7 @@
           names[row.project] || row.project, row.date || tr('日期未知'), size(row.bytes)].filter(Boolean);
         if (row.category === 'notes' && row.deletions) label.push(tr`${row.deletions} 条删除历史`);
         if (row.category === 'tasks') label.push(tr`${row.receipts} 份回执 · ${row.deletions} 条删除历史`);
-        item.append(el('strong', row.reason ? tr('保留 · ') + tr.service(row.reason) : tr('清理'),row.reason ? '' : 'storage-accent'),
+        item.append(el('strong', row.reason ? tr('保留 · ') + (row.reason === '待处理或待接续，须先单独处理或撤回' ? tr('待处理或已中断，须先单独处理或删除') : tr.service(row.reason)) : tr('清理'),row.reason ? '' : 'storage-accent'),
           el('span',label.join(' · ')), el('div',previewTitle(row) + (row.excerpt ? ' — ' + row.excerpt : '')), el('small',row.key));
         if (row.images?.length) {
           const details = el('details');

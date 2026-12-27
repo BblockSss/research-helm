@@ -2410,7 +2410,10 @@
         default: throw new Error(tr('这条记录不支持撤销或重做。'));
       }
       $('undo-node-layout').hidden = !latestLayoutChange();
-      if (recorded) showToast(redo ? tr('已重做所选改动。') : entry.kind === 'review' ?
+      if (recorded && entry.kind === 'paste' && entry.data?.batch_signature) {
+        if (entry.data.batch_update) showToast(redo ? tr('已重做本次批量更新。') : tr('已撤销本次批量更新。'));
+        else showToast(redo ? tr('已重新创建这批节点。') : tr('已撤销本次批量创建。'));
+      } else if (recorded) showToast(redo ? tr('已重做所选改动。') : entry.kind === 'review' ?
         tr('已撤回确认，相关条目已恢复为待确认。') : tr('已撤销所选改动。'));
       return true;
     } catch (error) { showToast(error.message, {error: true}); return false; }
@@ -3728,7 +3731,7 @@
   const detailRows = 'details[id], details[data-record-id], details[data-comment-group], #node-ai-task-records details[data-record-section]';
   const detailKey = item => item.id ? 'id:'+item.id : item.dataset.recordId ? 'record:'+item.dataset.recordId :
     item.dataset.recordSection ? 'section:'+item.dataset.recordSection : 'group:'+item.dataset.commentGroup;
-  const taskControls = ['summary','.dialogue-detail-pin','.agent-open-app','.comment-handoff','.comment-retry','.comment-edit','.comment-delete'];
+  const taskControls = ['summary','.dialogue-detail-pin','.agent-open-app','.comment-handoff','.comment-retry','.comment-edit','.queue-cancel','.comment-delete'];
   function captureDetailView(content, visibleFiles = null) {
     const top = content.scrollTop, left = content.scrollLeft;
     const open = new Map([...content.querySelectorAll(detailRows)].map(item => [detailKey(item), item.open]));
@@ -3760,7 +3763,7 @@
     if (tasks && content.dataset.detailTab === 'tasks') {
       const owner = tasks.contains(focused) && focused.closest(detailRows+',.dialogue-empty');
       const control = owner && taskControls.find(selector => focused.matches(selector));
-      if (control) taskFocus = {key:detailKey(owner),control};
+      if (control) taskFocus = {key:detailKey(owner),control,queue:focused.closest('[data-queue-key]')?.dataset.queueKey};
       else if (visibleFiles && owner && focused.dataset.searchKey && focused === searchTargets.get(currentHit?.key) &&
                focused.querySelector('mark.search-current'))
         taskFocus = {key:detailKey(owner),search:focused.dataset.searchKey};
@@ -3826,7 +3829,9 @@
       const control = saved.taskFocus?.control;
       if (restoreFocus && owner && tasks.contains(owner) && document.activeElement === document.body) {
         if (taskControls.includes(control)) {
-          (owner.querySelector(control) || owner.querySelector('summary'))?.focus({preventScroll:true});
+          const next=owner.querySelector(control);
+          const match=next && !next.disabled && next.closest('[data-queue-key]')?.dataset.queueKey===saved.taskFocus.queue;
+          (match ? next : owner.querySelector('summary'))?.focus({preventScroll:true});
         } else if (saved.taskFocus.search && saved.taskFocus.search === currentHit?.key) {
           const target = searchTargets.get(currentHit.key);
           if (target && owner.contains(target) && target.querySelector('mark.search-current')?.getClientRects().length) {

@@ -21,7 +21,7 @@
     return !record.generated_task && record.revision === 1 && record.context?.id === record.node_id &&
       record.body === legacyEditorTask;
   }
-  const labels = {get queued() { return tr('等待执行'); }, get running() { return tr('处理中'); }, get waiting() { return tr('需要回复'); }, get stopping() { return tr('正在停止'); }, get stopped() { return tr('已停止'); }, get done() { return tr('已完成'); }, get blocked() { return tr('待接续'); }, get failed() { return tr('未完成'); }};
+  const labels = {get queued() { return tr('等待执行'); }, get running() { return tr('处理中'); }, get waiting() { return tr('需要回复'); }, get stopping() { return tr('正在停止'); }, get stopped() { return tr('已停止'); }, get done() { return tr('已完成'); }, get blocked() { return tr('已中断'); }, get failed() { return tr('未完成'); }};
   const reviewerLabels = {get user() { return tr('每次问我'); }, get auto_review() { return tr('帮我批准'); }};
   const reviewLabels = {get inProgress() { return tr('正在审查'); }, get approved() { return tr('已批准'); }, get denied() { return tr('未批准'); }, get timedOut() { return tr('超时，操作未获准'); }, get aborted() { return tr('已中止'); }};
   const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; };
@@ -32,7 +32,7 @@
     link.href = `codex://threads/${threadId}`;
     return link;
   }
-  function create({store, dialogues, routeFailure, nodes, ownerOf, nodeAddress, taskReview, activeProject, notify, showRecords, showConnections, onConnectionChange = () => {}, onPublicationCheck = () => {}}) {
+  function create({store, dialogues, routeFailure, nodes, ownerOf, nodeAddress, taskReview, activeProject, notify, showRecords, showConnections, onJobsChange, onConnectionChange = () => {}, onPublicationCheck = () => {}}) {
     const clientId = crypto.randomUUID();
     let service = null, jobs = [], pollPromise = null, starting = false, lastBeat = 0, signature = '';
     let resultSignature = null, lastResultCheck = 0;
@@ -58,9 +58,8 @@
     const reviewerLabel = el('label', '', tr('操作审批 ')), reviewerSelect = el('select'); reviewerSelect.id = 'agent-reviewer';
     effortLabel.append(effortSelect); reviewerLabel.append(reviewerSelect); modelLabel.append(modelSelect); settings.append(modelLabel, effortLabel, reviewerLabel);
     const settingsState = el('p', 'comment-help', tr('全局默认设置用于所有项目的新任务；正在执行的任务不受影响。')); settingsState.setAttribute('role', 'status');
-    const list = el('div', 'agent-job-list');
     const recordsHost = el('section', 'agent-records'); recordsHost.id = 'agent-task-records';
-    body.append(status, connectionLink, settings, settingsState, list, recordsHost); dialog.append(header, body); document.body.append(dialog);
+    body.append(status, connectionLink, settings, settingsState, recordsHost); dialog.append(header, body); document.body.append(dialog);
     const top = button(tr('AI任务'), 'text-button agent-open', () => open()); document.querySelector('.topbar-right').prepend(top);
     const toast = el('div', 'agent-toast'); toast.id = 'agent-toast'; toast.hidden = true; toast.setAttribute('role', 'status'); document.body.append(toast);
     const attention = el('section', 'agent-attention'); attention.id = 'agent-attention'; attention.hidden = true;
@@ -156,7 +155,38 @@
       if (online()) return {...launch, state:'connected', text:connectedText()};
       return {...launch, state:'offline', text:tr('未连接'), detail:launchMessage || tr('需要 AI 时可在此启动本机 AI 服务。')};
     }
-    function currentJob(job) { return online() && active.has(job.status) && job.service_instance === service.instance_id; }
+    function releasedJob(job) {
+      // A previous service could release the claim and save a continuation
+      // without replacing the running row. Never infer this from age.
+      if (job.status === 'queued' || service.active_job === job.id || !job.requests?.length ||
+          job.receipt_delayed || service.receipt_delayed?.includes(job.id)) return false;
+      return job.requests.every(item => {
+        const record = store.records.find(r => r.id === item.id && !r.deleted && r.revision === item.revision);
+        if (!record) return false;
+        const claim = store.claimFor(record), result = store.resultFor(record);
+        return claim?.status === 'released' && (!claim.owner || claim.owner === 'atlas-' + job.id) &&
+          (!claim.request_revision || claim.request_revision === item.revision) &&
+          result?.status === 'blocked' && result.owner === 'atlas-' + job.id &&
+          result.request_id === item.id && result.request_revision === item.revision && result.continuation;
+      });
+    }
+    function unresolved(job) {
+      return job.stop_unconfirmed || job.receipt_delayed || service?.receipt_delayed?.includes(job.id);
+    }
+    function checkRecovery(job) {
+      if (!job) return;
+      if (job.stop_unconfirmed) throw new Error(tr('暂时无法确认任务是否已停止。请先查看原对话和任务记录，勿重复提交。'));
+      throw new Error(job.receipt_conflict ?
+        tr('任务回执已被更改，未覆盖。请核对任务记录和原对话，勿重复提交。') : tr('正在重新保存任务记录，暂勿重复提交。'));
+    }
+    function currentJob(job) {
+      return online() && active.has(job.status) && job.service_instance === service.instance_id && !unresolved(job) && !releasedJob(job);
+    }
+    function latestStatus(main, pending) {
+      return pending?.status_delayed === true && Number.isSafeInteger(pending.status_seq) && pending.status_seq > 0 &&
+        (!main || (pending.id === main.id && pending.service_instance === main.service_instance &&
+          pending.status_seq > (main.status_seq || 0))) ? pending : main;
+    }
     let lastBasic;
     const connectedBasic = () => store.updateVersion && store.basicOnline() ? store.basicStatus.instance_id : undefined;
     async function beat(closed = false) {
@@ -230,10 +260,31 @@
     modelSelect.addEventListener('change', () => saveSetting('model', modelSelect.value || null));
     effortSelect.addEventListener('change', () => saveSetting('effort', effortSelect.value || null));
     reviewerSelect.addEventListener('change', () => saveSetting('approval_reviewer', reviewerSelect.value));
+    const waitStops = new Set();
+    // Older services marked this exact pre-turn cancellation as a stale route.
+    const stoppedWait = job => job.status === 'stopped' && !job.turn_attempted && !job.stop_unconfirmed &&
+      !job.receipt_delayed && (job.wait_cancelled === true && !job.route_error ||
+        job.waiting_writer === false && job.route_error === 'stale' && job.message === '等待已结束，任务未发送。');
     async function stop(job, control) {
+      if (waitStops.has(job.id)) return;
+      const batch=job.requests?.length>1;
+      if (batch && !await ResearchDismiss.confirm(tr('这是旧版批次。中断会影响整批任务，确定继续吗？'),null,tr('中断整批任务'))) return;
       control.disabled = true;
       try {
+        if (await refreshQueue()===false) throw queueError('status_check');
+        const liveJob=jobs.find(row=>row.id===job.id);
+        if (!liveJob || !currentJob(liveJob) || liveJob.service_instance!==job.service_instance ||
+            !['running','waiting'].includes(liveJob.status) || waitStops.has(job.id) ||
+            JSON.stringify(liveJob.requests?.map(r=>[r.id,r.revision]))!==JSON.stringify(job.requests?.map(r=>[r.id,r.revision]))) {
+          notify(queueChanged(),{error:true});return;
+        }
         await store.agentWrite('agent-controls', `${job.id}.json`, {action: 'stop', at: new Date().toISOString()});
+        if (jobs.some(j=>j.id===job.id && active.has(j.status))) {
+          waitStops.add(job.id);
+          const live = [...recordsHost.querySelectorAll('.agent-job')].find(row => row.dataset.jobId === job.id);
+          control = live?.querySelector('.agent-stop') || control;
+          control.disabled = true;
+        }
         control.textContent = tr('停止请求已发送');
         dialog.querySelector('.dialog-feedback')?.remove();
       } catch (e) { control.disabled = false; notify(tr`停止请求未保存：${e.message}`, {error: true}); }
@@ -275,8 +326,9 @@
         feedback.classList.remove('is-error'); feedback.textContent = tr('正在发送…');
         try {
           const write = async () => {
-            const current = await store.agentRead('agent-jobs', `${job.id}.json`);
-            if (!online() || current?.service_instance !== service.instance_id || current.status !== 'waiting' || current.question?.token !== q.token) throw new Error(tr('此请求已结束、更新或断开，请打开任务查看状态。'));
+            const main = await store.agentRead('agent-jobs', job.id + '.json');
+            const current = latestStatus(main, await store.agentRead('agent-jobs', job.id + '.pending.json'));
+            if (!online() || current?.id !== job.id || current?.service_instance !== service.instance_id || current.status !== 'waiting' || current.question?.token !== q.token) throw new Error(tr('此请求已结束、更新或断开，请打开任务查看状态。'));
             const filename = `${job.id}-${q.token}.json`;
             if (!await store.agentRead('agent-replies', filename)) await store.agentWrite('agent-replies', filename, value);
           };
@@ -338,65 +390,264 @@
       status.textContent = !store.ready ? tr`请先连接${tr.pageFolder()}，以便读取服务状态。` : online() ? tr`本机服务${connectedText()}` : tr('本机服务未连接。');
       connectionLink.hidden = online(); settings.hidden = !store.ready;
       onConnectionChange();
-      const count = jobs.filter(currentJob).length;
+      const count = processing().length;
       const needsReply = jobs.some(j => currentJob(j) && j.status === 'waiting' && j.question?.token && !answered.has(questionKey(j)));
       top.textContent = count ? tr`AI任务 · ${count}${needsReply ? tr(' · 待回复') : ''}` : tr('AI任务');
       renderAttention();
       placeImageWarnings();
-      if (!dialog.open) return;
-      const waitingSent = jobs.filter(j => j.status === 'waiting' && j.question?.token && answered.has(questionKey(j)));
-      const disconnected = store.ready && jobsDirectory === store.directory && !online() ? jobs.filter(j => active.has(j.status) && j.thread_id) : [];
-      const nextSignature = JSON.stringify([online(), service?.instance_id, jobs, waitingSent.map(j => j.id), disconnected.map(j => j.id)]);
+      const nextSignature = JSON.stringify([online(), service?.instance_id, service?.capabilities?.queue_edit_v1,
+        service?.status_delayed, service?.receipt_delayed, jobs, [...answered]]);
       if (nextSignature === signature) return;
       signature = nextSignature;
-      const scroll = body.scrollTop;
-      const expanded = new Set([...list.querySelectorAll('.agent-job details[open]')].map(d => `${d.closest('.agent-job').dataset.jobId}:${d.className}`));
-      list.replaceChildren();
-      const current = el('section', 'agent-current'); current.append(el('h3', '', tr('当前任务')));
-      if (!count) current.append(el('p', 'comment-help', online() ? tr('暂无进行中的任务。') : tr('连接服务后显示当前任务。')));
-      list.append(current);
-      for (const job of jobs.filter(currentJob)) {
-        const card = el('section', 'agent-job'); card.dataset.jobId = job.id;
-        const state = waitingSent.includes(job) ? tr('回复已发送') : job.awaiting_activity && job.status === 'running' ? tr('回复已转交') : labels[job.status] || job.status;
-        card.append(el('h3', '', `${job.agent_role === editorRole ? tr('优化详情 · ') : ''}${job.node_title || job.node_id} · ${state}`));
-        card.firstElementChild.tabIndex = 0;
-        if (job.agent_role === editorRole) card.append(el('p', 'comment-help agent-role', tr`${tr.brand()}编辑 agent · 独立会话`));
-        if (job.session_mode === 'new') card.append(el('p', 'comment-help agent-role', tr('独立新对话')));
-        card.append(el('p', 'agent-job-message', waitingSent.includes(job) ? tr('等待本机服务转交给 Codex。') : tr.service(job.message, job.agent_role === editorRole ? 'editor-status' : '') || tr('等待服务接收')));
-        if (job.reply_forwarded_at && !job.awaiting_activity) card.append(el('p', 'comment-help', tr('上一次回复已转交给 Codex。')));
-        const elapsed = job.started_at ? Math.max(0, Math.floor((Date.now() - Date.parse(job.started_at)) / 60000)) : null;
-        card.append(el('p', 'comment-help', `${nodes.get(job.project_id)?.title || job.project_id}${Number.isFinite(elapsed) ? tr` · 已记录运行约 ${elapsed} 分钟` : ''}${job.effort ? tr` · 推理 ${job.effort}` : ''} · ${reviewerLabels[job.approval_reviewer] || reviewerLabels.user}`));
-        if (job.approval_review) {
-          const review = job.approval_review, details = el('details', 'agent-approval-review');
-          details.open = expanded.has(`${job.id}:agent-approval-review`);
-          details.append(el('summary', '', tr`自动审批：${reviewLabels[review.status] || tr('状态已更新')}`));
-          if (review.rationale) details.append(el('p', 'agent-job-message', review.rationale));
-          card.append(details);
+      onJobsChange?.();
+    }
+    // The service owns the position, pause lease and revision. A successful
+    // write of a control request alone says nothing about the task's state.
+    const queuePending = new Set();
+    const queueUnknown = () => tr('暂时无法确认排队操作的结果。请先核对任务记录，勿重复操作。');
+    const queueChanged = () => tr('任务状态已变化，请核对最新记录。');
+    const queueUnavailable = () => tr('当前无法安全编辑或取消发送，请核对服务版本和任务状态。');
+    function queueError(code) {
+      return Object.assign(Error(({
+        too_late:tr('未能执行本次排队操作，请查看任务的最新状态。'), stale:queueChanged(),
+        busy:tr('暂时无法操作这条任务，请稍后核对。'), unsupported:queueUnavailable(),
+        invalid:tr('请检查任务正文，保留原有图片及顺序。'),
+        image:tr('请保留原有图片和引用顺序，并检查图片是否可用。'),
+        status_check:tr('暂时无法核对任务状态，请查看最新任务记录。'),
+        offline:tr('服务连接已变化，请核对任务记录，勿重复提交。')
+      })[code] || queueUnknown()),{queueCode:code});
+    }
+    function canQueue(job) {
+      return currentJob(job) && service.capabilities?.queue_edit_v1===true && job.status==='queued' &&
+        (!job.agent_role || job.agent_role==='project') && job.requests?.length===1 &&
+        !job.turn_attempted && !job.queue_paused && (job.receiving || job.queue_editable===true) &&
+        !job.status_delayed;
+    }
+    function queueSession(row) {
+      const {job,item,record}=row;
+      if (!canQueue(job) || !record || item.body!==record.body || item.updated_at!==record.updated_at ||
+          store.claimFor(record)?.status==='active') throw queueError('stale');
+      return {directory:store.directory,service_instance:job.service_instance,job_id:job.id,
+        request_id:item.id,revision:item.revision,queue_generation:job.queue_generation ?? 0,body:record.body,
+        interrupted:store.resultFor(record)?.status==='blocked'};
+    }
+    async function queueAction(session,action,body) {
+      const commit=()=>submitQueueAction(session,action,body);
+      if (action==='save' || action==='cancel') return store.recordWrite('atlas-record-'+session.request_id,commit);
+      return commit();
+    }
+    async function checkPause(session) {
+      // The lease acknowledgement can arrive after a stop, a takeover or an expiry.
+      const {job_id:id,request_id:key,revision,service_instance,queue_generation}=session;
+      const read=(folder,name)=>store.readOperation(folder,name);
+      const [record,claim,result,job,pending]=await Promise.all([
+        read('requests',key+'.json'),read('claims',key+'.json'),read('results',key+'.r'+revision+'.json'),
+        read('agent-jobs',id+'.json'),read('agent-jobs',id+'.pending.json')]);
+      const current=latestStatus(job,pending), item=current?.requests?.[0];
+      if (current?.id!==id || current.service_instance!==service_instance || current.status!=='queued' ||
+          current.queue_paused!==true || current.queue_generation!==queue_generation || current.turn_attempted ||
+          current.requests?.length!==1 || item?.id!==key || item.revision!==revision || item.body!==session.body ||
+          record?.id!==key || record.deleted || record.revision!==revision || record.body!==session.body ||
+          record.updated_at!==item.updated_at || (claim && claim.status!=='released') ||
+          (result && (!session.interrupted || result.status!=='blocked'))) throw queueError('stale');
+    }
+    async function submitQueueAction(session,action,body) {
+      const {directory,service_instance,job_id,request_id,revision,queue_generation}=session;
+      if (queuePending.has(request_id)) throw queueError('busy');
+      const op={schema_version:1,kind:'queue-edit',id:crypto.randomUUID(),action,service_instance,
+        job_id,request_id,revision,queue_generation,page_id:clientId};
+      if (['renew','save','resume'].includes(action)) op.token=session.token;
+      if (action==='save') op.body=body;
+      const name='queue-'+op.id+'.json';
+      async function checkService() {
+        const live=await store.agentRead(null,'agent-service.json');
+        if (directory!==store.directory || !heartbeatFresh(live) || live?.state!=='ready' ||
+            !service_instance || live.instance_id!==service_instance) throw queueError('offline');
+        if (live.capabilities?.queue_edit_v1!==true) throw queueError('unsupported');
+      }
+      queuePending.add(request_id);
+      let sent=false;
+      try {
+        await checkService();
+        sent=true;
+        try { await store.agentWrite('agent-controls',name,op); }
+        catch (_) { /* A lost write acknowledgement still has the same operation ID. */ }
+        const deadline=Date.now()+12000;
+        do {
+          if (directory!==store.directory || !store.ready) throw queueError('offline');
+          let ack;
+          try { ack=await store.agentRead('session-results',name); } catch (_) {}
+          if (ack) {
+            if (!['schema_version','kind','id','action','service_instance','job_id','request_id','page_id']
+              .every(k=>op[k]===ack[k])) throw queueError('uncertain');
+            if (ack.ok===false) throw queueError(ack.code);
+            const expected={pause:'paused',cancel:'cancelled',resume:'resumed',renew:'renewed',save:'saved'};
+            if (ack.ok!==true || ack.code!==expected[action] ||
+                ack.queue_generation!==queue_generation+(action==='renew'?0:1) ||
+                ack.revision!==revision+((action==='save' && body!==session.body || action==='cancel' && session.interrupted)?1:0) ||
+                (action==='pause' && (ack.body!==session.body || typeof ack.token!=='string' || !ack.token)))
+              throw queueError('uncertain');
+            if (action==='pause') await checkPause({...session,queue_generation:ack.queue_generation});
+            await checkService();
+            if (action==='pause') {session.queue_generation=ack.queue_generation;session.token=ack.token;}
+            return;
+          }
+          if (!online() || service.instance_id!==service_instance) throw queueError('offline');
+          await new Promise(resolve=>setTimeout(resolve,300));
+        } while (Date.now()<deadline);
+        throw queueError('uncertain');
+      } catch (error) {
+        throw error.queueCode ? error : queueError(sent?'uncertain':'offline');
+      } finally { queuePending.delete(request_id); }
+    }
+    function queueState(job) {
+      if (job.stop_unconfirmed) return tr('停止尚未确认');
+      if (unresolved(job)) return tr('正在核对回执');
+      if (!currentJob(job)) return tr('服务断开');
+      if (job.queue_paused) return tr('编辑中');
+      if (job.waiting_writer && job.status==='queued' && !job.turn_attempted) return tr('对话被占用');
+      if (job.receiving) return tr('等待本机服务接收');
+      if (job.status==='waiting' && job.question?.token && answered.has(questionKey(job))) return tr('回复已发送');
+      if (job.awaiting_activity && job.status==='running') return tr('回复已转交');
+      return labels[job.status] || job.status;
+    }
+    function compareJobs(a,b) {
+      const pending=j=>j.status==='queued';
+      // Display priority only. Never change the service's queue order.
+      const rank=j=>unresolved(j) ? 3 : !pending(j) ? 0 : j.waiting_writer && !j.queue_paused && !j.turn_attempted ? 1 : 2;
+      const time=j=>Date.parse((!pending(j) && j.started_at) || j.enqueued_at || j.created_at) || 0;
+      const order=j=>Number.isSafeInteger(j.queue_order) && j.queue_order>0 ? j.queue_order : Infinity;
+      return rank(a)-rank(b) || (pending(a) && order(a)-order(b)) ||
+        time(a)-time(b) || (a.dispatch_order||0)-(b.dispatch_order||0) || a.id.localeCompare(b.id);
+    }
+    function processing() {
+      if (!store.ready || jobsDirectory!==store.directory) return [];
+      const saved=new Map(store.records.filter(r=>r.kind==='request').map(r=>[r.id,r]));
+      const occupied=new Set(), rows=[];
+      for (const job of jobs.filter(j=>currentJob(j) || (!online() && active.has(j.status)) || unresolved(j)).sort(compareJobs)) {
+        for (const item of job.requests?.length ? job.requests : [null]) {
+          const record=saved.get(item?.id);
+          if (record && (record.deleted || record.revision!==item.revision ||
+              (!unresolved(job) && store.resultFor(record)?.status==='done'))) continue;
+          if (item && occupied.has(item.id)) continue;
+          if (item) occupied.add(item.id);
+          rows.push({job,item,record,state:queueState(job),editable:!!(record && canQueue(job) &&
+            item.body===record.body && item.updated_at===record.updated_at && store.claimFor(record)?.status!=='active')});
         }
-        if (job.approval_warning) card.append(el('p', 'agent-job-message', tr.service(job.approval_warning)));
-        const openApp = appLink(job.thread_id);
-        if (openApp) card.append(openApp);
-        const control = button(tr('停止任务'), 'toolbar-button agent-stop', () => stop(job, control)); card.append(control);
-        card.append(button(tr('查看本节点任务记录'), 'toolbar-button', () => { dialog.close(); showRecords(job.node_id); }));
-        if (job.thread_id) card.append(el('p', 'comment-help agent-thread-id', tr`会话：${job.thread_id}`));
-        if (job.status === 'waiting' && job.question) card.append(button(tr('在右下角确认或回复'), 'toolbar-button agent-reopen-question', () => {
-          attentionQuestion = questionKey(job);
-          dismissed.delete(attentionQuestion); renderAttention(); attention.querySelector('input,form button')?.focus();
-        }));
-        if (job.output) { const details = el('details', 'agent-execution-record'); details.open = expanded.has(`${job.id}:agent-execution-record`); details.append(el('summary', '', tr('执行记录')), el('pre', 'agent-output', job.output)); card.append(details); }
-        current.append(card);
       }
-      for (const job of disconnected) {
-        const card = el('section', 'agent-job'); card.dataset.jobId = job.id;
-        card.append(el('h3', '', tr`${job.node_title || job.node_id} · 服务断开`),
-          el('p', 'agent-job-message', tr`最后记录：${tr.service(job.message, job.agent_role === editorRole ? 'editor-status' : '') || labels[job.status]}。请在 App 核对当前状态。`));
-        card.firstElementChild.tabIndex = 0;
-        const link = appLink(job.thread_id);
-        if (link) card.append(link);
-        card.append(button(tr('查看本节点任务记录'), 'toolbar-button', () => { dialog.close(); showRecords(job.node_id); }));
-        current.append(card);
+      return rows;
+    }
+    function dialogueActivity(catalog) {
+      // Derive activity solely from this workspace's last poll. No thread probes.
+      const ws=ResearchDialogues.workspace(), cap=service?.capabilities;
+      if (!online() || statusReadFailed || !service.instance_id || jobsDirectory!==store.directory ||
+          (cap?.dialogue_workspace && cap.dialogue_workspace!==ws)) return null;
+      const byId=new Map(), byThread=new Map(), result=new Map();
+      for (const row of catalog.groups.flat()) {
+        if (catalog.issue(row)) continue;
+        byId.set(row.id,row);
+        if (row.thread_id) byThread.set(row.thread_id,row);
       }
-      body.scrollTop = scroll;
+      for (const {job,item,record} of processing()) {
+        if (job.service_instance!==service.instance_id || (!unresolved(job) && !currentJob(job)) ||
+            !item || (job.agent_role && job.agent_role!=='project') || job.session_mode==='new') continue;
+        const route=item.routing || record?.routing;
+        if (route && (route.workspace_id!==ws || route.version!==1 || !['node','project'].includes(route.target?.kind))) continue;
+        const thread=job.thread_id || job.bound_thread;
+        const id=job.binding_id || route?.target.id;
+        const row=id ? byId.get(id) : byThread.get(thread);
+        if (!row || (thread && row.thread_id && row.thread_id!==thread) ||
+            (route && !ResearchDialogues.same(row,route.target)) ||
+            (row.kind==='node' && job.node_id!==row.node_id) ||
+            (row.kind==='project' && job.project_id!==row.project_id)) continue;
+        const status=result.get(row.id) || {};
+        if (unresolved(job)) status.unknown=true;
+        else if (job.status==='queued' && !job.turn_attempted) {
+          status.queued=true;
+          if (job.waiting_writer===true && !job.queue_paused) status.busy=true;
+        } else status.running=true;
+        result.set(row.id,status);
+      }
+      return result;
+    }
+    async function refreshQueue() {
+      if (pollPromise) await pollPromise;
+      return poll();
+    }
+    async function guardEdit(record) {
+      if (!record || record.kind!=='request') return;
+      if (await refreshQueue()===false || !store.ready || statusReadFailed || processing().some(row=>row.item?.id===record.id) ||
+          jobsDirectory===store.directory && jobs.some(j=>active.has(j.status) &&
+            j.requests?.some(item=>item.id===record.id) && (!online() || j.service_instance===service.instance_id)))
+        throw Error(tr('任务已在处理中或状态尚未确认，请先在顶部“AI任务”中核对。'));
+    }
+
+    function jobWarnings(current,project) {
+      const visible=jobs.filter(j=>!project || j.project_id===project);
+      for (const job of visible.filter(j => j.stop_unconfirmed)) {
+        const message = !job.message || job.message === '无法确认任务进程已停止。未释放认领，请先核对原进程和任务记录。' ?
+          tr('暂时无法确认任务是否已停止。请先查看原对话和任务记录，勿重复提交。') : job.message;
+        current.append(el('p', 'agent-job-message', (job.node_title || job.node_id) + ' · ' + message));
+      }
+      const awaiting = visible.filter(j => j.receipt_delayed || service?.receipt_delayed?.includes(j.id));
+      if (awaiting.some(j => !j.receipt_conflict) ||
+          !project && service?.receipt_delayed?.some(id=>!jobs.some(j=>j.id===id))) {
+        current.append(el('p', 'agent-job-message', tr('正在重新保存任务记录，暂勿重复提交。')));
+      }
+      if ((!project && service?.status_delayed?.length) || visible.some(j=>j.status_delayed || service?.status_delayed?.includes(j.id))) {
+        current.append(el('p', 'comment-help', tr('任务状态文件暂时无法更新，正在重试保存。')));
+      }
+      for (const job of awaiting.filter(j=>j.receipt_conflict)) current.append(el('p','agent-job-message',
+        (job.node_title || job.node_id)+' · '+tr('任务回执已被更改，未覆盖。请核对任务记录和原对话，勿重复提交。')));
+    }
+    function jobCard({job,item,state,editable},firstInJob) {
+      const card = el('section', 'agent-job'); card.dataset.jobId = job.id;
+      const sent=job.status==='waiting' && job.question?.token && answered.has(questionKey(job));
+      const queued=job.status==='queued' && !job.turn_attempted;
+      const heading=el('h3','',`${job.agent_role === editorRole ? tr('优化详情 · ') : ''}${job.node_title || job.node_id} · `);
+      const busy=queued && job.waiting_writer && !job.queue_paused && currentJob(job);
+      heading.append(el('span',busy?'queue-occupied':'',state));
+      card.append(heading);
+      card.firstElementChild.tabIndex = 0;
+      if (job.agent_role === editorRole) card.append(el('p', 'comment-help agent-role', tr`${tr.brand()}编辑 agent · 独立会话`));
+      if (job.session_mode === 'new') card.append(el('p', 'comment-help agent-role', tr('独立新对话')));
+      if (!currentJob(job)) {
+        if (!unresolved(job) && active.has(job.status)) card.append(el('p', 'agent-job-message',queued ? queueUnavailable() :
+          tr`最后记录：${tr.service(job.message, job.agent_role === editorRole ? 'editor-status' : '') || labels[job.status]}。请在 App 核对当前状态。`));
+      } else if (queued) {
+        const message=job.queue_paused ? tr('此任务已暂停，其他任务可继续处理。') :
+          [busy ? tr('任务正在排队，对话空闲后会自动发送。\n如果是 Codex 占用该对话，可以尝试重启 Codex 来释放对话。') : '',
+           !editable ? queueUnavailable() : ''].filter(Boolean).join(' ');
+        if (message) card.append(el('p','agent-job-message',message));
+      } else {
+        card.append(el('p', 'agent-job-message', sent ? tr('等待本机服务转交给 Codex。') : tr.service(job.message, job.agent_role === editorRole ? 'editor-status' : '') || tr('等待服务接收')));
+      }
+      if (job.reply_forwarded_at && !job.awaiting_activity) card.append(el('p', 'comment-help', tr('上一次回复已转交给 Codex。')));
+      const elapsed = !queued && job.started_at ? Math.max(0, Math.floor((Date.now() - Date.parse(job.started_at)) / 60000)) : null;
+      card.append(el('p', 'comment-help', `${nodes.get(job.project_id)?.title || job.project_id}${Number.isFinite(elapsed) ? tr` · 已记录运行约 ${elapsed} 分钟` : ''}${job.effort ? tr` · 推理 ${job.effort}` : ''} · ${reviewerLabels[job.approval_reviewer] || reviewerLabels.user}`));
+      if (queued) return card;
+      if (job.approval_review) {
+        const review = job.approval_review, details = el('details', 'agent-approval-review');
+        details.dataset.recordSection='review-'+job.id+'-'+(item?.id||'');
+        details.append(el('summary', '', tr`自动审批：${reviewLabels[review.status] || tr('状态已更新')}`));
+        if (review.rationale) details.append(el('p', 'agent-job-message', review.rationale));
+        card.append(details);
+      }
+      if (job.approval_warning) card.append(el('p', 'agent-job-message', tr.service(job.approval_warning)));
+      const openApp = appLink(job.thread_id);
+      if (openApp) card.append(openApp);
+      if (firstInJob && currentJob(job) && ['running','waiting'].includes(job.status)) {
+        const control = button(job.requests?.length>1?tr('中断整批任务'):tr('中断任务'), 'toolbar-button agent-stop', () => stop(job, control)); card.append(control);
+        if (waitStops.has(job.id)) {control.disabled = true;control.textContent = tr('停止请求已发送');}
+      }
+      card.append(button(tr('查看本节点任务记录'), 'toolbar-button', () => { dialog.close(); showRecords(job.node_id); }));
+      if (job.thread_id) card.append(el('p', 'comment-help agent-thread-id', tr`会话：${job.thread_id}`));
+      if (currentJob(job) && job.status === 'waiting' && job.question) card.append(button(tr('在右下角确认或回复'), 'toolbar-button agent-reopen-question', () => {
+        attentionQuestion = questionKey(job);
+        dismissed.delete(attentionQuestion); renderAttention(); attention.querySelector('input,form button')?.focus();
+      }));
+      if (job.output) { const details = el('details', 'agent-execution-record'); details.dataset.recordSection='output-'+job.id+'-'+(item?.id||''); details.append(el('summary', '', tr('执行记录')), el('pre', 'agent-output', job.output)); card.append(details); }
+      return card;
     }
     async function poll() {
       if (pollPromise) return pollPromise;
@@ -418,19 +669,42 @@
         if (directory !== serviceDirectory || lastBasic !== connectedBasic() || Date.now() - lastBeat > 15000) await beat();
         const beforeCap = JSON.stringify(service?.capabilities);
         const nextService = await store.agentRead(null, 'agent-service.json');
-        if (directory !== store.directory || (!nextService && heartbeatFresh())) return;
-        service = nextService;
-        serviceDirectory = directory;
-        statusReadFailed = false;
-        const rows = await store.readFolder('agent-jobs', (j, name) => j.schema_version === 1 && name === `${j.id}.json` && typeof j.status === 'string');
+        if (directory !== store.directory || (!nextService && heartbeatFresh())) return false;
+        const delayed = new Set(nextService?.receipt_delayed || []);
+        const statuses = await store.readFolder('agent-jobs', (j, name) => j.schema_version === 1 &&
+          typeof j.status === 'string' && (name === j.id + '.json' ||
+            (name === j.id + '.pending.json' && j.status_delayed === true && Number.isSafeInteger(j.status_seq) && j.status_seq > 0)));
+        const primary = new Map(statuses.filter(j => !j.status_delayed).map(j => [j.id, j]));
+        for (const pending of statuses.filter(j => j.status_delayed)) {
+          primary.set(pending.id, latestStatus(primary.get(pending.id), pending));
+        }
+        const rows = [...primary.values()];
         const requests = await store.readFolder('agent-requests', (j, name) => j.schema_version === 1 && name === `${j.id}.json`);
         const requestById = new Map(requests.map(r => [r.id, r]));
-        for (const row of rows) row.service_instance ||= requestById.get(row.id)?.service_instance;
+        for (const row of rows) {
+          const launch=requestById.get(row.id);
+          row.service_instance ||= launch?.service_instance;
+          row.enqueued_at=launch?.created_at;
+          row.dispatch_order ??= launch?.dispatch_order;
+          row.receiving=false;
+        }
         const known = new Set(rows.map(j => j.id));
-        for (const r of requests) if (!known.has(r.id)) rows.push({...r, node_title: r.context?.title, status: 'queued', message: tr('等待本机服务接收')});
-        if (directory !== store.directory) return;
+        for (const r of requests) if (!known.has(r.id)) rows.push({...r, node_title: r.context?.title, status: 'queued', receiving:true, message: tr('等待本机服务接收')});
+        // A delayed receipt can move between its job and the heartbeat while
+        // we read the queue. Keep either observation until a clean poll.
+        const latest = rows.length || delayed.size ? await store.agentRead(null,'agent-service.json') : nextService;
+        if (directory!==store.directory || latest?.instance_id!==nextService?.instance_id ||
+            latest?.state!==nextService?.state) return false;
+        for (const id of latest?.receipt_delayed || []) delayed.add(id);
+        service = delayed.size ? {...latest,receipt_delayed:[...delayed]} : latest;
+        serviceDirectory = directory;
+        statusReadFailed = false;
         jobs = rows.sort((a, b) => (b.created_at || '').localeCompare(a.created_at || ''));
         jobsDirectory = directory;
+        for (const [id,entry] of uncertainCards) {
+          if (entry.directory===directory && jobs.some(job=>job.id===entry.launchId &&
+              job.requests?.some(item=>item.id===id && item.revision===entry.revision))) uncertainCards.delete(id);
+        }
         for (const job of jobs.filter(j => j.status === 'waiting' && j.question?.token)) {
           if (!answered.has(questionKey(job)) && await store.agentRead('agent-replies', `${job.id}-${job.question.token}.json`)) answered.add(questionKey(job));
         }
@@ -439,17 +713,30 @@
           lastResultCheck = Date.now();
           latestResultSignature = await store.resultSignature();
         }
-        const completed = jobs.filter(j => !active.has(j.status) && !seen[j.id]);
+        const completed = jobs.filter(j => !active.has(j.status) && !unresolved(j) && !seen[j.id]);
+        // A newer completion in the same poll still needs its own result link.
+        for (const job of jobs) if (!active.has(job.status)) waitStops.delete(job.id);
         if (completed.length) {
-          const latest = completed[0];
+          const latest = completed.find(job => !stoppedWait(job) && !job.queue_cancelled);
           for (const job of completed.filter(j=>j.task_image_error)) {
             const error = job.task_image_error;
             const item = job.requests?.find(r=>r.id===error.id);
             if (item) warnImage(item, imageMessage(item,error.files,error.reason));
           }
-          if (loadedJobs && !imageWarnings.size) {
+          const stopped = loadedJobs && completed.some(j=>!j.queue_cancelled && stoppedWait(j)) ? tr('已停止等待，任务未发送。') : '';
+          const combine = stopped && latest && !imageWarnings.size && !document.querySelector('dialog[open]');
+          if (stopped && !combine) notify(stopped);
+          if (loadedJobs && latest && !imageWarnings.size) {
             const message = latest.publication_error ? tr` · ${tr.brand()} HTML 更新失败：${latest.publication_error}` : '';
-            toast.replaceChildren(el('span', '', tr`${latest.node_title || tr('节点任务')}：${labels[latest.status] || latest.status}${message}`), button(tr('查看处理结果'), 'toolbar-button', () => {
+            const title = latest.node_title || tr('节点任务'), status = labels[latest.status] || latest.status;
+            const summary = el('span', '', tr`${title}：${status}${message}`);
+            if (combine) {
+              // Two bottom toasts would overlap. Keep both outcomes and the result action visible.
+              const name = el('span', '', title);
+              Object.assign(name.style, {display:'inline-block',maxWidth:'100%',maxHeight:'25dvh',overflow:'auto',verticalAlign:'bottom'});
+              summary.replaceChildren(stopped, document.createElement('br'), name, tr('{}：{}{}', '', status, message));
+            }
+            toast.replaceChildren(summary, button(tr('查看处理结果'), 'toolbar-button', () => {
               toast.hidden = true; dialog.close();
               const requests = latest.requests || [];
               showRecords(latest.node_id, requests.length === 1 ? requests[0].id : null);
@@ -460,15 +747,18 @@
           try { localStorage.setItem('atlas-agent-notifications-v1', JSON.stringify(seen)); } catch (_) { /* Keep in memory. */ }
         }
         const resultsChanged = latestResultSignature !== resultSignature;
+        const savedRevisions=new Map(store.records.filter(r=>r.kind==='request').map(r=>[r.id,r.revision]));
+        const newerQueueRecord=jobs.some(j=>currentJob(j) && j.requests?.some(r=>
+          r.revision>(savedRevisions.get(r.id) || 0)));
         const checkPublication = completed.some(job => job.status === 'done' && !job.publication_error)
           || (resultSignature !== null && resultsChanged && !jobs.length);
-        if (completed.length || resultsChanged) {
+        if (completed.length || resultsChanged || newerQueueRecord) {
           if (store.loading) await store.loading;
           await store.refresh();
           resultSignature = latestResultSignature;
         }
         for (const job of jobs) {
-          if (active.has(job.status) || !submittedHere.delete(job.id) || !job.route_error || job.turn_attempted) continue;
+          if (active.has(job.status) || unresolved(job) || !submittedHere.delete(job.id) || !job.route_error || job.turn_attempted || stoppedWait(job)) continue;
           const item=job.requests?.[0];
           const record=store.records.find(r=>r.id===item?.id && r.revision===item.revision && !r.deleted);
           if (record) routeFailure(record,job.route_error);
@@ -479,13 +769,14 @@
         render();
         if (checkPublication) await onPublicationCheck();
       } catch (e) {
-        if (directory !== store.directory) return;
-        if (globalThis.ResearchInteractionStore.fileTemporarilyBusy(e) && heartbeatFresh()) return;
+        if (directory !== store.directory) return false;
+        if (globalThis.ResearchInteractionStore.fileTemporarilyBusy(e) && heartbeatFresh()) return false;
         statusReadFailed = true;
         serviceDirectory = directory;
         service = null;
         render();
         if (dialog.open) status.textContent = tr`任务状态读取失败：${e.message}`;
+        return false;
       }
     }
     async function open() {
@@ -580,7 +871,46 @@
       }
       return bad;
     }
-    async function enqueue(launch,fromEditor) {
+    const uncertainCards=new Map();
+    // A card points at a saved revision, never at the editor's draft. After
+    // resolving the target and images, recheck that revision under its lock.
+    async function enqueueCard(launch,card) {
+      const {record,directory,snapshot}=card;
+      if (await refreshQueue()===false) throw queueError('status_check');
+      if (record.routing) {
+        await dialogues.refresh();
+        if (dialogues.catalog(record.node_id).issue(record.routing.target)) throw ResearchDialogueUI.fail('stale');
+      }
+      return store.recordWrite('atlas-record-'+record.id,async()=>{
+        const id=record.id;
+        const [saved,claim,result,live]=await Promise.all([
+          store.readOperation('requests',id+'.json'),store.readOperation('claims',id+'.json'),
+          store.readOperation('results',id+'.r'+record.revision+'.json'),store.agentRead(null,'agent-service.json')]);
+        if (!directory || directory!==store.directory || !online() || !launch.service_instance ||
+            launch.service_instance!==card.instance || service.instance_id!==launch.service_instance ||
+            live?.instance_id!==launch.service_instance || live?.state!=='ready' || !heartbeatFresh(live))
+          throw queueError('offline');
+        if (JSON.stringify(saved)!==snapshot || saved.deleted || result || saved.project_id!==launch.project_id ||
+            saved.node_id!==launch.node_id || ownerOf(saved.node_id)!==saved.project_id ||
+            (claim && claim.status!=='released' && !(claim.status==='done' && claim.request_revision!==saved.revision)))
+          throw queueError('stale');
+        for (const job of jobs) if (job.requests?.some(item=>item.id===id && item.revision===saved.revision)) {
+          if (unresolved(job) || live.receipt_delayed?.includes(job.id)) checkRecovery(job);
+          if (active.has(job.status) || job.status==='done' || job.turn_attempted)
+            throw new Error(tr('未重复提交这条任务。可在顶部「AI任务」查看进度。'));
+        }
+        const previous=uncertainCards.get(id);
+        if (previous?.directory===directory && previous.revision===record.revision)
+          throw Error(tr('提交结果尚未确认。请先核对任务记录，勿重复发送。'));
+        try { await enqueue(launch,false,true); }
+        catch (error) {
+          if (error.submissionUnknown) uncertainCards.set(id,{directory,revision:record.revision,launchId:launch.id});
+          throw error;
+        }
+      });
+    }
+    async function enqueue(launch,fromEditor,verifyRetry,card) {
+      if (card) return enqueueCard(launch,card);
       const dir=store.directory, file=launch.id+'.json';
       const confirm=async()=>{
         try {
@@ -604,16 +934,28 @@
         if (!fromEditor) throw Object.assign(Error(tr('提交结果尚未确认。请先核对任务记录，勿重复发送。')), {submissionUnknown:true});
         throw Object.assign(new Error(tr('任务已保存，尚无法确认提交结果。请恢复目录连接后重试，将先核对原提交。')),{unconfirmed:confirm});
       };
+      // Dialogues, settings and image checks can outlast the submission poll.
+      // Only an existing launch of this revision needs another receipt check.
+      const prior=jobs.filter(j=>j.requests?.some(item=>launch.requests.some(
+        r=>r.id===item.id && r.revision===item.revision)));
+      if (prior.length) {
+        const live=await store.agentRead(null,'agent-service.json');
+        if (dir!==store.directory || live?.instance_id!==launch.service_instance ||
+            live?.state!=='ready' || !heartbeatFresh(live)) throw queueError('offline');
+        checkRecovery(prior.find(j=>unresolved(j) || live.receipt_delayed?.includes(j.id)));
+      }
       try { await store.agentWrite('agent-requests',file,launch); }
       catch (error) {
         if (!await confirm()) throw error;
+        return;
       }
+      if (verifyRetry && !await confirm()) throw Object.assign(new Error(tr('暂时无法确认任务是否已提交。请先查看顶部「AI任务」中的记录，勿重复提交。')),{submissionUnknown:true});
     }
     function submittedTasks(count) {
-      return count === 1 ? tr('已提交 1 条任务，可在顶部“AI任务”中查看或停止。')
-        : tr`已提交 ${count} 条任务，可在顶部“AI任务”中查看或停止。`;
+      return count === 1 ? tr('已提交 1 条任务，可在顶部“AI任务”中查看进度。')
+        : tr`已提交 ${count} 条任务，可在顶部“AI任务”中查看进度。`;
     }
-    async function dispatch(entryId,nodeId,requests,single,fromEditor) {
+    async function dispatch(entryId,nodeId,requests,single,fromEditor,verifyRetry,card) {
       const dir=store.directory, instance=service.instance_id, project=ownerOf(nodeId);
       const previous=service.capabilities || {};
       const supported=previous.dialogue_targets===true && previous.dialogue_workspace===ResearchDialogues.workspace();
@@ -662,8 +1004,8 @@
           ...(route ? {session_mode:'target',ui_language:document.documentElement.lang} : {model,effort}),
           requests:[{id:record.id,revision,body,updated_at,...imageSnapshot(record),...(route ? {routing:route} : {})}],
           context:{title:node.title,intro:node.intro ?? node.summary,path,source_ids:node.source_ids || [],review:taskReview(entryId)}};
-        submittedHere.add(id);
-        try { await enqueue(launch,fromEditor); count++; if (single) singleId=id; }
+        if (!card) submittedHere.add(id);
+        try { await enqueue(launch,fromEditor,verifyRetry,card); count++; if (single) singleId=id; }
         catch(error) { submittedHere.delete(id); throw error; }
       }
       for (const record of ready) {
@@ -699,12 +1041,24 @@
         const unknown = errors.find(error => error.submissionUnknown);
         notify(unknown ? unknown.message : count ? tr('部分失败。') : [...new Set(errors.map(e=>e.message))].join(' '),{error:true});
       } else if (!single && count) notify(submittedTasks(count));
+      return singleId;
     }
     async function start(entryId, request = null, options = {}) {
-      const submit = () => submitTask(entryId, request, options);
+      const card=options.fromCard && request && {record:request,directory:store.directory,
+        instance:online() && service.instance_id,snapshot:JSON.stringify(request)};
+      const submit = async () => {
+        const id=await submitTask(entryId,request,options,card);
+        if (card && id) {
+          const job=jobs.find(row=>row.id===id);
+          if (job && unresolved(job)) checkRecovery(job);
+          if (job?.route_error) throw ResearchDialogueUI.fail(job.route_error);
+          if (job && !active.has(job.status) && job.status!=='done') throw queueError('stale');
+        }
+        return id;
+      };
       return navigator.locks ? navigator.locks.request('atlas-task-submit', submit) : submit();
     }
-    async function submitTask(entryId, request, {model, effort, effortModel, serviceInstance, agentRole, sessionMode = 'project', retryResult = null, fromEditor = false}) {
+    async function submitTask(entryId, request, {model, effort, effortModel, serviceInstance, agentRole, sessionMode = 'project', retryResult = null, fromEditor = false}, card) {
       if (starting) {
         if (request) throw new Error(tr('正在提交任务，请稍后重试。'));
         return;
@@ -714,23 +1068,38 @@
       starting = true;
       let savedOptimization = false;
       try {
-        if (role && role !== editorRole) throw new Error(tr('任务角色无效，未启动。'));
+        if (role && role !== editorRole && !(card && role==='project')) throw new Error(tr('任务角色无效，未启动。'));
+        if (card && (!store.ready || card.directory!==store.directory)) throw queueError('stale');
         if (!store.ready) await store.connect();
         await store.refresh();
         // Wait for background reads, then check the queue under the submission lock.
-        if (pollPromise) await pollPromise;
-        await poll();
+        if (await refreshQueue()===false) throw queueError('status_check');
+        if (card) {
+          if (card.instance && card.instance!==service?.instance_id) throw queueError('offline');
+          card.instance=service?.instance_id;
+        }
         const reserved = new Map(jobs.filter(currentJob).flatMap(job => (job.requests || []).map(item => [item.id, {item, job}])));
+        for (const job of jobs.filter(unresolved)) for (const item of job.requests || []) {
+          if (store.records.some(r=>r.id===item.id && r.revision===item.revision)) reserved.set(item.id,{item,job});
+        }
         let requests = store.list({nodeId, kind: 'request'}).filter(r => (r.agent_role || null) === role).slice().reverse();
         if (request) {
           const pending = reserved.get(request.id);
+          const recovery = pending && unresolved(pending.job) ? pending.job :
+            retryResult && jobs.find(job => unresolved(job) && job.requests?.some(item => item.id===request.id));
+          checkRecovery(recovery);
           if (pending) {
+            if (retryResult || card) throw new Error(tr('未重复提交这条任务。可在顶部「AI任务」查看进度。'));
             if (pending.item.revision === request.revision && pending.item.body === request.body && sameImages(pending.item,request) &&
                 (request.routing ? !!pending.item.routing : (pending.job.session_mode || 'project') === sessionMode)) return;
             throw new Error(tr('这条 AI 任务正在处理。请打开任务查看进度，或另建一条任务。'));
           }
           const current = requests.find(r => r.id === request.id);
-          if (!current || current.revision !== request.revision || current.body !== request.body || current.updated_at !== request.updated_at || !sameImages(current,request)) throw new Error(tr('这条 AI 任务已更新、撤回或处理，请重新核对后提交。'));
+          if (!current || current.revision !== request.revision || current.body !== request.body || current.updated_at !== request.updated_at || !sameImages(current,request)) throw new Error(tr('这条 AI 任务已更新、删除或处理，请重新核对后提交。'));
+          if (card && (store.resultFor(current) || current.project_id!==ownerOf(nodeId) || current.node_id!==nodeId ||
+              (current.agent_role===editorRole && Object.hasOwn(current,'routing')) ||
+              (current.session_mode && !['project','target','new'].includes(current.session_mode)) ||
+              (current.session_mode==='target' && !current.routing))) throw queueError('stale');
           if (retryResult) {
             const result = store.resultFor(current);
             if (result?.status !== 'blocked' || result.owner !== retryResult.owner || result.updated_at !== retryResult.updated_at) throw new Error(tr('接续记录已更新，请重新核对后重试。'));
@@ -743,13 +1112,13 @@
           if (!available.length && requests.length) { await open(ownerOf(nodeId)); return; }
           requests = available;
         }
-        if (!requests.length && role !== editorRole) { notify(tr('当前节点没有待处理的 AI 任务。已中断的任务可在「待接续」中打开或重新提交。')); return; }
+        if (!requests.length && role !== editorRole) { notify(tr('当前节点没有待处理的 AI 任务。可在「已中断」中查看或继续任务。')); return; }
         if (!online()) {
           if (request) throw Object.assign(new Error(tr('请在「连接状态」启动本机服务，再处理已保存的 AI 任务。')), {code: 'SERVICE_OFFLINE'});
           showConnections(); return;
         }
-        if (role!==editorRole && requests.some(r=>Object.hasOwn(r,'routing') || (!request && withImages(r))))
-          return await dispatch(entryId,nodeId,requests,!!request,fromEditor);
+        if (role!==editorRole && ((!request && service.capabilities?.queue_edit_v1===true) || requests.some(r=>Object.hasOwn(r,'routing') || (!request && withImages(r)))))
+          return await dispatch(entryId,nodeId,requests,!!request,fromEditor,!!retryResult,card);
         if (role === editorRole && !service.capabilities?.overview_editor) throw new Error(tr`当前本机服务尚不支持独立${tr.brand()}编辑，请更新并重启服务后重试。`);
         if (sessionMode === 'new' && !service.capabilities?.parallel_sessions) throw new Error(tr('请更新并重启本机服务，再使用新对话处理。'));
         if (requests.some(r => store.claimFor(r)?.status === 'active')) throw new Error(tr('这条任务已由 AI 认领，未重复启动。请先核对处理进度。'));
@@ -799,16 +1168,17 @@
         if (!node || path[0]?.id !== project) throw new Error(tr('网页中的节点已变化，请重新选择节点后提交。'));
         const review = taskReview(entryId);
         const id = crypto.randomUUID();
-        if (!role) submittedHere.add(id);
+        if (!role && !card) submittedHere.add(id);
         await enqueue({schema_version: 1, id, service_instance: launchInstance,
           project_id: project, node_id: nodeId, created_at: new Date().toISOString(), model: selectedModel, effort: selectedEffort, approval_reviewer: selectedReviewer,
           ...(role ? {agent_role: role} : {}),
           ...(sessionMode === 'new' ? {session_mode: sessionMode} : {}),
           requests: requests.map(r => ({id: r.id, revision: r.revision, body: r.body, updated_at: r.updated_at,...imageSnapshot(r)})),
-          context: {title: node.title, intro: node.intro ?? node.summary, path, source_ids: node.source_ids || [], review}},fromEditor);
+          context: {title: node.title, intro: node.intro ?? node.summary, path, source_ids: node.source_ids || [], review}},fromEditor,!!retryResult,card);
         await poll();
         if (request) checkImmediateFailure(id,request);
         if (!request) notify(role === editorRole ? tr('已提交节点优化任务。') : submittedTasks(requests.length));
+        return id;
       } catch (e) {
         if (request) throw e;
         notify(e.name === 'AbortError' ? tr('已取消，没有启动任务。') : `${e.message}${savedOptimization && !e.submissionUnknown ? tr(' 优化命令已保存，可在“优化节点详情”中点击“开始优化”重试。') : ''}`, {error: true});
@@ -825,9 +1195,10 @@
       if (navigator.locks) return navigator.locks.request(`atlas-editor-submit:${nodeId}`, submit);
       return submit();
     }
-    return {refreshLanguage: render, materialTracking: () => online() && serviceDirectory === store.directory && service.material_tracking === true, start, optimize, poll, open, effortOptions, menuService, recordsHost, requestLaunch, connectionStatus,
+    return {processing, dialogueActivity, queueSession, queueAction, guardEdit, refreshQueue, jobCard, jobWarnings,
+      refreshLanguage: render, materialTracking: () => online() && serviceDirectory === store.directory && service.material_tracking === true, start, optimize, poll, open, effortOptions, menuService, recordsHost, requestLaunch, connectionStatus,
       findJob: id => store.ready && jobsDirectory === store.directory ? jobs.find(job => job.id === id && active.has(job.status)) : null,
-      hasActiveTask: id => store.ready && jobsDirectory === store.directory && jobs.some(job => active.has(job.status) && job.requests?.some(item => item.id === id)),
+      hasActiveTask: id => store.ready && jobsDirectory === store.directory && jobs.some(job => (active.has(job.status) || unresolved(job)) && job.requests?.some(item => item.id === id)),
       threadForTask: record => store.ready && jobsDirectory === store.directory
         ? jobs.find(job => active.has(job.status) && job.thread_id &&
           job.requests?.some(item => item.id === record.id && item.revision === record.revision))?.thread_id : undefined,

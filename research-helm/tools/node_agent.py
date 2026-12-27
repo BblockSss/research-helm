@@ -8,7 +8,7 @@ from __future__ import annotations
 import argparse
 from contextlib import ExitStack
 import ctypes
-from datetime import datetime
+from datetime import datetime, timezone
 import hashlib
 import json
 import logging
@@ -344,6 +344,12 @@ def play_attention_sound():
     except (ImportError, OSError, RuntimeError):
         return "提醒声未能播放，请检查系统声音；仍可在这里回复或确认。"
     return None
+
+
+class WriterOccupied(dialogues.TargetError):
+    def __init__(self, thread):
+        self.thread = thread
+        super().__init__('busy')
 
 
 class Stopped(Exception):
@@ -895,6 +901,336 @@ class WebAssistantSessions:
             self.pending.put((output, receipt))
 
 
+def queue_timestamp():
+    return datetime.now(timezone.utc).isoformat(timespec='milliseconds').replace('+00:00', 'Z')
+
+
+class QueueEdits:
+    """One owner (the dispatch loop) admits, pauses, changes and releases jobs.
+
+    The browser never replaces a launch. The service pins the accepted
+    contents and checks both files before dispatch. No job is reconstructed
+    from a status on restart. Only a pre-turn writer conflict returns here.
+    """
+    LEASE = 180
+    BASE = {'schema_version', 'kind', 'id', 'action', 'service_instance', 'job_id',
+            'request_id', 'revision', 'queue_generation', 'page_id'}
+    ERRORS = {
+        'invalid': '操作格式或正文无效，请核对后再操作。',
+        'image': '排队编辑须保留原附图及顺序，请核对正文。',
+        'offline': '服务已变化，请先刷新任务状态。',
+        'unsupported': '此任务不支持单条排队操作。',
+        'too_late': '任务已开始或不再排队，请核对最新状态。',
+        'busy': '其他操作正在处理这条任务，请核对最新状态。',
+        'stale': '任务版本、认领或编辑状态已变化，请先刷新。',
+        'uncertain': '无法确认操作结果，请核对最新记录，不要重复发送。',
+    }
+
+    def __init__(self, service):
+        self.service = service
+        self.data = service.data
+        self.order = 0
+        self.held = {}
+        self.receipts = {}
+        self.seen = set()
+        self.next_cleanup = 0
+
+    def freeze(self, job):
+        if job['queue_editable']:
+            try:
+                job['_baseline'] = tasks.digest(self.snapshot(job))
+            except (ValueError, KeyError, OSError, AttributeError, TypeError):
+                job['queue_editable'] = False  # Leave already-done handling to preflight.
+
+    @staticmethod
+    def eligible(job):
+        return job['agent_role'] == 'project' and isinstance(job['requests'], list) and len(job['requests']) == 1
+
+    def admit(self, request):
+        self.order += 1
+        ident = request['id']
+        job = dict(schema_version=1, id=ident, project_id=request.get('project_id'),
+                   agent_role=request.get('agent_role', 'project'), session_mode=request.get('session_mode', 'project'),
+                   service_instance=request.get('service_instance'), approval_reviewer=request.get('approval_reviewer', 'user'),
+                   node_id=request.get('node_id'), node_title=(request['context'].get('title', '节点任务')
+                       if isinstance(request.get('context'), dict) else '节点任务'),
+                   requests=request.get('requests', []),
+                   created_at=request['created_at'] if isinstance(request.get('created_at'), str) else queue_timestamp(),
+                   status='queued', output='', queue_generation=0, queue_order=self.order, queue_paused=False,
+                   _launch=request)
+        job['queue_editable'] = self.eligible(job)
+        self.seen.add(ident)
+        return job
+
+    def snapshot(self, job):
+        item, = job['requests']
+        ident, rev = item['id'], item['revision']
+        if type(rev) is not int or not 1 <= rev <= 9007199254740991:
+            raise ValueError('Invalid revision')
+        record = tasks.current_request(self.data, ident, rev)
+        if type(record['revision']) is not int:
+            raise ValueError('Invalid record revision')
+        claim = tasks.read(tasks.claim_path(self.data, ident))
+        result = tasks.read(self.data/'results'/f'{ident}.r{rev}.json')
+        if claim is not None:
+            if (claim.get('request_id') != ident or type(claim.get('request_revision')) is not int
+                    or claim['request_revision'] > rev or not (claim.get('status') == 'released'
+                    or claim.get('status') == 'done' and claim['request_revision'] < rev)):
+                raise ValueError('Task already claimed')
+        if result is not None and (result.get('status') != 'blocked' or result.get('request_id') != ident
+                or result.get('request_revision') != rev):
+            raise ValueError('Task already started or finished')
+        return record, claim, result
+
+    def verify(self, job):
+        original = tasks.read(self.data/'agent-requests'/(job['id']+'.json'))
+        if tasks.digest(original) != tasks.digest(job['_launch']):
+            raise ValueError('Launch changed')
+        if '_baseline' in job and tasks.digest(self.snapshot(job)) != job['_baseline']:
+            raise ValueError('Task or ownership changed')
+
+    def matches(self, job):
+        row = tasks.job_record(self.data, job['id'])
+        return (isinstance(row, dict) and row.get('status') == 'queued' and not row.get('turn_attempted')
+                and all(row.get(k) == job.get(k) for k in ('id', 'status_seq', 'service_instance',
+                    'requests', 'queue_order', 'queue_generation', 'queue_paused', 'queue_editable')))
+
+    def retire(self, job, code, message):
+        self.held.pop(job['id'], None)
+        self.service.writer_waits.pop(job['id'], None)
+        return self.service.write_status(job, status='stopped' if code == 'cancelled' else 'failed',
+            queue_paused=False, queue_editable=False, waiting_writer=False, wait_cancelled=True,
+            queue_cancelled=code == 'cancelled', message=message)
+
+    def action(self, op, job):
+        action = op['action']
+        if not self.eligible(job) or '_baseline' not in job or not (job['queue_paused'] or job['queue_editable']):
+            return 'unsupported'
+        item, = job['requests']
+        if (op['request_id'] != item['id'] or op['revision'] != item['revision']
+                or op['queue_generation'] != job['queue_generation']):
+            return 'stale'
+        if action in ('pause', 'cancel'):
+            if job['queue_paused']:
+                return 'busy'
+        elif not job['queue_paused'] or (op['page_id'], op['token']) != job.get('_editor'):
+            return 'stale'
+        if job['queue_paused'] and time.monotonic() >= job['_expires']:
+            return 'too_late'
+        return self.commit(job, action, page_id=op['page_id'], body=op.get('body'))
+
+    def expire(self, job):
+        # Internal only. Never accept a browser-supplied expiry flag or apply
+        # a draft. A transient lock keeps the expired slot out of dispatch.
+        try:
+            code = self.commit(job, 'cancel', expired=True)
+        except TimeoutError:
+            return
+        except Exception:
+            code = 'uncertain'
+        # A later status or legacy stop belongs to the normal scan path.
+        # Do not overwrite a competing terminal record.
+        if code not in ('busy', 'too_late', 'cancelled'):
+            self.retire(job, code, '编辑连接已超时，无法核实撤回状态。未发送，请核对原任务。')
+
+    def commit(self, job, action, *, page_id=None, body=None, expired=False):
+        item, = job['requests']
+        # Match the storage service's queue -> storage lock order. Its
+        # browser compare-write uses the second lock alone. Fail quickly
+        # instead of blocking heartbeats for the storage maintenance timeout.
+        local = self.service.root/'local'
+        with self.service.guard, file_lock(self.data/'.queue.lock', timeout=0.2), file_lock(local/'storage.lock', timeout=0.2):
+            if job['queue_paused'] and time.monotonic() >= job['_expires'] and not expired:
+                return 'too_late'
+            if (local/'storage-transaction').exists():
+                return 'busy'
+            self.verify(job)
+            if not self.matches(job):
+                return 'too_late'
+            if self.service.cancelled(job['id']):
+                return 'too_late'
+            record, claim, result = self.snapshot(job)
+            if self.service.preflight(job['_launch']) != [record]:
+                return 'stale'
+            wait = self.service.writer_waits.get(job['id'])
+            if wait and wait['records'] != {item['id']:tasks.digest(record)}:
+                return 'stale'
+            if action in ('pause', 'renew'):
+                job['_expires'] = time.monotonic() + self.LEASE
+                if action == 'renew':
+                    return 'renewed'
+                job['_editor'] = (page_id, str(uuid.uuid4()))
+                job['_message'] = job.get('message', '等待执行')
+                job.update(queue_paused=True, queue_editable=False, message='正在编辑，已暂停排队。')
+                code = 'paused'
+            else:
+                if action != 'save':
+                    body = record['body']
+                else:
+                    if not isinstance(body, str) or not body.strip() or '\x00' in body:
+                        return 'invalid'
+                    def images(text):
+                        return [m[2] for m in DIRECT_IMAGE.finditer(task_markup(text))]
+                    if images(body) != images(record['body']):
+                        return 'image'
+                # A cancelled retry must detach its prior interruption without
+                # deleting that receipt. Ordinary cancellation is byte-preserving.
+                if body != record['body'] or (action == 'cancel' and result):
+                    if record['revision'] >= 9007199254740991:
+                        return 'stale'
+                    stamp = queue_timestamp()
+                    revised = dict(record, revision=record['revision']+1, updated_at=stamp, body=body)
+                    changed = dict(item, revision=revised['revision'], updated_at=stamp, body=body)
+                    tasks.validate_request(revised, item['id'])
+                    image_manifest(revised)
+                    if (self.data/'results'/f"{item['id']}.r{revised['revision']}.json").exists():
+                        return 'stale'
+                    self.verify(job)
+                    if not self.matches(job) or self.service.cancelled(job['id']):
+                        return 'too_late'
+                    tasks.atomic_json(tasks.request_path(self.data, item['id']), revised)
+                    # If the second file cannot commit, retire the launch.
+                    # Preserve the saved user record; never replay or roll back
+                    # over a concurrent save. Replacing a file cannot reorder
+                    # an admitted job: dispatch uses the in-memory ordinal.
+                    launch_path = self.data/'agent-requests'/(job['id']+'.json')
+                    if tasks.read(launch_path) != job['_launch']:
+                        raise OSError('Launch changed')
+                    revised_launch = dict(job['_launch'], requests=[changed])
+                    tasks.atomic_json(launch_path, revised_launch)
+                    job['requests'] = [changed]
+                    job['_launch'] = revised_launch
+                    job['_baseline'] = tasks.digest((revised, claim, None))
+                    if wait:
+                        wait['records'] = {item['id']: tasks.digest(revised)}
+                job.update(queue_paused=False, queue_editable=True, message=job.pop('_message', '等待执行'))
+                job.pop('_editor', None)
+                code = {'resume':'resumed', 'save':'saved', 'cancel':'cancelled'}[action]
+            job['queue_generation'] += 1
+            if action == 'cancel':
+                message = '编辑连接已超时，已取消发送，任务保留在待处理。' if expired else '已取消发送，任务保留在待处理。'
+                committed = self.retire(job, code, message)
+            else:
+                committed = self.service.write_status(job)
+            if not committed:
+                raise OSError('Queue status unavailable')
+            return code
+
+    def apply(self, op):
+        action = op.get('action')
+        expected = self.BASE.copy()
+        if action in ('resume','renew','save'):
+            expected.add('token')
+        if action == 'save':
+            expected.add('body')
+        if (action not in ('pause','save','resume','renew','cancel') or set(op) != expected
+                or op['kind'] != 'queue-edit' or type(op['schema_version']) is not int or op['schema_version'] != 1
+                or not all(isinstance(op[k], str) and ID.fullmatch(op[k])
+                           for k in ('request_id','job_id','page_id','service_instance'))
+                or not tasks.UUID.fullmatch(op['page_id'])
+                or any(type(op[k]) is not int for k in ('revision','queue_generation'))):
+            return 'invalid', None
+        if op['service_instance'] != self.service.instance:
+            return 'offline', None
+        job = self.held.get(op['job_id'])
+        if not job:
+            return 'too_late', None
+        try:
+            code = self.action(op, job)
+        except TimeoutError:
+            code = 'busy'
+        except TaskImageError:
+            code = 'image'
+        except (ValueError, TypeError, KeyError, AttributeError, IndexError):
+            code = 'stale'
+        except Exception:
+            self.retire(job, 'uncertain', self.ERRORS['uncertain'])
+            code = 'uncertain'
+        return code, job
+
+    def deliver_pause(self, path, reply):
+        # A pause receipt grants editing rights. Check the live lease even on
+        # the first delivery; a delayed write must not publish a stale token.
+        local = self.service.root/'local'
+        with self.service.guard, file_lock(self.data/'.queue.lock', timeout=0.2), file_lock(local/'storage.lock', timeout=0.2):
+            job = self.held.get(reply['job_id'])
+            valid = False
+            try:
+                if job and job.get('queue_paused') and job.get('status') == 'queued' and not job.get('turn_attempted'):
+                    item, = job['requests']
+                    self.verify(job)
+                    original = {k: reply[k] for k in self.BASE}
+                    original['queue_generation'] -= 1
+                    valid = (job['service_instance'] == reply['service_instance'] == self.service.instance
+                             and job['id'] == reply['job_id'] and job['id'] != self.service.active
+                             and job['id'] not in self.service.parallel_workers
+                             and job['_editor'] == (reply['page_id'],reply['token'])
+                             and job['queue_generation'] == reply['queue_generation']
+                             and all(item[k] == reply[k] for k in ('revision','body'))
+                             and item['id'] == reply['request_id'] and self.matches(job)
+                             and not (local/'storage-transaction').exists()
+                             and tasks.read(self.data/'agent-controls'/path.name) == original
+                             and not self.service.cancelled(job['id'])
+                             and time.monotonic() < job['_expires'])
+            except (ValueError, TypeError, AttributeError, KeyError):
+                valid = False
+            if not valid:
+                reply.pop('token', None)
+                reply.pop('body', None)
+                reply.update(ok=False, code='stale', message=self.ERRORS['stale'])
+            tasks.atomic_json(path, reply)
+
+    def controls(self):
+        if time.monotonic() >= self.next_cleanup:
+            self.next_cleanup = time.monotonic() + 60
+            for dest in (self.data/'session-results').glob('queue-*.json'):
+                try:
+                    if (tasks.UUID.fullmatch(dest.stem[6:]) and time.time()-dest.stat().st_mtime > 600
+                            and not (self.data/'agent-controls'/dest.name).exists()):
+                        receipt = safe_read(dest)
+                        if isinstance(receipt,dict) and receipt.get('kind') == 'queue-edit' and receipt.get('id') == dest.stem[6:]:
+                            dest.unlink(missing_ok=True)
+                except OSError:
+                    pass
+        for path in (self.data/'agent-controls').glob('queue-*.json'):
+            uid = path.stem[6:]
+            if not tasks.UUID.fullmatch(uid):
+                continue
+            dest = self.data/'session-results'/path.name
+            op = safe_read(path)
+            if not isinstance(op, dict) or op.get('id') != uid:
+                continue
+            if uid not in self.receipts and not dest.exists():
+                code, job = self.apply(op)
+                reply = {k: op.get(k) for k in self.BASE}
+                reply.update(ok=code not in self.ERRORS, code=code)
+                if not reply['ok']:
+                    reply['message'] = self.ERRORS[code]
+                else:
+                    reply.update(revision=job['requests'][0]['revision'], queue_generation=job['queue_generation'])
+                    if code == 'paused':
+                        reply.update(token=job['_editor'][1], body=job['requests'][0]['body'])
+                self.receipts[uid] = reply
+            if uid not in self.receipts:
+                try:
+                    path.unlink(missing_ok=True)
+                except OSError:
+                    pass
+        # This also handles a lost control file after a successful commit.
+        for uid, reply in list(self.receipts.items()):
+            name = 'queue-'+uid+'.json'
+            try:
+                dest = self.data/'session-results'/name
+                if reply['code'] == 'paused':
+                    self.deliver_pause(dest, reply)
+                else:
+                    tasks.atomic_json(dest, reply)
+                del self.receipts[uid]
+                (self.data/'agent-controls'/name).unlink(missing_ok=True)
+            except OSError:
+                pass  # Redeliver the same receipt. Never repeat the action.
+
+
 class Service:
     def __init__(self, root=ROOT, command=None, client_factory=CodexClient):
         self.root = root.resolve()
@@ -912,6 +1248,11 @@ class Service:
         self.heartbeat_write_failed = False
         self.active = None
         self.worker = None
+        self.status_lock = threading.RLock()
+        self.dirty_jobs = {}
+        self.writer_waits = {}
+        self.queue_edits = QueueEdits(self)
+        self.finishing = {}
         self.parallel_workers = {}
         self.lanes = {}
         self.dialogues = dialogue_control.DialogueControl(self)
@@ -924,10 +1265,61 @@ class Service:
         self.projects = {p["root_id"]: p for p in publication["projects"]}
         self.nodes = {n["id"]: n for n in publication["nodes"]}
 
+    def _persist_job(self, row):
+        ident = row["id"]
+        path = self.data / "agent-jobs" / (ident + ".json")
+        fallback = path.with_suffix(".pending.json")
+        try:
+            tasks.atomic_json(path, row)
+        except OSError:
+            previous = self.dirty_jobs.get(ident)
+            if not previous:
+                logging.warning("Job %s status delayed. Retrying without interrupting execution.", ident)
+            self.dirty_jobs[ident] = row
+            if previous is row:
+                return False
+            try:
+                tasks.atomic_json(fallback, dict(row, status_delayed=True))
+                return True
+            except OSError:
+                logging.exception("Could not persist fallback for job %s", ident)
+                return False
+        self.dirty_jobs.pop(ident, None)
+        try:
+            fallback.unlink(missing_ok=True)
+        except OSError:
+            self.dirty_jobs[ident] = row
+        return True
+
     def write_status(self, job, **changes):
-        with self.guard:
-            job.update(changes, updated_at=tasks.now())
-            tasks.atomic_json(self.data / "agent-jobs" / f"{job['id']}.json", job)
+        # No disk I/O under the session registry lock. Only publish complete
+        # snapshots and keep the latest failed version, never an older retry.
+        with self.status_lock:
+            job.update(changes, updated_at=tasks.now(), status_seq=job.get('status_seq', 0)+1)
+            job.pop('status_delayed', None)
+            job.pop('_pending_progress', None)
+            row = {k:v for k,v in job.items() if not k.startswith('_')}
+            return self._persist_job(row)
+
+    def progress(self, job, label=None, delta=''):
+        now = time.monotonic()
+        immediate = job.get('awaiting_activity')
+        if label is not None and (delta or immediate or job.get('last_progress') != label or job.get('message') != label):
+            if delta:
+                job['output'] = (job.get('output', '') + delta)[-24000:]
+            job.update(awaiting_activity=False, last_progress=label, message=label, _pending_progress=True)
+        if job.get('_pending_progress') and (immediate or now-job.get('_flushed', -3) >= 3):
+            job['_flushed'] = now
+            self.write_status(job)
+
+    def flush_jobs(self):
+        # Bounded work per service tick even with multiple pinned files.
+        with self.status_lock:
+            for ident in list(self.dirty_jobs)[:2]:
+                row = self.dirty_jobs[ident]
+                self._persist_job(row)
+                if ident in self.dirty_jobs:
+                    self.dirty_jobs[ident] = self.dirty_jobs.pop(ident)
 
     def clients_present(self):
         for path in (self.data / "agent-clients").glob("*.json"):
@@ -942,7 +1334,9 @@ class Service:
                  "heartbeat": time.time(), "state": state,
                  "program_version": self.program_version, "update_restart": True,
                  "active_job": self.active or next(iter(self.parallel_workers), None) or next(iter(self.web_assistants.workers), None),
-                 "material_tracking": os.name == "nt", "pid": os.getpid(), "capabilities": self.capabilities, "codex_command": self.command}
+                 "material_tracking": os.name == "nt", "pid": os.getpid(), "capabilities": dict(self.capabilities, queue_edit_v1=True), "codex_command": self.command}
+        value['status_delayed'] = list(self.dirty_jobs)
+        value['receipt_delayed'] = list(self.finishing)
         for retry_delay in (0.02, 0.05, 0.10, None):
             try:
                 tasks.atomic_json(path, value)
@@ -1379,7 +1773,12 @@ Summarize the wording changes. There is no need to start the original research a
                 params['model']=job['model']
             if thread:
                 # A saved target never forks, even when the app owns its writer.
-                dialogue_control.resume(client,thread,params)
+                try:
+                    dialogue_control.resume(client,thread,params)
+                except dialogues.TargetError as error:
+                    if error.reason == 'busy' and isinstance(error.__cause__, RuntimeError):
+                        raise WriterOccupied(thread) from error
+                    raise
             else:
                 dialogues.require('generation' in row and not row.get('invalid'),'unavailable')
                 response=client.rpc('thread/start',params)
@@ -1498,7 +1897,7 @@ Summarize the wording changes. There is no need to start the original research a
                         raise
                     client.on_tick()
                     if role != EDITOR_ROLE:
-                        raise dialogues.TargetError('busy') from error
+                        raise WriterOccupied(previous) from error
                     result = client.rpc("thread/fork", {"threadId": previous, **params,
                         "excludeTurns": True, "deferGoalContinuation": True})
                     forked = True
@@ -1612,27 +2011,43 @@ Summarize the wording changes. There is no need to start the original research a
         elif method == "guardianWarning":
             self.write_status(job, approval_warning=params.get("message", "自动审批需要核对，请查看执行记录"))
         elif method == "item/agentMessage/delta":
-            job["output"] = (job.get("output", "") + params.get("delta", ""))[-24000:]
-            if job.get("awaiting_activity") or time.monotonic() - job.get("_flushed", 0) > 1:
-                job["_flushed"] = time.monotonic()
-                self.write_status(job, awaiting_activity=False, last_progress="正在回复", message="正在回复")
+            self.progress(job, "正在回复", params.get("delta", ""))
         elif method == "item/started":
             item = params.get("item", {})
             labels = {"commandExecution": "正在执行命令", "fileChange": "正在修改文件", "mcpToolCall": "正在调用工具", "webSearch": "正在检索", "agentMessage": "正在回复"}
             progress = labels.get(item.get("type"), "正在处理任务")
-            self.write_status(job, awaiting_activity=False, last_progress=progress, message=progress)
+            self.progress(job, progress)
         elif method == "error" and params.get("willRetry"):
             self.write_status(job, message="模型连接正在重试，可继续等待或停止任务")
 
+    @staticmethod
+    def original_claim(job, claim):
+        # A job ID is never reused. A takeover may nevertheless reuse its
+        # owner label. Only the original acquisition belongs to this turn.
+        owner = 'atlas-' + job['id']
+        if not claim or claim.get('owner') != owner:
+            return False
+        events = [entry.get('event') for entry in claim.get('history', ())
+                  if entry.get('event') in ('claim','takeover') and entry.get('owner') == owner]
+        return events == ['claim']
+
     def release_owned(self, job):
         for item in job["requests"]:
-            claim = safe_read(tasks.claim_path(self.data, item["id"]))
-            if claim and claim.get("status") == "active" and claim.get("owner") == "atlas-" + job["id"]:
+            claim = tasks.read(tasks.claim_path(self.data, item["id"]))
+            if (self.original_claim(job, claim) and claim.get("status") == "active"
+                    and claim.get("request_revision") == item.get("revision")):
                 tasks.release(self.data, item["id"], claim["token"], f"Run {job['status']}. Existing changes retained. Verification incomplete. See results/{item['id']}.r{item['revision']}.json")
+
+    def stop_writer_wait(self, job):
+        # This launch never reached turn/start. Keep its pending task intact.
+        self.write_status(job, status='stopped', waiting_writer=False, wait_cancelled=True,
+                          message='已停止等待，任务未发送。')
 
     def save_outcome(self, job):
         """Keep a brief interruption receipt, never invent a successful AI result."""
-        if (job.get('route_error') or job.get('task_image_error')) and not job.get('turn_attempted'):
+        if job.get('stop_unconfirmed'):
+            return
+        if (job.get('route_error') or job.get('task_image_error') or job.get('wait_cancelled')) and not job.get('turn_attempted'):
             return
         if job.get("status") not in {"blocked", "failed", "stopped"}:
             return
@@ -1649,19 +2064,21 @@ Summarize the wording changes. There is no need to start the original research a
                 ident, revision = item.get("id", ""), item.get("revision")
                 if not ID.fullmatch(ident) or not isinstance(revision, int) or revision < 1:
                     continue
-                record = safe_read(tasks.request_path(self.data, ident))
+                record = tasks.read(tasks.request_path(self.data, ident))
                 if (not record or record.get("deleted") or record.get("revision") != revision
                         or any(record.get(k) != item[k] for k in ("body", "updated_at") if k in item)):
                     continue
                 path = self.data / "results" / f"{ident}.r{revision}.json"
-                result = safe_read(path)
+                result = tasks.read(path)
                 if result and (result.get("status") == "done" or
                                result.get("request_id") != ident or result.get("request_revision") != revision):
                     continue
-                claim = safe_read(tasks.claim_path(self.data, ident))
-                owned = (claim and claim.get("owner") == owner and claim.get("request_revision") == revision
+                claim = tasks.read(tasks.claim_path(self.data, ident))
+                owned = (self.original_claim(job, claim) and claim.get("request_revision") == revision
                          and claim.get("request_sha256") == tasks.digest(record))
-                if claim and not owned:
+                # A manual release ends our authority to alter even a matching
+                # receipt, including on deferred recovery and later cleanup.
+                if claim and (not owned or claim.get("status") != "active"):
                     continue
                 own_result = result and result.get("owner") == owner
                 # A new, verified claim may supersede an earlier blocked attempt.
@@ -1684,12 +2101,87 @@ Summarize the wording changes. There is no need to start the original research a
                 receipt.setdefault("continuation", continuation)
                 if valid_thread:
                     receipt["thread_id"] = thread_id
+                if owned and valid_thread and job.get('_answer') and claim.get('status') == 'active':
+                    # A final message without a done receipt is useful evidence,
+                    # but is neither an authorized completion nor an app_answer.
+                    receipt['interrupted_answer'] = job['_answer']
+                    receipt['answer_batch_size'] = job.get('_batch_size', 1)
+                    # Only the service-appended suffix is localizable. A blocked
+                    # response supplied by the executor can contain identical text.
+                    if (not own_result or result.get("status") != "blocked" or
+                            receipt["continuation"].get("reason")):
+                        receipt["interruption_notice"] = (
+                            "incomplete" if job.get("_incomplete_turn") else
+                            "missing" if not job.get("message") else
+                            "partial" if job["status"] == "blocked" else
+                            "stopped" if job["status"] == "stopped" else "suffix")
                 tasks.atomic_json(path, receipt)
+
+    def verified_results(self, job):
+        done = []
+        owner = "atlas-" + job["id"]
+        with file_lock(self.data / ".queue.lock"):
+            for item in job['requests']:
+                ident, revision = item['id'], item['revision']
+                tasks.finish_completion(self.data, owner, ident)
+                path = self.data / "results" / f"{ident}.r{revision}.json"
+                result = tasks.read(path)
+                record = tasks.read(tasks.request_path(self.data, ident))
+                claim = tasks.read(tasks.claim_path(self.data, ident))
+                if (not result or result.get('status') != 'done' or result.get('owner') != owner
+                        or result.get('request_id') != ident or result.get('request_revision') != revision
+                        or not self.original_claim(job, claim) or claim.get('status') != 'done'
+                        or claim.get('request_revision') != revision or not record or record.get('deleted')
+                        or claim.get('request_sha256') != tasks.digest(record)
+                        or job['_records'].get(ident) != tasks.digest(record)
+                        or result.get('thread_id', job['thread_id']) != job['thread_id']):
+                    continue
+                done.append(ident)
+                updated = dict(result, thread_id=job['thread_id'])
+                if job.get('_answer') and not result.get('app_answer'):
+                    updated.update(app_answer=job['_answer'], answer_batch_size=job['_batch_size'])
+                if updated != result:
+                    tasks.atomic_json(path, updated)
+        return done
+
+    def finish_job(self, job):
+        # Retry only local receipt storage. No connection, prompt or claim
+        # acquisition is involved, including on recovery after a restart.
+        ident = job['id']
+        path = self.local / 'finishing' / (ident + '.json')
+        try:
+            if job.get('turn_attempted') and job.get('_records') and job.get('status') != 'done':
+                done = self.verified_results(job)
+                if len(done) == job['_batch_size'] and (job['status'] != 'stopped' or job.get('queue_order')):
+                    self.write_status(job, status='done', completed_requests=done, question=None,
+                                      message='已核实完成回执，保留原会话。')
+            self.save_outcome(job)
+            self.release_owned(job)
+            if ident in self.finishing:
+                path.unlink(missing_ok=True)
+                self.finishing.pop(ident, None)
+                self.write_status(job, receipt_delayed=False, receipt_conflict=False)
+        except (OSError, ValueError) as error:
+            conflict = isinstance(error, tasks.CompletionConflict)
+            if ident not in self.finishing or conflict != bool(job.get('receipt_conflict')):
+                logging.warning("Job %s awaiting receipt storage: %s",ident,type(error).__name__)
+                self.finishing[ident] = job
+                self.write_status(job, receipt_delayed=True, receipt_conflict=conflict)
+            if not path.exists():
+                try:
+                    tasks.atomic_json(path, {k:v for k,v in job.items() if k not in
+                                      ('output','question','approval_review','approval_warning','context','_wait','_launch','_editor','_expires','_baseline','_message')})
+                except OSError:
+                    logging.exception("Could not persist receipt recovery for %s",ident)
 
     def execute(self, request, job):
         client = None
         key = None
         independent = request.get("session_mode") == "new"
+        answers = {}
+        launch = request
+        turn_finished = False
+        wait = job.get('_wait')
         try:
             if self.cancelled(job["id"]):
                 raise Stopped()
@@ -1717,22 +2209,39 @@ Summarize the wording changes. There is no need to start the original research a
                     self.dialogues.db.file.exists() or self.dialogues.db.view.exists()):
                 row=self.legacy_binding(request['project_id'])
                 job.update(binding_id=row['id'],bound_thread=row['thread_id'],legacy_binding=True)
+            if '_launch' in job:
+                if self.queue_edits.eligible(job) and '_baseline' not in job:
+                    job['wait_cancelled'] = True
+                    raise ValueError('无法核实任务版本、认领或已有回执，未发送。')
+                self.queue_edits.verify(job)
+            job['_records'] = {r['id']:tasks.digest(r) for r in records}
+            job['_batch_size'] = len(records)
+            thread = job.get('bound_thread') or self.registry.get(request['project_id'])
+            selection = (job.get('binding_id'), thread, request.get('model'), request.get('effort'), reviewer)
+            if wait:
+                dialogues.require(wait['selection']==selection and wait['records']==job['_records'], 'stale')
             before_publication = html_input_signature(self.root)
             key = self.job_session_key(job)
             connecting = "正在开启独立新对话" if independent else (
                 f"正在连接独立{WORKSPACE_LABEL}编辑会话" if role == EDITOR_ROLE else "正在连接项目会话")
-            self.write_status(job, status="running", session_mode=request.get("session_mode", "project"), message=connecting,
-                              last_progress=connecting, started_at=tasks.now(), approval_reviewer=reviewer,
-                              agent_role=role, model=request.get("model") or self.capabilities.get("model"))
+            if not wait:
+                self.write_status(job, status="running", session_mode=request.get("session_mode", "project"), message=connecting,
+                                  last_progress=connecting, started_at=queue_timestamp(), approval_reviewer=reviewer,
+                                  agent_role=role, model=request.get("model") or self.capabilities.get("model"))
             def tick():
+                self.progress(job)
                 if self.cancelled(job["id"]):
                     raise Stopped()
                 for r in records:
                     if safe_read(tasks.request_path(self.data, r["id"])) != r:
                         raise ValueError("留言在执行中发生变化，已中断；请核对已有修改后重新启动")
             client, first = self.session(request["project_id"], job, tick)
-            self.write_status(job, thread_id=client.thread_id)
-            answers = {}
+            if wait:
+                dialogues.require(client.thread_id == wait['thread'], 'identity')
+                self.write_status(job, status='running', waiting_writer=False, thread_id=client.thread_id,
+                                  started_at=queue_timestamp(), message=connecting, last_progress=connecting)
+            else:
+                self.write_status(job, thread_id=client.thread_id)
 
             def on_event(message):
                 params = message.get("params", {})
@@ -1772,32 +2281,36 @@ Summarize the wording changes. There is no need to start the original research a
                         raise TaskImageError(records[0], reason='model' if cap.get('image_input') is False else 'service')
                     options['images'] = checked_images(self.root, records[0], locks)
                     tick()
-                if job.get('binding_id') or 'routing' in records[0]:
-                    job['turn_attempted']=True
+                tick()
+                if wait:
+                    dialogues.require(tasks.read(self.data/'agent-requests'/(job['id']+'.json')) == launch, 'stale')
+                    with self.guard:
+                        dialogues.require(self.preflight(launch)==records, 'stale')
+                if '_launch' in job:
+                    # Linearize the irreversible hand-off with queue edits and
+                    # claims. Never keep the file lock across an external turn.
+                    with file_lock(self.data/'.queue.lock'):
+                        self.queue_edits.verify(job)
+                        if self.cancelled(job['id']):
+                            raise Stopped()
+                        if not self.write_status(job, turn_attempted=True):
+                            job.update(turn_attempted=False, wait_cancelled=True)
+                            raise OSError('无法保存执行状态，任务未发送。')
+                else:
                     self.write_status(job, turn_attempted=True)
                 turn = client.turn(prompt, self.session_cwd(role), [str(self.root.parent)], effort,
                                    approval_reviewer=reviewer, **options)
+            turn_finished = True
             if turn.get("status") != "completed":
+                if not turn.get("error"):
+                    job['_incomplete_turn'] = True
                 raise RuntimeError(str(turn.get("error") or "Codex 本轮未完成"))
             if job.get('binding_id'):
                 self.dialogues.db.update(lambda s:dialogues.by_key(s,job['binding_id']).pop('empty',None))
             tick()
-            answer = answers.get(turn["id"]) if turn.get("id") else None
-            done = []
-            owner = "atlas-" + job["id"]
-            with file_lock(self.data / ".queue.lock"):
-                for r in records:
-                    path = self.data / "results" / f"{r['id']}.r{r['revision']}.json"
-                    result = safe_read(path)
-                    claim = safe_read(tasks.claim_path(self.data, r["id"]))
-                    if (result and result.get("status") == "done" and result.get("owner") == owner
-                            and result.get("request_id") == r["id"] and result.get("request_revision") == r["revision"]
-                            and claim and claim.get("status") == "done" and claim.get("owner") == owner
-                            and claim.get("request_sha256") == tasks.digest(r)
-                            and safe_read(tasks.request_path(self.data, r["id"])) == r):
-                        if answer:
-                            tasks.atomic_json(path, {**result, "app_answer": answer, "answer_batch_size": len(records)})
-                        done.append(r["id"])
+            if turn.get('id') and (not client.turn_id or client.turn_id == turn['id']):
+                job['_answer'] = answers.get(turn['id'])
+            done = self.verified_results(job)
             complete = len(done) == len(records)
             suffix = "；可查看回执" if complete else "；部分留言尚未有有效完成回执，请查看节点留言的处理结果"
             publication_error = None
@@ -1816,50 +2329,116 @@ Summarize the wording changes. There is no need to start the original research a
                     suffix = f"；{WORKSPACE_LABEL} HTML 构建未完成：{error}"
             self.write_status(job, status="done" if complete else "blocked", completed_requests=done,
                               question=None, publication_error=publication_error, message=f"已完成 {len(done)}/{len(records)} 条留言" + suffix)
+        except WriterOccupied as error:
+            # Only the exact resume conflict before turn/start may be retried.
+            if (job.get('turn_attempted') or client or role != 'project' or independent
+                    or not tasks.UUID.fullmatch(error.thread) or thread != error.thread):
+                self.write_status(job, status='failed', route_error='busy', message=str(error))
+            else:
+                attempts = (wait or {}).get('attempts',0) + 1
+                self.write_status(job, status='queued', waiting_writer=True, thread_id=thread,
+                                  queue_editable=self.queue_edits.eligible(job),
+                                  message='对话正在使用中。任务在后台等待，空闲后自动发送，可随时停止。')
+                with self.guard:
+                    self.writer_waits[job['id']] = dict(thread=thread, job=job, launch=launch,
+                        selection=selection, records=job['_records'], attempts=attempts,
+                        due=time.monotonic()+min(30, 2**min(attempts,5)))
         except Stopped:
             self.write_status(job, status="stopping", question=None, message="正在停止任务及其后台进程")
             if client:
-                client.close(interrupt=True)
-                with self.guard:
-                    self.sessions.pop(key, None)
+                stopped = self.close_session(key, client, interrupt=True)
                 client = None
-            self.write_status(job, status="stopped", message="任务已停止；已写入的修改保留，不会自动重启")
+                if not stopped:
+                    self.write_status(job, status='failed', stop_unconfirmed=True, question=None,
+                                      message='无法确认任务进程已停止。未释放认领，请先核对原进程和任务记录。')
+                    return
+            if wait and not job.get('turn_attempted'):
+                self.stop_writer_wait(job)
+            else:
+                self.write_status(job, status="stopped", message="任务已停止；已写入的修改保留，不会自动重启")
         except Exception as error:
+            if not job.get('turn_attempted') and (job.get('queue_generation') or
+                    (job.get('queue_order') and '_baseline' not in job and self.queue_edits.eligible(job))):
+                job['wait_cancelled'] = True
             if isinstance(error, TaskImageError):
                 job['task_image_error'] = error.detail
                 self.write_status(job, status='failed', question=None, message=str(error))
                 return
-            if client:
-                client.close(interrupt=True)
-                with self.guard:
-                    self.sessions.pop(key, None)
+            if client and job.get('turn_attempted') and client.thread_id == job.get('thread_id') and client.turn_id:
+                job['_answer'] = answers.get(client.turn_id)
+            if client and not turn_finished:
+                stopped = self.close_session(key, client, interrupt=True)
                 client = None
+                if not stopped:
+                    self.write_status(job, status='failed', stop_unconfirmed=True, question=None,
+                                      message='无法确认任务进程已停止。未释放认领，请先核对原进程和任务记录。')
+                    return
             if isinstance(error,dialogues.TargetError):
                 job['route_error']=error.reason
             elif request.get('session_mode')=='target' and not job.get('turn_attempted'):
                 job['route_error']='unverified'
             self.write_status(job, status="failed", question=None, message=str(error))
         finally:
+            if job.get('waiting_writer') and job.get('status') in TERMINAL:
+                self.write_status(job, waiting_writer=False, route_error=job.get('route_error','stale'))
             if client:
                 client.on_tick = lambda: None
                 client.on_event = lambda msg: None
-                if independent:
-                    with self.guard:
-                        self.sessions.pop(key, None)
-                    client.close()
-            if job.get("status") in TERMINAL:
-                self.save_outcome(job)
-                self.release_owned(job)
-            if self.active == job["id"]:
-                self.active = None
+            try:
+                if job.get("status") in TERMINAL and not job.get("stop_unconfirmed"):
+                    self.finish_job(job)
+            finally:
+                if client and (independent or agent_role(job) == 'project'):
+                    self.close_session(key, client)
+                if self.active == job["id"]:
+                    self.active = None
+
+    def close_session(self, key, client, interrupt=False):
+        with self.guard:
+            if self.sessions.get(key) is client:
+                self.sessions.pop(key)
+        try:
+            if not interrupt and getattr(client.process,'stdin',None) is not None:
+                try:
+                    client.process.stdin.close()
+                    client.process.wait(timeout=5)
+                except (OSError, subprocess.TimeoutExpired):
+                    logging.warning("Writer did not exit cleanly")
+            client.close(interrupt=interrupt)
+            return client.process.poll() is not None
+        except Exception:
+            logging.exception("Could not confirm writer cleanup")
+            return False
 
     def recover(self):
         self.web_assistants.recover()
         self.dialogues.recover()
-        # A crashed service must never replay work or steal a surviving claim.
-        for path in (self.data / "agent-jobs").glob("*.json"):
+        # Restore failed status writes before interpreting stale running rows.
+        folder = self.data / "agent-jobs"
+        for path in folder.glob("*.pending.json"):
+            ident = path.name[:-len(".pending.json")]
+            if not ID.fullmatch(ident):
+                continue
+            row = tasks.job_record(self.data,ident)
+            if row and row.get("id")==ident:
+                row.pop("status_delayed",None)
+                self._persist_job(row)
+        for path in (self.local/'finishing').glob('*.json'):
             job = safe_read(path)
+            if job and ID.fullmatch(path.stem) and job.get('id') == path.stem and job.get('status') in TERMINAL:
+                self.finishing[path.stem] = job
+                self.finish_job(job)
+        # A crashed service must never replay work or steal a surviving claim.
+        for path in folder.glob("*.json"):
+            if not ID.fullmatch(path.stem):
+                continue
+            job = self.dirty_jobs.get(path.stem) or safe_read(path)
             if job and job.get("status") in ACTIVE:
+                if job.get('status') == 'queued' and job.get('queue_order') and not job.get('turn_attempted'):
+                    self.queue_edits.retire(job, 'stale', '服务已重启，排队任务未自动发送，请核对。')
+                    continue
+                if job.get('waiting_writer'):
+                    job.update(waiting_writer=False,route_error='stale')
                 self.write_status(job, status="failed", question=None,
                                   message="上次服务意外中断。未自动重启或释放认领，请先核对原进程和已修改文件。")
                 self.save_outcome(job)
@@ -1869,6 +2448,13 @@ Summarize the wording changes. There is no need to start the original research a
                     any(worker.is_alive() for worker in self.parallel_workers.values()))
 
     def scan(self):
+        self.flush_jobs()
+        for ident, job in list(self.finishing.items())[:2]:
+            if ident == self.active or ident in self.parallel_workers and self.parallel_workers[ident].is_alive():
+                continue
+            self.finish_job(job)
+            if ident in self.finishing:
+                self.finishing[ident] = self.finishing.pop(ident)
         ordinary_busy = self.worker and self.worker.is_alive()
         with self.guard:
             self.parallel_workers = {i:w for i,w in self.parallel_workers.items() if w.is_alive()}
@@ -1879,52 +2465,100 @@ Summarize the wording changes. There is no need to start the original research a
             entries = value.get("requests", [])
             return {item["id"] for item in entries if isinstance(item, dict) and isinstance(item.get("id"), str)} if isinstance(entries, list) else set()
         running = [self.active, *self.parallel_workers]
-        reserved = set().union(*(request_ids(safe_read(self.data / "agent-jobs" / f"{ident}.json") or {})
+        reserved = set().union(*(request_ids(self.dirty_jobs.get(ident) or safe_read(self.data / "agent-jobs" / f"{ident}.json") or {})
                                  for ident in running if ident))
-        # Native directory writes can share a timestamp. Preserve the order
-        # of launches from the same click even on low-resolution filesystems.
+        for pending in list(self.finishing.values()):
+            reserved.update(request_ids(pending))
+        # Admit in arrival order once. Only service memory can own a live
+        # queued slot; a status left on disk is never a dispatch instruction.
+        queue_edits = self.queue_edits
+        for ident, restart in list(self.writer_waits.items()):
+            if ident in running or ident in queue_edits.held:
+                continue
+            job = restart['job']
+            if '_launch' not in job:  # A caller used execute() directly.
+                first = queue_edits.admit(restart['launch'])
+                for k, value in first.items():
+                    job.setdefault(k, value)
+                queue_edits.freeze(job)
+                if not self.write_status(job):
+                    queue_edits.retire(job, 'uncertain', '无法保存任务状态，任务未发送。')
+                    continue
+            queue_edits.held[ident] = job
+        for job in queue_edits.held.values():
+            reserved.update(request_ids(job))
         def arrival(path):
-            tick=path.stat().st_mtime_ns
-            row=safe_read(path) or {}
-            if not isinstance(row,dict):
-                return tick,'',0
-            order=row.get('dispatch_order')
-            return tick,str(row.get('created_at','')),order if type(order) is int else 0
+            try:
+                tick = path.stat().st_mtime_ns
+            except OSError:
+                return 0, '', 0, path.name
+            row = safe_read(path) or {}
+            order = row.get('dispatch_order') if isinstance(row, dict) else None
+            return (tick, str(row.get('created_at','')) if isinstance(row, dict) else '',
+                    order if type(order) is int else 0, path.name)
         for path in sorted((self.data / "agent-requests").glob("*.json"), key=arrival):
-            if not ID.fullmatch(path.stem) or (self.data / "agent-jobs" / path.name).exists():
+            ident = path.stem
+            if not ID.fullmatch(ident) or ident in running or ident in queue_edits.seen:
+                continue
+            job_path = self.data / "agent-jobs" / path.name
+            if ident in self.dirty_jobs or job_path.exists() or job_path.with_suffix('.pending.json').exists():
                 continue
             request = safe_read(path)
-            if not isinstance(request,dict) or request.get("id") != path.stem:
+            if not isinstance(request,dict) or request.get('id') != ident:
                 continue
-            independent = request.get("session_mode") in ('new','target')
+            job = queue_edits.admit(request)
             ids = request_ids(request)
-            expired = request.get("service_instance") != self.instance
-            duplicate = not expired and bool(ids & reserved)
-            keys = self.lane_keys(request) if not expired else set()
-            capacity = len(self.parallel_workers) >= 4 if independent else ordinary_busy
-            if not expired and not duplicate and (capacity or keys & (lanes | waiting)) and not self.cancelled(request["id"]):
-                waiting.update(keys)
-                reserved.update(ids)
-                continue
-            job = {"schema_version": 1, "id": request["id"], "project_id": request.get("project_id"),
-                   "agent_role": request.get("agent_role", "project"),
-                   "session_mode": request.get("session_mode", "project"),
-                   "service_instance": request.get("service_instance"),
-                   "approval_reviewer": request.get("approval_reviewer", "user"),
-                   "node_id": request.get("node_id"), "node_title": request.get("context", {}).get("title", "节点任务"),
-                   "requests": request.get("requests", []), "created_at": tasks.now(), "status": "queued", "output": ""}
-            if expired:
-                self.write_status(job, status="failed", requests=[], message="执行服务已重启，请重新提交任务")
-                continue
-            if duplicate:
-                self.write_status(job, status="failed", requests=[], message="所选留言已由另一任务提交，未重复执行")
-                continue
-            if self.cancelled(job["id"]):
-                self.write_status(job, status="stopped", message="已停止尚未运行的任务")
-                self.save_outcome(job)
+            if request.get('service_instance') != self.instance or ids & reserved:
+                message = ('执行服务已重启，请重新提交任务' if request.get('service_instance') != self.instance
+                           else '所选留言已由另一任务提交，未重复执行')
+                self.write_status(job, status='failed', queue_editable=False, requests=[], message=message)
                 continue
             reserved.update(ids)
-            self.write_status(job, message="等待执行")
+            queue_edits.freeze(job)
+            if not self.write_status(job, message='等待执行'):
+                queue_edits.retire(job, 'uncertain', '无法保存任务状态，任务未发送。')
+                continue
+            queue_edits.held[ident] = job
+
+        for job in list(queue_edits.held.values()):
+            ident = job['id']
+            try:
+                if not queue_edits.matches(job):
+                    # Never overwrite a competing terminal, running or newer status.
+                    queue_edits.held.pop(ident)
+                    self.writer_waits.pop(ident, None)
+                    continue
+                queue_edits.verify(job)
+            except (ValueError, TypeError, AttributeError, OSError, KeyError):
+                queue_edits.retire(job, 'stale', '排队期间任务或认领已变化，未发送。')
+                continue
+            if self.cancelled(ident):
+                queue_edits.retire(job, 'cancelled', '已停止等待，任务未发送。')
+            elif job['queue_paused'] and time.monotonic() >= job['_expires']:
+                queue_edits.expire(job)
+        queue_edits.controls()
+        for job in sorted(list(queue_edits.held.values()), key=lambda j: j['queue_order']):
+            ident = job['id']
+            request = job['_launch']
+            if job['queue_paused']:
+                continue
+            independent = request.get('session_mode') in ('new','target')
+            keys = self.lane_keys(request)
+            restart = self.writer_waits.get(ident)
+            if restart:
+                keys.add('thread:'+restart['thread'])
+            capacity = len(self.parallel_workers) >= 4 if independent else ordinary_busy
+            if (capacity or keys & (lanes | waiting) or restart and time.monotonic() < restart['due']
+                    or any(r.get('job_id') == ident and r['ok'] for r in queue_edits.receipts.values())):
+                waiting.update(keys)
+                continue
+            queue_edits.held.pop(ident)
+            if restart:
+                job['_wait'] = self.writer_waits.pop(ident)
+                job['_wait'].pop('job')
+            if not self.write_status(job, queue_editable=False):
+                queue_edits.retire(job, 'uncertain', '无法确认执行状态，任务未发送。')
+                continue
             with self.guard:
                 self.lanes[job['id']]=keys
             lanes.update(keys)
@@ -1941,6 +2575,8 @@ Summarize the wording changes. There is no need to start the original research a
         # Keep terminal status briefly for a connected page's completion notice.
         # User requests, results and claims are the durable records; batches are not.
         for path in (self.data / "agent-jobs").glob("*.json"):
+            if path.stem in self.dirty_jobs or path.stem in self.finishing or not ID.fullmatch(path.stem):
+                continue
             job = safe_read(path)
             if not job or not ID.fullmatch(path.stem) or job.get("id") != path.stem or job.get("status") not in TERMINAL:
                 continue
@@ -1952,13 +2588,17 @@ Summarize the wording changes. There is no need to start the original research a
                 continue
             if time.time() - updated < grace_seconds:
                 continue
-            self.save_outcome(job)
-            # Remove the queued request first, so deleting its job cannot replay it.
-            (self.data / "agent-requests" / path.name).unlink(missing_ok=True)
-            (self.data / "agent-controls" / path.name).unlink(missing_ok=True)
-            for reply in (self.data / "agent-replies").glob(path.stem + "-*.json"):
-                reply.unlink(missing_ok=True)
-            path.unlink(missing_ok=True)
+            try:
+                self.save_outcome(job)
+                # Remove the input first so a locked terminal row never causes replay.
+                (self.data / "agent-requests" / path.name).unlink(missing_ok=True)
+                (self.data / "agent-controls" / path.name).unlink(missing_ok=True)
+                for reply in (self.data / "agent-replies").glob(path.stem + "-*.json"):
+                    reply.unlink(missing_ok=True)
+                path.with_suffix(".pending.json").unlink(missing_ok=True)
+                path.unlink(missing_ok=True)
+            except OSError:
+                logging.warning("Will retry job cleanup for %s",path.stem)
 
     def reset_session(self, request):
         """Commit a fresh start for one project's next task, without calling Codex."""

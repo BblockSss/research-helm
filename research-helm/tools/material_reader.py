@@ -132,7 +132,7 @@ def stamp(info):
     return f'{info.st_mtime_ns}:{info.st_size}'
 
 
-def confirm_paths(paths, english):
+def confirm_paths(paths, english, *, path_only=False):
     """Native approval only. Never trust a browser confirmation or a queue receipt."""
     from file_location import configure_tk
     configure_tk()
@@ -152,6 +152,12 @@ def confirm_paths(paths, english):
         dialog.bind('<Escape>', lambda e: dialog.quit())
         ttk.Label(dialog, text=('Allow this workspace to preview the following files after their links are saved?'
                                if english else '允许本工作区在保存关联后预览以下文件的内容吗？')).pack(anchor='w', padx=16, pady=12)
+        if path_only:
+            ttk.Label(dialog, wraplength=600, text=(
+                'Some links have only a path. Verify the current files before allowing preview. '
+                'Their original identities could not be confirmed.' if english else
+                '部分材料只保存了路径，无法核实原件。请核对这些路径当前对应的文件，再决定是否允许预览。'
+            )).pack(anchor='w', padx=16, pady=8)
         box = ScrolledText(dialog, width=78, height=min(15, max(4, len(paths)*2)), wrap='char')
         box.pack(fill='both', expand=True, padx=16)
         box.insert('1.0', '\n\n'.join(map(str, paths)))
@@ -242,6 +248,7 @@ class Reader:
         self.unavailable = {}
         self.verified = set()
         self.dialog = threading.Lock()
+        self.confirming_batch = None
         self.pending = {}
         self.lock = threading.Lock()
         # The snapshot helps detect inconsistent rebinds. Permission is always
@@ -398,13 +405,121 @@ class Reader:
             raise Unreadable('cancelled')
         return self.commit((project, node, None, {ref:(path, key, old)}))
 
+    def batch_files(self, project, batch_id):
+        # Neither the RPC nor a history entry is authority to read a path.
+        # Use only the current, saved associations of this exact, live batch.
+        check_ids(project, batch_id)
+        folder = self.root / 'interactions'
+        if (folder/'pending-branch-transfer.json').exists():
+            raise Unreadable('busy')
+        state = json.loads((folder/'workbench-state.json').read_bytes())
+        row, = [r for r in state['history'] if r['id'] == batch_id]
+        data = row['data']
+        if (row['kind'] != 'paste' or row['project'] != project or row.get('undone')
+                or not data.get('batch_signature') or not 1 <= len(data['members']) <= 200
+                or not 1 <= len(data['preview_files']) <= 200000):
+            raise PermissionError
+        refs, sources = {}, {}
+        for pair in data['preview_files']:
+            node, ref, address = pair['node'], pair['ref'], pair['path']
+            if node not in data['members'] or not re.fullmatch('manual:user-file-[a-f0-9-]{36}', ref):
+                raise PermissionError
+            if node not in sources:
+                sources[node] = {material_files.tracking_ref(s): s['path'] for s in self.active(project, node)
+                                 if s.get('manual') and s.get('kind') != 'folder'}
+            if sources[node].get(ref) != address or refs.setdefault(ref, address) != address:
+                raise Unreadable('identity')
+        if len(refs) > 1000:
+            raise PermissionError
+        return refs
+
+    @staticmethod
+    def batch_identity(refs, links):
+        # A normal rebuild may enroll today's occupant of a path saved while
+        # offline. A locator alone cannot establish the original file.
+        count = sum(1 for ref in refs if (link := links.get(ref)) and
+                    (not link.get('tracking_only') or link.get('batch_file_at_save') == link['file']))
+        return 'tracked' if count == len(refs) else 'partial' if count else 'path_only'
+
+    def batch_track(self, request):
+        # Record only local metadata of live, saved links. Never replace a
+        # binding, adopt a browser-supplied ID, open bytes or grant a preview.
+        with material_files.index(self.root) as registry:
+            refs = self.batch_files(request['project'], request['batch_id'])
+            links = registry.data['links']
+            for ref, address in refs.items():
+                if ref in links:
+                    continue
+                try:
+                    path, key = proposed(self.root, address)
+                except (OSError, ValueError, Unreadable):
+                    continue
+                links[ref] = dict(requested=os.path.normcase(str(path)), file=key,
+                                  tracking_only=True, batch_file_at_save=key)
+                registry.data['files'].setdefault(key, str(path))
+                registry.changed = True
+            return dict(identity=self.batch_identity(refs, links))
+
+    def batch_permission(self, request, ask):
+        identity = request['project'], request['batch_id']
+        if not ask and self.confirming_batch == identity:
+            return dict(preview='awaiting_user')
+        refs = self.batch_files(*identity)
+        links = material_files.read_index(self.root).data['links']
+        identity_state = self.batch_identity(refs, links)
+        changes, identities = {}, {}
+        for ref, address in refs.items():
+            old = links.get(ref)
+            requested = os.path.normcase(str(material_files.local_path(self.root, address)))
+            if old and old['requested'] != requested:
+                raise Unreadable('identity')
+            if old and not old.get('tracking_only'):
+                if identities.setdefault(requested, old['file']) != old['file']:
+                    raise Unreadable('identity')
+                continue
+            if not ask:
+                return dict(preview='not_authorized', identity=identity_state)
+            path, key = proposed(self.root, address)
+            if (old and old['file'] != key) or identities.setdefault(requested, key) != key:
+                raise Unreadable('identity')
+            changes[ref] = (path, key)
+        if changes:
+            self.confirming_batch = identity
+            try:
+                paths = list({key:path for path, key in changes.values()}.values())
+                notice = {} if identity_state == 'tracked' else {'path_only': True}
+                if not confirm_paths(paths, request.get('en') is True, **notice):
+                    return dict(preview='declined')
+                # The native dialog may be open for minutes. Recheck the entire
+                # set under the registry lock and commit only after every check.
+                with material_files.index(self.root) as registry:
+                    current = registry.data['links']
+                    if (self.batch_files(*identity) != refs or
+                            any(current.get(ref) != links.get(ref) for ref in refs)):
+                        raise Unreadable('identity')
+                    for ref, (path, key) in changes.items():
+                        if proposed(self.root, refs[ref]) != (path, key):
+                            raise Unreadable('identity')
+                        current[ref] = dict(file=key, requested=os.path.normcase(str(path)))
+                        registry.data['files'][key] = str(path)
+                    registry.changed = True
+            finally:
+                self.confirming_batch = None
+        return dict(preview='authorized')
+
     def authorize(self, op, request):
         try:
+            if op == 'material-batch-status':
+                return self.batch_permission(request, False)
+            if op == 'material-batch-track':
+                return self.batch_track(request)
             if op == 'material-commit':
                 return self.commit(self.consume(request['token'], 'save'))
             if not self.dialog.acquire(False):
                 raise Unreadable('busy')
             try:
+                if op == 'material-batch-allow':
+                    return self.batch_permission(request, True)
                 if op == 'material-pick':
                     return self.pick(request)
                 if op == 'material-prepare':
