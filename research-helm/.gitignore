@@ -27,6 +27,7 @@ __pycache__/
 /interactions/basic-service.json
 /interactions/agent-controls/
 /interactions/agent-settings/sessions.json
+/interactions/agent-settings/dialogues.json
 /interactions/session-requests/
 /interactions/session-results/
 /interactions/local-project-requests/
