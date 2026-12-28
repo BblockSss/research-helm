@@ -3247,7 +3247,7 @@
     const recordsKey = event.key.toLowerCase() === 'r';
     if (!branchKey && !recordsKey && !['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Delete'].includes(event.key)) return;
     if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.altKey || (event.ctrlKey && !zoomKey) || event.metaKey || event.shiftKey) return;
-    if (!activeProject || nodeSort || interactions?.editingDetail() || document.querySelector('dialog[open], .node-context-menu:not([hidden])')) return;
+    if (!activeProject || nodeSort || interactions?.editingDetail() || document.querySelector('dialog:modal, .node-context-menu:not([hidden])')) return;
     const control = event.target.closest('.node-content');
     if (!control && event.target !== $('map-viewport')) return;
     if (zoomKey) {
@@ -4298,7 +4298,7 @@
   }
   let toastTimer;
   function showToast(message, {error = false, origin = null} = {}) {
-    const dialog = document.activeElement?.closest('dialog[open]') || [...document.querySelectorAll('dialog[open]')].at(-1);
+    const dialog = document.activeElement?.closest('dialog:modal') || [...document.querySelectorAll('dialog:modal')].at(-1);
     if (origin) {
       globalThis.ResearchDismiss.showNotice(message, origin, error);
       if (!error || !dialog) return;
@@ -4404,7 +4404,7 @@
   $('outline-list').addEventListener('keydown', event => {
     const control = event.target.closest('.outline-item');
     if (!control || event.defaultPrevented || event.isComposing || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey ||
-        interactions?.editingDetail() || document.querySelector('dialog[open], .node-context-menu:not([hidden])')) return;
+        interactions?.editingDetail() || document.querySelector('dialog:modal, .node-context-menu:not([hidden])')) return;
     if (event.key.toLowerCase() === 'r' && !event.repeat) {
       event.preventDefault();
       showNodeRecords(control.dataset.nodeId);
@@ -4461,7 +4461,7 @@
   globalThis.ResearchDismiss.bind($('detail-panel'), closeDetail, () => $('detail-panel').classList.contains('mobile-open') && getComputedStyle($('detail-panel')).position === 'fixed');
   document.addEventListener('keydown', event => {
     if (event.key === 'Escape' && nodeSort) { event.preventDefault(); cancelNodeSort(); return; }
-    if (document.querySelector('dialog[open]')) return;
+    if (document.querySelector('dialog:modal')) return;
     if (activeProject && !nodeSort && !event.defaultPrevented && !event.isComposing &&
         !event.repeat && (event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === 'z' &&
         !document.activeElement.matches('input,textarea,select') && !document.activeElement.isContentEditable &&

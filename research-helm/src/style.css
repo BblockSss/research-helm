@@ -540,6 +540,9 @@ html[data-theme=dark] .program-version.has-update::after{background:#ff707b}
 #program-update-dialog::backdrop{background:transparent}
 #program-update-dialog .update-current{font-size:14px;font-weight:500;white-space:nowrap}
 #program-update-dialog .update-notes{white-space:pre-wrap;overflow-wrap:anywhere;max-height:34vh;overflow:auto;font-size:13px;line-height:1.65;user-select:text;padding:10px 0 12px;border-top:1px solid var(--line)}
+#program-update-dialog .update-notes.comment-answer-markdown{white-space:normal}
+#program-update-dialog .update-notes li+li{margin-top:.4em}
+#program-update-dialog .update-notes :is(pre,code){color:var(--ink);background:var(--gray-bg);white-space:pre-wrap;overflow-wrap:anywhere}
 #program-update-dialog .update-status{overflow-wrap:anywhere}
 #program-update-dialog summary{cursor:pointer;font-weight:500}
 #program-update-dialog .update-status[data-error=true]{color:var(--review-fg)}

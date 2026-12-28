@@ -14,13 +14,14 @@ from pathlib import Path
 from urllib.parse import quote, urlsplit
 
 try:
-    from tools import release_examples
+    from tools import release_examples, workspace as workspace_config
     from tools.workspace import read_workspace, release_path
 except ModuleNotFoundError as error:
     if error.name not in {"tools", "tools.workspace"}:
         raise
     # The service and project command run with tools/ as their import root.
     import release_examples
+    import workspace as workspace_config
     from workspace import read_workspace, release_path
 
 
@@ -570,6 +571,15 @@ def saved_workspace(data: dict) -> dict:
     return snapshot
 
 
+def unpackaged_version():
+    # A live service may load this builder with a pre-upgrade workspace module.
+    # Read the new constant without reloading the service's shared module.
+    if hasattr(workspace_config, "UNPACKAGED_VERSION"):
+        return workspace_config.UNPACKAGED_VERSION
+    from runpy import run_path
+    return run_path(str(Path(__file__).resolve().parent / "tools/workspace.py"))["UNPACKAGED_VERSION"]
+
+
 def render(data: dict, generated_at: str, *, embedded_edits: list | None = None, workspace: dict | None = None) -> str:
     # A reference for first use. Rebuilding preserves explicit confirmations
     # from the separate workbench state instead of accepting the current tree.
@@ -586,9 +596,10 @@ def render(data: dict, generated_at: str, *, embedded_edits: list | None = None,
     workspace = saved_workspace(data) if workspace is None else workspace
     edits = saved_node_edits(data, workspace) if embedded_edits is None else embedded_edits
     release_file = release_path(ROOT)
-    release = base_store.read(release_file) if release_file.is_file() else {}
+    unpackaged = not release_file.is_file()
+    release = {} if unpackaged else base_store.read(release_file)
     data["build"] = {
-        "program_version": release.get("version", "1.0.0"),
+        "program_version": release["version"] if "version" in release else unpackaged_version(),
         "update_configured": bool(release.get("repository")),
         "overview_directory": ROOT.name,
         "interaction_entry": "interactions/README.md",
@@ -618,6 +629,8 @@ def render(data: dict, generated_at: str, *, embedded_edits: list | None = None,
         "workspace-id": WORKSPACE.get("workspace_id", ""), "history-namespace": WORKSPACE["history_namespace"], "workspace-scheme": WORKSPACE["scheme"],
         "default-node-style": str(default_node_style),
     }
+    if unpackaged:
+        attributes["unpackaged"] = "true"
     title = escape(data["title"])
     values = {"__WORKSPACE_ATTRIBUTES__": " ".join(f'data-{key}="{escape(value, quote=True)}"' for key, value in attributes.items()),
               "__WORKSPACE_TITLE__": title + (f" · {escape(year)}" if year else ""),

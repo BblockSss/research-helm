@@ -27,7 +27,7 @@
       if (editor.open && draft?.original?.id===record.id && draft.original.revision===record.revision && !dirty) {
         draft.submittedRevision=null; draft.failedRevision=record.revision;
         draft.picker?.report(code); updateProcessButton();
-      } else if (!editor.open && !document.querySelector('dialog[open]') && nodes.has(record.node_id)) {
+      } else if (!editor.open && !document.querySelector('dialog:modal') && nodes.has(record.node_id)) {
         openEditor(record.node_id,'request',record,code);
       } else notify(ResearchDialogueUI.message(code),{error:true});
     }
@@ -125,7 +125,7 @@
     let publicationReloading = false;
     function refreshIsSafe() {
       const focused = document.activeElement;
-      return !document.hidden && menu.hidden && !document.querySelector('dialog[open]') &&
+      return !document.hidden && menu.hidden && !document.querySelector('dialog[open],#program-version[aria-busy=true]') &&
         !focused?.matches('input,textarea,select') && !focused?.isContentEditable &&
         !dirty && !saving && !pasting && !store.htmlSync && !rename.busy() && !nodeEditor.busy() && !nodeCreator.busy() &&
         !changingProject && !projectCreator.busy() && !nodeTrash.busy() && !workStatus.busy() &&
@@ -755,7 +755,7 @@
         confirmed=true;
         if (action==='pause') {
           if (editor.open || (origin===manager && !manager.open) || (origin===runner.recordsHost && !runner.isOpen()) ||
-              (origin===document && document.querySelector('dialog[open]'))) {
+              (origin===document && document.querySelector('dialog:modal'))) {
             await runner.queueAction(session,'resume');
           } else await openEditor(record.node_id,'request',record,'',session);
         }
@@ -2857,7 +2857,7 @@
     }
     function clipboardKey(event,id) {
       if (!event.ctrlKey || event.altKey || event.metaKey || event.defaultPrevented || event.isComposing ||
-          event.keyCode===229 || previewActive() || !menu.hidden || document.querySelector('dialog[open]') ||
+          event.keyCode===229 || previewActive() || !menu.hidden || document.querySelector('dialog:modal') ||
           event.target.closest('input,textarea,select,[contenteditable]') || !window.getSelection()?.isCollapsed ||
           nodeEditor.busy() || rename.busy() || !id || !nodes.has(id) || isDeleted(id) || ownerOf(id)!==activeProject()) return;
       const key=event.key.toLowerCase();

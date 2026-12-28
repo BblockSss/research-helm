@@ -20,7 +20,7 @@
     return visible.sort((a, b) => (parseInt(getComputedStyle(a.element).zIndex) || 0) - (parseInt(getComputedStyle(b.element).zIndex) || 0)).at(-1);
   }
   function inside(entry, event) {
-    if (entry.element.id === 'detail-panel' && event.target.closest?.('#material-readers')) return true;
+    if (entry.element.id === 'detail-panel' && event.target.closest?.('#material-readers,#program-update-dialog,#program-version')) return true;
     const element = entry.element, r = element.getBoundingClientRect();
     // The native backdrop targets the dialog itself, including outside its box.
     return (event.target !== element && element.contains(event.target)) ||
@@ -140,6 +140,7 @@
   document.addEventListener('keydown', event => {
     if (event.key !== 'Escape') return;
     const entry = top();
+    if (entry?.element.id === 'detail-panel' && event.target.closest?.('#program-update-dialog,#program-version[aria-expanded=true]')) return;
     if (entry && entry.element.localName !== 'dialog') { consume(event); entry.close(event); }
   }, true);
   // Shared by dialog and in-place editors. Only show an error after submission.

@@ -31,7 +31,7 @@ import material_files
 import project_locations
 from file_lock import file_lock, overview_write_lock
 from codex_runtime import resolve_codex_command
-from workspace import read_workspace, release_path
+from workspace import UNPACKAGED_VERSION, read_workspace, release_path
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKSPACE_LABEL = read_workspace(ROOT)["label"]
@@ -1240,7 +1240,7 @@ class Service:
         self.client_factory = client_factory
         self.instance = str(uuid.uuid4())
         # Capture the loaded version once. Never advertise code replaced on disk later.
-        self.program_version = (safe_read(release_path(self.root)) or {}).get("version", "1.0.0")
+        self.program_version = (safe_read(release_path(self.root)) or {}).get("version", UNPACKAGED_VERSION)
         self.sessions = {}
         self.session_file = (self.data / "agent-settings" if (self.root / "data/bases").is_dir() else self.local) / "sessions.json"
         self.registry = safe_read(self.session_file) or {}

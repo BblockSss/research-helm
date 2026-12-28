@@ -116,7 +116,7 @@
       });
       listen(window,'pointerdown',event => {
         press = null;
-        if (box.contains(event.target) || event.target.closest('dialog[open]')) return;
+        if (box.contains(event.target) || event.target.closest('dialog[open],#program-version[data-update-active]')) return;
         if (!composing && !saving && event.button === 0 && event.isPrimary) press = {x:event.clientX, y:event.clientY};
         consume(event);
       });
@@ -125,7 +125,7 @@
       listen(window,'click',event => {
         const start = press;
         press = null;
-        if (box.contains(event.target) || event.target.closest('dialog[open]')) return;
+        if (box.contains(event.target) || event.target.closest('dialog[open],#program-version[data-update-active]')) return;
         consume(event);
         if (start && Math.hypot(event.clientX-start.x,event.clientY-start.y) < 8) commit();
         else input.focus({preventScroll:true});

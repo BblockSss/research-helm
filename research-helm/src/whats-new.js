@@ -12,8 +12,9 @@
           ((event.metaKey || event.ctrlKey) && ['z','y','s'].includes(event.key.toLowerCase()))) event.preventDefault();
     }, true);
   }
-  // The 1.0 baseline also ships without a release flag in local workspaces.
-  const available = (version, firstRelease) => !firstRelease && version !== '1.0.0' && version !== '1.0';
+  // Unpackaged worktrees have no official snapshot. Keep the legacy baseline rule.
+  const available = (version, firstRelease) => document.documentElement.dataset.unpackaged !== 'true' &&
+    !firstRelease && version !== '1.0.0' && version !== '1.0';
   function create({el, button, reviewColumns, badge, evidenceStatus, appendDetailBody,
                    section, renderProcessFlow, materialLinkPattern, materialId, renderMap, createMapCamera,
                    getNodeStyle, firstRelease, currentProject, version, prepare, origin, restore, canNavigate}) {

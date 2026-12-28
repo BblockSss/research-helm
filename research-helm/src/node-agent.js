@@ -724,7 +724,7 @@
             if (item) warnImage(item, imageMessage(item,error.files,error.reason));
           }
           const stopped = loadedJobs && completed.some(j=>!j.queue_cancelled && stoppedWait(j)) ? tr('已停止等待，任务未发送。') : '';
-          const combine = stopped && latest && !imageWarnings.size && !document.querySelector('dialog[open]');
+          const combine = stopped && latest && !imageWarnings.size && !document.querySelector('dialog:modal');
           if (stopped && !combine) notify(stopped);
           if (loadedJobs && latest && !imageWarnings.size) {
             const message = latest.publication_error ? tr` · ${tr.brand()} HTML 更新失败：${latest.publication_error}` : '';

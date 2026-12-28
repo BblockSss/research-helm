@@ -1163,22 +1163,22 @@
     const consume=e=>{e.preventDefault();e.stopImmediatePropagation();};
     const relatedMenu = '#node-context-menu:is([data-related-files],[data-related-nodes])';
     document.addEventListener('pointerdown',event=>{
-      outside=null;if(!draft||event.button!==0||!event.isPrimary||panel.contains(event.target)||insert.contains(event.target)||event.target.closest('#material-readers,#personalization,#more-open,#connection-open,#connection-panel,#node-address-menu,.copy-node-address,#node-paste-menu,.paste-node,#node-task-effort-menu,[data-agent-action=optimize],[data-agent-action=web-assistant],[data-assistant-action="set-tags"],.work-status-trigger')||event.target.closest(relatedMenu)||document.querySelector('dialog[open]'))return;
+      outside=null;if(!draft||event.button!==0||!event.isPrimary||panel.contains(event.target)||insert.contains(event.target)||event.target.closest('#program-update-dialog,#program-version[data-update-active],#material-readers,#personalization,#more-open,#connection-open,#connection-panel,#node-address-menu,.copy-node-address,#node-paste-menu,.paste-node,#node-task-effort-menu,[data-agent-action=optimize],[data-agent-action=web-assistant],[data-assistant-action="set-tags"],.work-status-trigger')||event.target.closest(relatedMenu)||document.querySelector('dialog:modal'))return;
       outside={x:event.clientX,y:event.clientY};consume(event);
     },true);
     document.addEventListener('click',event=>{
       const press=outside;outside=null;
-      if(!draft||panel.contains(event.target)||document.querySelector('dialog[open]'))return;
+      if(!draft||panel.contains(event.target)||document.querySelector('dialog:modal'))return;
       if(press&&Math.hypot(event.clientX-press.x,event.clientY-press.y)<8){consume(event);save(globalThis.ResearchDismiss.anchor(event));}
     },true);
     document.addEventListener('pointercancel',()=>outside=null,true);
     window.addEventListener('blur',()=>outside=null);
     window.addEventListener('keydown',event=>{
-      if (event.target.closest?.('#material-readers')) return;
+      if (event.target.closest?.('#program-update-dialog,#program-version[data-update-active],#material-readers')) return;
       // Let the connection panel's own Escape handler run before the underlying draft.
       if (event.key==='Escape' && document.querySelector('#connection-panel:not([hidden])')) return;
       if (event.key==='Escape' && event.target.closest?.('.material-name[aria-busy=true]')) return;
-      if((event.key==='Escape' && event.target.closest?.("#personalization,#more-open")) || !draft||insert.open()||document.querySelector('dialog[open],#node-context-menu:not([hidden])'))return;
+      if((event.key==='Escape' && event.target.closest?.("#personalization,#more-open")) || !draft||insert.open()||document.querySelector('dialog:modal,#node-context-menu:not([hidden])'))return;
       if((event.ctrlKey||event.metaKey)&&event.key.toLowerCase()==='s'){consume(event);save(globalThis.ResearchDismiss.anchor(event));}
       else if(event.key==='Escape'){consume(event);if(activeBox)finishBox();else discard(event);}
     },true);

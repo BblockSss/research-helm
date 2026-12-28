@@ -29,7 +29,7 @@ If the browser blocks a launch or you dismiss the prompt, keep your draft open a
 
 ### Using Dialogs
 
-Click the blank area outside the popup or press Esc to close only the topmost window each time. Clicking the blank area inside the box or dragging from inside to outside will not close the window. Unsaved drafts will be prompted; please wait for the write operation to complete during saving. Closing the change window does not confirm the changes.
+For most dialogs, click a blank area outside or press Esc to close the topmost one. While the [version panel](#checking-for-updates) is loading or checking for updates, click the version number to hide it. Clicking the blank area inside the box or dragging from inside to outside will not close the window. Unsaved drafts will be prompted; please wait for the write operation to complete during saving. Closing the change window does not confirm the changes.
 
 An asterisk marks a required field. If a field is highlighted in red when you submit the form, fill it in to clear the warning. You can leave an unused new material entry entirely blank.
 
@@ -122,11 +122,15 @@ The whole image fits in the window at first. Roll the mouse wheel to zoom around
 
 ## Checking for Updates
 
-This copy checks for updates only when a release source has been configured. Back up the entire workspace before changing versions.
+The official source download and the full release package both support online updates. Back up the entire workspace before changing versions.
 
 When a release repository is configured and an open page is connected to the local basic service, Research Helm checks for a new release in the background at most once every seven days. Tabs in this workspace share the check. An offline page without that connection makes no request. The check reads release information only. It does not send research data, start AI, download a package or install anything.
 
-The top-left version label shows the major and minor numbers, such as `v1.0`. Hover over it or open the update dialog to see the full version, such as `v1.0.12`. A red dot indicates an available update, including a patch that leaves the short label unchanged. Click the version number to open the version panel and read any available release notes. Closing the panel leaves the reminder in place. You can also select **Check for Updates** at any time. Background failures stay silent. A manual check can show connection or access errors. To use the local launcher, connect the folder containing this page and run `SetupOrRepair.cmd` once.
+The top-left version label shows the major and minor numbers, such as `v1.0`. Hover over it to see the full version, such as `v1.0.12`. Click the label to open the version panel. It shows the full version and any available release notes, including formatted lists. Click the label again to hide the panel. A red dot indicates an available update, even when the short label stays the same. Hiding the panel leaves the reminder in place.
+
+You can pan the map and drag nodes while the panel loads local update information or checks for updates. Once the panel is idle, clicking outside hides it. If you select **Check for Updates** and then hide the panel, the check continues. Click the version number again to see progress or the result. The result won’t reopen a hidden panel or move keyboard focus. Browser permission prompts and system windows are separate and may require a response.
+
+Background failures stay silent. A manual check can show connection or access errors. To use the local launcher, connect the folder containing this page and run `SetupOrRepair.cmd` once.
 
 The first release keeps the official examples for future comparisons. The version panel hides **What's New** if the build is marked as the first release or its full version is `1.0.0` (also written as `1.0` in older builds). Later patches can still show the short label `v1.0` and offer **What's New** even when no update is available. Select **What's New** to open the preview. The temporary tab opens the official example in your interface language. You can switch between the Chinese and English examples.
 
@@ -138,7 +142,7 @@ After an upgrade, the preview compares the official examples from your previous 
 
 A fresh installation of a later release shows only the current examples. If the installed version lacks verified examples, selecting **Download Update** may also fetch the release package for that exact version. If the earlier examples cannot be verified, the upgrade can still proceed and the preview shows only the new examples. If the preview opens without verified official examples, it shows a notice. Viewing examples works offline.
 
-Select **Download Update** to download and verify the package. Choose **Later** to keep working. Reopen the version panel to install the verified package offline or check for a newer release. A replacement download must pass verification before Research Helm removes the previous package.
+Select **Download Update** to download and verify the package. During a download or installation, the panel stays open and blocks other actions on the page. Keep the page open until the operation finishes. After the download, choose **Later** to keep working. Reopen the version panel to install the verified package offline or check for a newer release. A replacement download must pass verification before Research Helm removes the previous package.
 
 If you edited `src/style.css`, [preserve your custom colors and restore the original stylesheet](OVERVIEW_ASSISTANT.md#changing-the-color-scheme) before installing the update.
 

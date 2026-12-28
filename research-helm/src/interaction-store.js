@@ -1439,8 +1439,14 @@
     async launchRequest(kind, options, onProgress) {
       const updating = kind === 'program-update';
       const installing = updating && options.action === 'install';
+      // Update results can remain visible across language changes. Keep their source, not a reverse lookup.
+      const failure = format => {
+        const error = Error(format());
+        if (updating) error.updateMessage = format;
+        return error;
+      };
       if (!updating && kind !== 'project-trash') throw Error(tr('未知本机操作。'));
-      if (!this.ready || !this.overviewRoot || !this.workbench) throw Error(tr('请先连接当前舰桥根目录。'));
+      if (!this.ready || !this.overviewRoot || !this.workbench) throw failure(() => tr('请先连接当前舰桥根目录。'));
       await this.htmlSync;
       const root=this.overviewRoot;
       const id=crypto.randomUUID(), local=await root.getDirectoryHandle('local',{create:true});
@@ -1448,7 +1454,7 @@
       const frame=document.createElement('iframe');
       frame.hidden=true;
       const send=async()=>{
-        if(root!==this.overviewRoot) throw Error(tr('连接目录已变化，请重新操作。'));
+        if(root!==this.overviewRoot) throw failure(() => tr('连接目录已变化，请重新操作。'));
         await writeJSON(queue,id+'.json',{...options,id,schema_version:1,workspace_revision:this.workbench.revision});
         try {
           frame.src=document.documentElement.dataset.workspaceScheme+'://'+kind+'/'+id;
@@ -1458,7 +1464,8 @@
           while(Date.now()<deadline) {
             const reply=await readJSON(queue,id+'.result.json');
             if(reply) {
-              if(!reply.ok) throw Object.assign(Error(tr.service(reply.error, kind) || tr('本机操作失败。')), {redownload:reply.redownload, detail:reply.detail, recovery:reply.recovery, reload:reply.reload});
+              if(!reply.ok) throw Object.assign(failure(() => tr.service(reply.error, kind) || tr('本机操作失败。')),
+                {redownload:reply.redownload, detail:reply.detail, recovery:reply.recovery, reload:reply.reload});
               return reply;
             }
             if (updating && onProgress) {
@@ -1467,7 +1474,7 @@
             }
             await new Promise(resolve=>setTimeout(resolve,250));
           }
-          throw Error(tr('未收到回执。请先核对操作结果，避免重复执行。'));
+          throw failure(() => tr('未收到回执。请先核对操作结果，避免重复执行。'));
         } finally {
           frame.remove();
           for(const suffix of ['.json','.result.json','.progress.json']) await queue.removeEntry(id+suffix).catch(()=>{});
