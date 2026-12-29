@@ -301,6 +301,8 @@ def read_once(root, project, requested, clicked, files, for_edit, *, for_preview
     chain = lineage(entry_id)
     canonical = lineage(source_id)
     trash = files.read(records/'trash'/(project+'.json')) or {}
+    if base_store.purged(trash,project).intersection(chain + canonical):
+        raise ValueError('该节点已永久删除。')
     hidden = {i for item in trash.get('entries',[]) for i in item.get('node_ids',[])}
     if hidden.intersection(chain + canonical):
         raise ValueError('该节点已移入回收站，请恢复节点后再操作')

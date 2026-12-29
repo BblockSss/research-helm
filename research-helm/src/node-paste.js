@@ -229,7 +229,7 @@
   }
   function guardDependencies(store,ctx,entry,records,redo) {
     const members=new Set(entry.data.members), touched=id=>members.has(id);
-    if (!ctx.canPasteAt(entry.data.parent,entry.project) || store.nodeTrash.some(r=>r.entries.some(e=>e.node_ids.some(touched))) ||
+    if (!ctx.canPasteAt(entry.data.parent,entry.project) || store.nodeTrash.some(r=>r.purged_node_ids?.some(touched) || r.entries.some(e=>e.node_ids.some(touched))) ||
         store.nodeEdits.some(r=>touched(r.node_id) || r.changes?.related_ids?.some(touched)) ||
         store.customNodes.some(r=>!touched(r.node_id) && (touched(r.parent_id) || touched(r.reference_to) || r.related_ids?.some(touched)))) throw conflict();
     for (const node of ctx.nodes.values()) {

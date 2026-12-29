@@ -218,6 +218,41 @@
     try { return await readJSON(await directory.getDirectoryHandle('project-updates'), project + '.json'); }
     catch (error) { if (error.name === 'NotFoundError') return null; throw error; }
   }
+  const retiredError = () => Error(tr('分支已永久删除，无法再写入相关节点。请刷新网页。'));
+  // Re-read under the write lock. An editor in another tab can outlive a cleanup.
+  async function retiredNodes(directory, project) {
+    let row;
+    try { row = await readJSON(await directory.getDirectoryHandle('trash'), project + '.json'); }
+    catch (error) { if (error.name !== 'NotFoundError') throw error; }
+    if (!row) return new Set();
+    if (!ResearchNodeTrash.valid(row, project + '.json')) throw Error(tr('回收站记录无效'));
+    return ResearchNodeTrash.retired([row]);
+  }
+  async function checkLiveNodes(directory, project, ids) {
+    if (!project || !ids.length) return;
+    const retired = await retiredNodes(directory,project);
+    if (ids.some(id => retired.has(id))) throw retiredError();
+  }
+  // History can be saved separately after an edit. Do not append an old tab's
+  // pending events or reintroduce a deleted node in a changed layout.
+  async function checkWorkspaceChanges(directory, previous, next) {
+    const old = new Map((previous?.history || []).map(row=>[row.id,row]));
+    const events = next.history.filter(row=>old.get(row.id)!==row && !same(old.get(row.id),row));
+    const projects = new Set(events.map(row=>row.project).filter(Boolean));
+    for (const key of ['layouts','reviews']) for (const [project,value] of Object.entries(next[key]))
+      if (!same(previous?.[key]?.[project],value)) projects.add(project);
+    for (const project of projects) {
+      const ids = await retiredNodes(directory,project);
+      if (!ids.size) continue;
+      if (events.some(row=>ResearchNodeTrash.touches(row,ids))) throw retiredError();
+      const layout = next.layouts[project], copy = structuredClone(layout);
+      ResearchNodeTrash.pruneLayout(copy,ids);
+      if (!same(copy,layout)) throw retiredError();
+      const review = next.reviews[project];
+      if ([review?.nodes,review?.pending,review?.legacy_record?.nodes].some(list=>list?.some?.(n=>ids.has(n.id ?? n.node_id))))
+        throw retiredError();
+    }
+  }
   const historySummaries = ledger => ledger.history.map(({patch, submission_sha256, ...event}) => event);
   async function syncOverviewHTML(root, directory) {
     return withOverviewWrite(root, async reservedAt => {
@@ -235,6 +270,12 @@
       const published = html.match(publishedSlot);
       if (!slot || !published) throw new Error(tr('当前 HTML 缺少节点编辑区'));
       const data = JSON.parse(published[1]);
+      const projects = new Set(data.projects.map(project => project.root_id));
+      const belongs = row => projects.has(row.project_id);
+      const trash = await htmlRecords(directory, 'trash', belongs, ResearchNodeTrash.valid);
+      const retired = ResearchNodeTrash.retired(trash);
+      const embedded = JSON.parse(workspaceSlot?.[2] || '{}');
+      if ([...ResearchNodeTrash.retired((embedded.trash || []).filter(belongs))].some(id => !retired.has(id))) throw retiredError();
       if (Object.hasOwn(data,'base_layouts')) {
         const updated = [], layouts = {}, members = {}, materials = [];
         const existing = new Map(data.sources.map(s => [s.id,s]));
@@ -288,6 +329,7 @@
         data.sources = materials; data.build.source_count = materials.length;
         data.snapshot_date = data.projects.map(p=>p.snapshot_date).sort()[0] ?? null;
       }
+      ResearchNodeTrash.prunePublication(data,trash);
       const byId = new Map(data.nodes.map(node => [node.id, node])), owners = new Map();
       for (const [project,ids] of Object.entries(data.base_members || {})) for (const id of ids) owners.set(id,project);
       if (!data.base_members) for (const node of data.nodes) {
@@ -295,16 +337,14 @@
         while (root.parent != null) root = byId.get(root.parent);
         owners.set(node.id, root.id);
       }
-      const projects = new Set(data.projects.map(project => project.root_id));
       for (const p of data.projects) for (const r of p.research_changes || []) {
         if (r.field === '@exists' && (p.reviewed_inputs?.[r.key] ?? r.initial) !== r.token) {
           if (r.present) owners.set(r.id,p.root_id); else owners.delete(r.id);
         }
       }
-      const belongs = row => projects.has(row.project_id);
-      const custom_nodes = await htmlRecords(directory, 'custom-nodes', row => belongs(row) && !owners.has(row.node_id), globalThis.ResearchCustomNodes.valid);
+      const custom_nodes = await htmlRecords(directory, 'custom-nodes', row => belongs(row) && !owners.has(row.node_id) &&
+        !retired.has(row.node_id), globalThis.ResearchCustomNodes.valid);
       for (const row of custom_nodes) owners.set(row.node_id, row.project_id);
-      const trash = await htmlRecords(directory, 'trash', belongs, globalThis.ResearchNodeTrash.valid);
       const work_status = await htmlRecords(directory, 'work-status', row => owners.get(row.node_id) === row.project_id, globalThis.ResearchWorkStatus.valid);
       const records = await htmlEdits(directory, owners);
       const json = value => JSON.stringify(value).replace(/</g, '\\u003c').replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029');
@@ -359,6 +399,44 @@
       this.htmlSync = pending;
     }
     get rememberedDirectory() { return this.overviewRoot || this.directory; }
+    async syncPurgedBranches(root, directory, branches) {
+      const verify = () => {
+        if (!root || !this.ready || this.overviewRoot !== root || this.directory !== directory || this.transferring)
+          throw Error(tr('目录连接已变化，请重新连接核对。'));
+      };
+      await this.loading;
+      verify();
+      const ids = new Set(branches.flatMap(row => row.branch.nodes.map(n => n.id)));
+      const tasks = new Set(this.records.filter(r => r.kind === 'request' && ids.has(r.node_id)).map(r => r.id));
+      await this.refresh();
+      verify();
+      for (const row of branches) {
+        const record = this.nodeTrash.find(r => r.project_id === row.project);
+        const retired = new Set(record?.purged_node_ids);
+        if (!record || record.entries.some(e => 'branch:' + e.id === row.key) ||
+            row.branch.nodes.some(n => !retired.has(n.id))) throw Error(tr('请核对回收站的最新记录。'));
+      }
+      if ([this.records,this.customNodes,this.nodeEdits,this.workStatuses].some(rows => rows.some(r => ids.has(r.node_id))) ||
+          this.workbench?.history.some(r => ResearchNodeTrash.touches(r,ids)))
+        throw Error(tr('请核对回收站的最新记录。'));
+      // An incomplete claim or receipt may belong to a different branch. Only
+      // trust a matching file identity and a surviving request outside this set.
+      const uncertain = this.readIssues.some(({folder,file,request,revision}) => {
+        if (!['claims','results'].includes(folder) || !validId(request) || !Number.isSafeInteger(revision) || revision < 1 ||
+            file !== (folder==='claims' ? request+'.json' : request+'.r'+revision+'.json')) return true;
+        return tasks.has(request) || !this.records.some(r=>r.kind==='request' && r.id===request &&
+          !ids.has(r.node_id) && revision<=r.revision);
+      }) || [this.results,this.claims].some(rows=>rows.some(r=>tasks.has(r.request_id)));
+      await this.htmlSync;
+      verify();
+      // Normal background sync reports errors via a toast. A cleanup needs a checked outcome.
+      await syncOverviewHTML(root,directory);
+      verify();
+      const raw = await (await (await root.getFileHandle(overviewFilename)).getFile()).text();
+      const saved = JSON.parse(raw.match(embeddedWorkspaceSlot)?.[2] || '{}');
+      const retained = ResearchNodeTrash.retired(saved.trash);
+      if (uncertain || [...ids].some(id => !retained.has(id))) throw Error(tr('请核对回收站的最新记录。'));
+    }
     static fileTemporarilyBusy(error) { return fileTemporarilyBusy(error); }
     static publicationSnapshot(text) {
       const data = JSON.parse(text);
@@ -837,21 +915,23 @@
         showDescription:size.titleOnly!==true && size.showDescription!==false,
         ...(size.titleOnly===true ? {titleOnly:true} : {})};
     }
-    async readFolder(name, validate) {
+    async readFolder(name, validate, issues) {
       let directory;
       try { directory = await this.folder(name); }
       catch (error) { if (error.name === 'NotFoundError') return []; throw error; }
       const result = [];
       for await (const entry of (directory.records?.() ?? directory.values())) {
         if (entry.kind !== 'file' || !entry.name.endsWith('.json')) continue;
+        let value;
         try {
-          const value = JSON.parse(await retryFileRead(async () => (await entry.getFile()).text()));
+          value = JSON.parse(await retryFileRead(async () => (await entry.getFile()).text()));
           if (this.archivedProjects?.has(value?.project_id)) continue;
           if (!validate(value, entry.name)) throw new Error(tr('字段或文件名不匹配'));
           result.push(value);
         } catch (error) {
           // A temporarily unreadable file is not a deleted record. Keep the last good refresh intact.
           if (fileTemporarilyBusy(error)) throw error;
+          issues?.push({folder:name, file:entry.name, request:value?.request_id, revision:value?.request_revision});
           this.warnings.push(tr`${name}/${entry.name} 无法读取，原文件已保留`);
         }
       }
@@ -1020,23 +1100,26 @@
             confirmationHistory.push(...events.values());
           }
         }
+        const issues = [];
+        const readRecords = (folder, validate) => this.readFolder(folder, validate, issues);
         for (const [folder, kind] of [['notes', 'note'], ['requests', 'request']]) {
-          records.push(...await this.readFolder(folder, (r, name) => r.schema_version === 1 && validId(r.id) && name === `${r.id}.json` && r.kind === kind && Number.isInteger(r.revision) && r.revision >= 1 && typeof r.body === 'string' && typeof r.project_id === 'string' && typeof r.node_id === 'string' && typeof r.updated_at === 'string'));
+          records.push(...await readRecords(folder, (r, name) => r.schema_version === 1 && validId(r.id) && name === `${r.id}.json` && r.kind === kind && Number.isInteger(r.revision) && r.revision >= 1 && typeof r.body === 'string' && typeof r.project_id === 'string' && typeof r.node_id === 'string' && typeof r.updated_at === 'string'));
         }
-        const results = await this.readFolder('results', (r, name) => r.schema_version === 1 && validId(r.request_id) && Number.isInteger(r.request_revision) && r.request_revision >= 1 && name === `${r.request_id}.r${r.request_revision}.json` && ['working', 'done', 'blocked'].includes(r.status) && typeof r.response === 'string');
-        const claims = await this.readFolder('claims', (r, name) => r.schema_version === 1 && validId(r.request_id) && name === `${r.request_id}.json` && Number.isInteger(r.request_revision) && r.request_revision >= 1 && ['active', 'released', 'done'].includes(r.status) && typeof r.owner === 'string' && typeof r.execution_project === 'string' && typeof r.scope === 'string');
-        const nodeEdits = await this.readFolder('node-edits', globalThis.ResearchNodeEditor.valid);
+        const results = await readRecords('results', (r, name) => r.schema_version === 1 && validId(r.request_id) && Number.isInteger(r.request_revision) && r.request_revision >= 1 && name === `${r.request_id}.r${r.request_revision}.json` && ['working', 'done', 'blocked'].includes(r.status) && typeof r.response === 'string');
+        const claims = await readRecords('claims', (r, name) => r.schema_version === 1 && validId(r.request_id) && name === `${r.request_id}.json` && Number.isInteger(r.request_revision) && r.request_revision >= 1 && ['active', 'released', 'done'].includes(r.status) && typeof r.owner === 'string' && typeof r.execution_project === 'string' && typeof r.scope === 'string');
+        const nodeEdits = await readRecords('node-edits', globalThis.ResearchNodeEditor.valid);
         const ledgers = await this.readFolder('project-updates', (r, name) =>
           r.schema_version === 1 && name === r.project_id + '.json' && Array.isArray(r.changes) &&
           (r.history === undefined || Array.isArray(r.history)));
         const researchHistory = Object.fromEntries(ledgers.filter(r => r.history)
           .map(r => [r.project_id, historySummaries(r)]));
-        const customNodes = await this.readFolder('custom-nodes', globalThis.ResearchCustomNodes.valid);
-        const nodeTrash = await this.readFolder('trash', globalThis.ResearchNodeTrash.valid);
-        const workStatuses = await this.readFolder('work-status', globalThis.ResearchWorkStatus.valid);
+        const customNodes = await readRecords('custom-nodes', globalThis.ResearchCustomNodes.valid);
+        const nodeTrash = await readRecords('trash', globalThis.ResearchNodeTrash.valid);
+        const workStatuses = await readRecords('work-status', globalThis.ResearchWorkStatus.valid);
         if (await readJSON(this.directory,'pending-branch-transfer.json')) return;
         if (workspaceWrites !== this.workspaceWrites) workbench = this.workbench;
-        this.pasteReadIssue = this.warnings.some(w=>/^(custom-nodes|work-status|node-edits|requests|trash|notes|results|claims)\//.test(w));
+        this.readIssues = issues;
+        this.pasteReadIssue = issues.length > 0;
         const changed = !same(confirmationHistory, this.confirmationHistory) || !same(researchHistory, this.researchHistory) || !same(workbench, this.workbench) || !same(records, this.records) || !same(results, this.results) || !same(claims, this.claims) || !same(nodeEdits, this.nodeEdits) || !same(customNodes, this.customNodes) || !same(nodeTrash, this.nodeTrash) || !same(workStatuses, this.workStatuses);
         this.confirmationHistory = confirmationHistory;
         this.researchHistory = researchHistory;
@@ -1068,6 +1151,7 @@
         if (directory !== this.directory) throw new Error(tr`${tr.brand()}目录已变化，请重新操作。`);
         if (same(previous, next)) return;
         const saved = workspaceState({...next, schema_version: 1, revision: (previous?.revision || 0) + 1});
+        await checkWorkspaceChanges(directory,previous,saved);
         await writeJSON(directory, workspaceFile, saved, null, previous);
         this.workspaceWrites++;
         this.workbench = saved;
@@ -1299,6 +1383,7 @@
       const commit = async () => {
         if ((noteVisibility || taskVisibility || editorSave) && (!this.ready || sourceDirectory !== this.directory))
           throw new Error(tr('连接目录已更换，请重新操作。'));
+        await checkLiveNodes(this.directory,record.project_id,[record.node_id]);
         const folder = await this.folder(record.kind === 'note' ? 'notes' : 'requests', true);
         const previous = await readJSON(folder, `${record.id}.json`);
         if (!same(previous, expected)) throw new Error(noteVisibility ?
@@ -1413,8 +1498,11 @@
         const folder = await this.folder('trash', true), previous = await readJSON(folder, `${projectId}.json`);
         if (!same(previous, expected)) throw new Error(tr('回收站已在其他窗口更新，请刷新后重新操作'));
         const next = {schema_version: 1, kind: 'node-trash', project_id: projectId, entries, revision: (previous?.revision || 0) + 1, updated_at: new Date().toISOString()};
+        if (previous?.purged_node_ids) next.purged_node_ids = previous.purged_node_ids;
         if (!globalThis.ResearchNodeTrash.valid(next)) throw new Error(tr('回收站记录无效'));
-        await writeJSON(folder, `${projectId}.json`, next); this.queueHTMLSync(); await this.refresh(); return next;
+        // Older directory bridges only support compare-write for edits, records and workspace state.
+        await writeJSON(folder, `${projectId}.json`, next, null, folder.compareWrite ? undefined : previous, !folder.compareWrite);
+        this.queueHTMLSync(); await this.refresh(); return next;
       };
       return this.recordWrite(`atlas-trash-${projectId}`,commit);
     }
@@ -1501,6 +1589,7 @@
       await globalThis.ResearchImages.ensureNodeImages(this.overviewRoot, record.project_id, [record.title, record.intro]);
       const commit = async () => {
         if (record.parent_id) { await this.refresh(); validateParent(); }
+        await checkLiveNodes(this.directory,record.project_id,[record.node_id,record.parent_id,record.reference_to]);
         const folder = await this.folder('custom-nodes', true);
         const previous = await readJSON(folder, `${record.node_id}.json`);
         if (previous) {
@@ -1550,6 +1639,7 @@
       const root = this.overviewRoot, directory = this.directory, equal = ResearchReview.equal;
       const saved = await withOverviewWrite(root, async reservedAt => {
         const ledger = await readProjectUpdates(directory, entry.project);
+        await checkLiveNodes(directory,entry.project,[entry.nodeId]);
         const index = ledger?.history?.findIndex(e => e.id === entry.id) ?? -1;
         const row = ledger?.history?.[index];
         if (!row?.reversible || !row.patch || Boolean(row.undone) !== redo) throw Error(tr('此条研究更新的状态已变化。'));
@@ -1584,6 +1674,7 @@
       await withOverviewWrite(root, async () => {
         await this.refresh();
         const ledger = await readProjectUpdates(this.directory,project);
+        await checkLiveNodes(this.directory,project,changes.map(c => c.id));
         if (!operation?.target) {
           validateSelection(ledger?.changes || []);
           const tokens = new Map((ledger?.changes || []).map(r=>[r.key,r.token]));
@@ -1627,6 +1718,7 @@
             revision:next.revision,files:previews});
         }
         const persist = async (reservedAt = null) => {
+          await checkLiveNodes(directory,record.project_id,[record.node_id,...(next.changes.related_ids || [])]);
           if (checkLink) await checkLink();
           if (checkTags) await checkTags();
           const name = `${record.node_id}.json`;

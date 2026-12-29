@@ -13,24 +13,30 @@
   }
   // Limited sessions are delivered only to this exact page. Neither can be
   // used for workspace access. Only a material session survives a tab reload.
-  globalThis.ResearchStorageConnect = signal => limited('storage',signal);
-  async function limited(kind, signal) {
+  globalThis.ResearchStorageConnect = (signal, request) => limited('storage',signal,request);
+  async function limited(kind, signal, request) {
     const id = crypto.randomUUID(), event = 'helm-' + kind + '-' + id;
-    const launch = document.createElement('iframe');
-    launch.hidden = true;
-    launch.src = document.documentElement.dataset.workspaceScheme + '://' + kind + '/' + id;
     const url = new URL('local/' + kind + '-' + id + '.js', location.href);
     const deadline = Date.now() + (kind==='materials' ? 12000 : 30000);
-    let session, script;
+    let session, script, launch;
     const receive = e => {
       if (e.target === window && typeof e.detail === 'string') session = forSession(e.detail,kind==='materials'?materialKey:key);
     };
     window.addEventListener(event, receive);
     try {
-      document.body.append(launch);
+      if (request) {
+        if (!await request.check() || signal.aborted) throw Error(tr('目录连接已变化，请重新连接核对。'));
+        await request.start(id);
+      } else {
+        launch = document.createElement('iframe');
+        launch.hidden = true;
+        launch.src = document.documentElement.dataset.workspaceScheme + '://' + kind + '/' + id;
+        document.body.append(launch);
+      }
       while (!signal.aborted && Date.now() < deadline) {
         await new Promise(resolve => setTimeout(resolve, 350));
         if (signal.aborted) break;
+        if (request && (!await request.check() || signal.aborted)) break;
         script?.remove();
         script = document.createElement('script');
         script.src = url.href;
@@ -41,8 +47,18 @@
         });
         if (session && !signal.aborted) {
           if (kind==='materials') return session;
-          const root = await session.open();
-          return {storage:root.storage.bind(root), ping:() => root.queryPermission()};
+          const probe = new AbortController();
+          const cancel = () => probe.abort();
+          const timer = setTimeout(cancel, Math.max(1,deadline-Date.now()));
+          signal.addEventListener('abort', cancel);
+          try {
+            const root = await session.open(probe.signal);
+            if ((request && !await request.check()) || probe.signal.aborted) break;
+            return {storage:root.storage.bind(root), ping:() => root.queryPermission()};
+          } finally {
+            clearTimeout(timer);
+            signal.removeEventListener('abort', cancel);
+          }
         }
       }
       if (kind==='materials') throw 'launch';
@@ -50,7 +66,7 @@
     } finally {
       window.removeEventListener(event, receive);
       script?.remove();
-      launch.remove();
+      launch?.remove();
     }
   }
   const initial = forSession(credentials);
@@ -156,7 +172,11 @@
         credentials:'omit', cache:'no-store', redirect:'error', referrerPolicy:'no-referrer',
         signal:signal || AbortSignal.timeout(op === 'storage' ? 90000 : 30000)
       }).catch(transportFailure);
-      if (!response.ok) throw Error(tr('本机目录服务不可用，请在「连接状态」中重新连接当前目录。'));
+      if (!response.ok) {
+        const error = Error(tr('本机目录服务不可用，请在「连接状态」中重新连接当前目录。'));
+        if (op === 'storage' && (response.status === 401 || response.status === 403)) error.storageDisconnected = true;
+        throw error;
+      }
       const error = response.headers.get('X-Workspace-Error');
       if (error) throw new DOMException(tr('工作区文件操作失败：') + parts.join('/'), error);
       if (pageWrite) reportSize(body.size);

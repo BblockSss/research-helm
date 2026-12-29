@@ -6,6 +6,7 @@ import json
 import os
 import re
 from pathlib import Path
+import subprocess
 import sys
 import time
 from urllib.parse import urlsplit
@@ -13,7 +14,7 @@ from urllib.request import url2pathname
 import uuid
 
 from file_lock import file_lock
-from workspace import read_workspace
+from workspace import program_python, read_workspace
 from interaction_tasks import UUID, atomic_json
 
 
@@ -46,6 +47,59 @@ def live_pages(directory: Path):
     return sorted(pages, key=lambda page: (page.get("focused") is True, page["last_focus"], page["page"]), reverse=True)
 
 
+STORAGE_READS = frozenset(("storage", "storage-query", "storage-preview"))
+STORAGE_NONCE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}")
+CONNECT_ERROR = "未能验证同目录存储连接，请检查网页连接和本机程序。"
+
+
+def private_storage_data(value):
+    """Refuse a mismatched page's raw bridge or commit response, including nested rows."""
+    if isinstance(value, dict):
+        return (not value.keys().isdisjoint({"ticket", "secret", "credentials", "token", "endpoint"})
+                or any(private_storage_data(v) for v in value.values()))
+    if isinstance(value, list):
+        return any(private_storage_data(v) for v in value)
+    return isinstance(value, str) and bool(re.search(r"\b[0-9]{1,5}\.[0-9a-f]{64}\b", value))
+
+
+def start_storage(directory, command, packet, nonce, deadline):
+    """The page chooses only a fresh rendezvous ID. It receives the bridge secret directly."""
+    from program_update import safe_path
+    page = packet["page"]
+    if directory != ROOT / "interactions" or not UUID.fullmatch(page):
+        raise ValueError(CONNECT_ERROR)
+    for name in ("interactions/assistant-pages", "interactions/assistant-requests",
+                 "interactions/assistant-responses"):
+        safe_path(ROOT, f"{name}/{page}.json")
+    if safe_path(ROOT, "local/pending-program-update.json").exists():
+        raise ValueError(CONNECT_ERROR)
+    config = read_workspace(ROOT)
+    scheme, html = config.get("scheme"), config.get("html")
+    if (not isinstance(scheme, str) or not re.fullmatch(r"[A-Za-z][A-Za-z0-9.+-]*", scheme)
+            or not isinstance(html, str) or "/" in html or not html.endswith(".html")
+            or not safe_path(ROOT, html).is_file()):
+        raise ValueError(CONNECT_ERROR)
+    launcher = safe_path(ROOT, "tools/node_agent_launcher.py")
+    if not launcher.is_file() or safe_path(ROOT, f"local/storage-{nonce}.js").exists():
+        raise ValueError(CONNECT_ERROR)
+    active = next((p for p in live_pages(directory) if p["page"] == page), None)
+    if not active or not isinstance(active.get("url"), str):
+        raise ValueError(CONNECT_ERROR)
+    check_write_page(active, page, directory)
+    if (read_object(command) != packet or time.monotonic() >= deadline
+            or time.time()*1000 >= packet["expires"]):
+        raise ValueError(CONNECT_ERROR)
+    # Call this copy's existing limited launcher, never the OS protocol registration.
+    flags = subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0
+    try:
+        return subprocess.Popen(
+            [program_python(ROOT), "-B", "-X", "utf8", str(launcher), "--uri", f"{scheme}://storage/{nonce}"],
+            cwd=ROOT, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            close_fds=True, creationflags=flags)
+    except OSError:
+        raise ValueError(CONNECT_ERROR) from None
+
+
 def request(directory: Path, page: str, action: str, args: dict, timeout=REPLY_TIMEOUT):
     filename = f"{page}.json"
     command = directory / "assistant-requests" / filename
@@ -53,15 +107,34 @@ def request(directory: Path, page: str, action: str, args: dict, timeout=REPLY_T
     ident = str(uuid.uuid4())
     with file_lock(command.with_suffix(".lock"), timeout=timeout):
         deadline = time.monotonic() + timeout
-        atomic_json(command, {
+        packet = {
             "schema_version": 1, "page": page, "id": ident, "action": action, "args": args,
             "expires": int((time.time() + timeout) * 1000),
-        })
+        }
+        if action in STORAGE_READS:
+            packet["storage_connect"] = 1
+        started = None
+        atomic_json(command, packet)
         try:
             while time.monotonic() < deadline:
                 reply = read_object(response)
                 if (reply and type(reply.get("schema_version")) is int and reply["schema_version"] == 1
                         and reply.get("page") == page and reply.get("id") == ident):
+                    if action in STORAGE_READS and "stage" in reply:
+                        nonce = reply.get("nonce")
+                        if (set(reply) != {"schema_version", "page", "id", "stage", "nonce"}
+                                or reply["stage"] != "storage-connect" or not isinstance(nonce, str)
+                                or not STORAGE_NONCE.fullmatch(nonce) or (started and started != nonce)):
+                            raise ValueError(CONNECT_ERROR)
+                        if not started:
+                            started = nonce
+                            bridge = start_storage(directory, command, packet, nonce, deadline)
+                        if bridge.poll() is not None:
+                            raise ValueError(CONNECT_ERROR)
+                        time.sleep(0.12)
+                        continue
+                    if (action in STORAGE_READS or action == "storage-request") and private_storage_data(reply):
+                        raise ValueError(CONNECT_ERROR)
                     if reply.get("ok") is not True:
                         raise ValueError(reply.get("error") or "网页操作失败。")
                     result = reply.get("result")
@@ -79,7 +152,8 @@ def request(directory: Path, page: str, action: str, args: dict, timeout=REPLY_T
                 time.sleep(0.12)
             raise TimeoutError("网页未回报结果。请切回已连接的网页查看当前状态，再决定是否重试。")
         finally:
-            command.unlink(missing_ok=True)
+            if action not in STORAGE_READS or read_object(command) == packet:
+                command.unlink(missing_ok=True)
             latest = read_object(response)
             if latest and latest.get("id") == ident:
                 response.unlink(missing_ok=True)

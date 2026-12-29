@@ -94,7 +94,9 @@ def ancestry(root, project, node, nodes):
     logs = root/'interactions'
     layout = (tasks.read(logs/'workbench-state.json') or {}).get('layouts',{}).get(project) or {}
     parents = layout.get('parents',{}) if layout.get('version') == 2 else {}
-    removed = {n for entry in (tasks.read(logs/'trash'/(project+'.json')) or {}).get('entries',[]) for n in entry.get('node_ids',[])}
+    trash = tasks.read(logs/'trash'/(project+'.json')) or {}
+    removed = set(trash.get('purged_node_ids',[]))
+    removed.update(n for entry in trash.get('entries',[]) for n in entry.get('node_ids',[]))
     def item(key):
         require(isinstance(key,str) and key not in removed, 'unavailable')
         if key in nodes:

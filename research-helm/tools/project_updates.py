@@ -193,7 +193,9 @@ def import_registered(root, entry, catalog, ledger, load, validate, enrich, *, r
         if 'publication_order' not in ledger:
             # Older ledgers enumerated new nodes by ID. Recover the author's order
             # from the same verified publication, without touching accepted snapshots.
-            return dict(ledger, publication_order=[node['id'] for node in json.loads(raw)['nodes']])
+            removed = base_store.purged_ids(root,project)
+            return dict(ledger, publication_order=[node['id'] for node in json.loads(raw)['nodes']
+                                                   if node['id'] not in removed])
         return ledger
     if 'source_sha256' not in ledger and signature == catalog['project'].get('overview_sha256'):
         return ledger
@@ -201,6 +203,7 @@ def import_registered(root, entry, catalog, ledger, load, validate, enrich, *, r
     if data['projects'][0]['root_id'] != project:
         raise ValueError(f'发布摘要的根节点与登记不符：{project}')
     moved, moved_sources = transferred_out(root, project)
+    moved.update(base_store.purged_ids(root,project))
     if moved or moved_sources:
         data['nodes'] = [row for row in data['nodes'] if row['id'] not in moved]
         data['sources'] = [row for row in data['sources'] if row['id'] not in moved_sources]
@@ -317,6 +320,8 @@ def submit_node(root, data, project, ident, changes, validate, *, sources=None, 
     entry = next((p for p in data['projects'] if p['root_id'] == project), None)
     if not entry or 'base_revision' not in entry:
         raise ValueError('请选择已登记的快照项目')
+    if ident in base_store.purged_ids(root,project):
+        raise ValueError('该节点已永久删除。')
     if 'id' in changes and changes['id'] != ident:
         raise ValueError('研究更新不能修改稳定节点 ID')
     if any(k.startswith(('_', '@')) or k in ('constructor', 'prototype') for k in changes):

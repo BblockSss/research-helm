@@ -87,6 +87,75 @@ def check_page(current, updated):
         raise ValueError('网页程序已变化，请刷新后再保存。')
 
 
+def protect_branch(root, parts, value):
+    """A browser can retain existing exclusions, never add or erase them."""
+    from base_store import purged_ids
+    if not isinstance(value,dict):
+        if parts[:2] == ['interactions','trash']:
+            raise PermissionError
+        return
+    if parts[:2] == ['interactions','trash']:
+        project = Path(parts[-1]).stem
+        path = safe_path(root,'/'.join(parts))
+        previous = storage.parse(path.read_bytes()) if path.exists() and path.stat().st_size else {}
+        gone = previous.get('purged_node_ids',[])
+        if value.get('purged_node_ids',[]) != gone or gone and (
+                value.get('project_id') != project or value.get('kind') != 'node-trash'
+                or value.get('schema_version') != 1 or value.get('revision') != previous['revision']+1
+                or any(set(gone).intersection(row['node_ids']) for row in value['entries'])):
+            raise PermissionError
+        return
+    if parts[:2] == ['interactions','confirmations']:
+        gone = purged_ids(root,parts[2])
+        if gone:
+            from branch_cleanup import linked
+            if any(change.get('field')!='@source' and (change.get('id') in gone or linked(change,gone,set(),set()))
+                   for change in value['changes']):
+                raise PermissionError
+        return
+    if parts == ['interactions','workbench-state.json']:
+        from branch_cleanup import trim_state, linked
+        gone = set()
+        for marker in safe_path(root,'interactions/trash').glob('*.json'):
+            if marker.stat().st_size:
+                gone.update(purged_ids(root,marker.stem))
+        if gone and (trim_state(value,gone)!=value or linked(value,gone,set(),set())):
+            raise PermissionError
+        return
+    project = value.get('project_id')
+    if not isinstance(project,str) or not re.fullmatch(storage.PROJECT, project):
+        return
+    gone = purged_ids(root,project)
+    if gone:
+        from branch_cleanup import trim_ledger, linked
+        if parts[:2]==['interactions','project-updates'] and trim_ledger(value,gone)!=value:
+            raise PermissionError
+        if linked(value,gone,set(),set()):
+            raise PermissionError
+
+
+def protect_page(root, raw):
+    from base_store import purged_ids
+    slots = {m[1].split(b'research-')[1].split(b'"')[0]:json.loads(m[2]) for m in SLOT.finditer(raw)}
+    page = slots[b'data']
+    state = slots[b'workbench-state']
+    for info in page.get('projects',[]):
+        project = info['root_id']
+        gone = purged_ids(root,project)
+        if gone:
+            from branch_cleanup import linked
+            if (gone.intersection(page.get('base_members',{}).get(project,[]))
+                    or linked(slots[b'node-edits'],gone,set(),set())
+                    or any(c.get('id') in gone and c.get('field')!='@source'
+                           for c in info.get('research_changes',[]))):
+                raise PermissionError
+            trash = [r for r in state.get('trash',[]) if r['project_id']==project]
+            if (len(trash)!=1 or set(trash[0].get('purged_node_ids',[])) != gone
+                    or any(n['id'] in gone for n in page['nodes'])
+                    or any(n['node_id'] in gone for n in state.get('custom_nodes',[]))):
+                raise PermissionError
+
+
 def access(root, page, op, parts, data=b''):
     if not isinstance(parts, list) or not parts or len(parts) > 32 or any(
             not isinstance(p, str) or re.search(r'[/\\:*?"<>|\x00-\x1f]', p) for p in parts):
@@ -151,8 +220,13 @@ def access(root, page, op, parts, data=b''):
     if op == 'write':
         if is_page:
             check_page(path.read_bytes(), data)
+            protect_page(root,data)
         elif path.suffix == '.json':
-            json.loads(data)
+            value = json.loads(data)
+            if parts[:2] == ['data','notes'] or (parts[0]=='interactions' and parts[1] in {
+                    'trash','requests','agent-requests','custom-nodes','node-edits','work-status',
+                    'workbench-state.json','project-updates','confirmations'}):
+                protect_branch(root, parts, value)
         write(path, data)
     elif op == 'remove':
         if parts[0] != 'local' and parts != ['interactions','pending-branch-transfer.json'] and (
@@ -277,8 +351,10 @@ class Handler(BaseHTTPRequestHandler):
                     result = {'error': str(error) if type(error) is ValueError else
                               '未能核实存储状态，请检查记录、写入权限及连接后重试。'}
             elif op in ('write', 'compare-write', 'create', 'remove') and (
-                    parts[:2] == ['data','notes'] or len(parts) >= 2 and parts[:1] == ['interactions'] and
-                    parts[1] in {'requests','workbench-state.json','agent-requests','node-edits'}):
+                    parts[:2] in (['data','notes'],['data','bases']) or len(parts) >= 2 and parts[:1] == ['interactions'] and
+                    parts[1] in {'requests','workbench-state.json','agent-requests','node-edits','trash',
+                                 'custom-nodes','work-status','project-updates','confirmations',
+                                 'pending-branch-transfer.json'} or parts == [server.page]):
                 with storage.locks(server.root):
                     if safe_path(server.root, storage.PENDING).exists():
                         raise PermissionError
@@ -298,7 +374,7 @@ class Handler(BaseHTTPRequestHandler):
                         if previous is None:
                             # Validation and creation are a single write. A failed first
                             # save must not leave an unreadable empty JSON record.
-                            json.loads(data)
+                            protect_branch(server.root, parts, json.loads(data))
                             if not permitted(parts, False, True):
                                 raise PermissionError
                             path = safe_path(server.root, '/'.join(parts))

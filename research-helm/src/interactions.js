@@ -1,7 +1,7 @@
 (() => {
   'use strict';
   const {workspaceScheme} = document.documentElement.dataset;
-  function create({data, nodes, ownerOf, onChange, jumpTo, showNodeRecords, showMaterials, focusBranch, copyNodeAddress, nodeAddress, taskReview, notify, activeProject, syncCustomNodes, syncNodeTrash, visibleBranch, nodeSources, renderMaterialLinks, materialLinkText, openSource, previewActive, isDeleted, refreshPage, canRefreshPage, openNodeSize, applyStoredNodeStyle, revealTopbar, references, onRevertComplete, redrawDetail, publishedRelatedFiles, historyEntries, recordChange, markChangeUndone, undoChange, redoChange, initialWorkspace, syncWorkspace, embeddedWorkspace}) {
+  function create({data, nodes, ownerOf, onChange, jumpTo, showNodeRecords, showMaterials, focusBranch, copyNodeAddress, nodeAddress, taskReview, notify, activeProject, syncCustomNodes, syncNodeTrash, visibleBranch, nodeSources, renderMaterialLinks, materialLinkText, openSource, previewActive, isDeleted, retired, refreshPage, canRefreshPage, openNodeSize, applyStoredNodeStyle, revealTopbar, references, onRevertComplete, redrawDetail, publishedRelatedFiles, historyEntries, recordChange, markChangeUndone, undoChange, redoChange, initialWorkspace, syncWorkspace, embeddedWorkspace}) {
     const el = (tag, className, text) => { const e = document.createElement(tag); if (className) e.className = className; if (text !== undefined) e.textContent = text; return e; };
     const button = (text, className, action) => { const b = el('button', className, text); b.type = 'button'; b.addEventListener('click', action); return b; };
     const store = new globalThis.ResearchInteractionStore(refreshUI, notify, initialWorkspace);
@@ -97,7 +97,8 @@
     const canEditTags = () => !nodeEditor.busy() && !rename.busy() && !pasting && !changingProject && !previewActive();
     const workStatus = globalThis.ResearchWorkStatus.create({nodes, store, nodeEditor, canEdit:canEditTags, notify});
     const nodeTrash = globalThis.ResearchNodeTrash.create({store, nodes, ownerOf, branch: visibleBranch, isDeleted,
-      recordChange, markChangeUndone, projectTrash, restoreProject: id => changeProjectState(id,true)});
+      recordChange, markChangeUndone, projectTrash, restoreProject: id => changeProjectState(id,true),
+      previewBranch: (project, id) => storage.previewBranch(project, id)});
     const canCreateChild = (id, projectId = ownerOf(id)) => nodes.has(id) && ownerOf(id) === projectId && !nodes.get(id).reference_to && !isDeleted(id);
     const projectCreator=globalThis.ResearchProjectCreator.create({store,notify,refreshPage,
       restoreFocus:()=>document.getElementById('new-project')?.focus()});
@@ -1902,8 +1903,8 @@
       const workspaceHistory = historyEntries();
       const events = [...workspaceHistory, ...taskHistory, ...noteHistory, ...(store.confirmationHistory || []), ...research];
       const savedEdits = store.ready ? nodeEditor.legacyHistory(new Set(events.flatMap(row=>row.kind==='edit'?[row.nodeId]:row.data?.batch_update&&!row.undone?row.data.members:[]))) : [];
-      const records = [...events, ...savedEdits].filter(row=>row.kind==='project-trash' ||
-        (!archived.has(row.project) && !(row.kind==='transfer' && archived.has(row.data.source))));
+      const records = [...events, ...savedEdits].filter(row=>!ResearchNodeTrash.touches(row, retired) &&
+        (row.kind==='project-trash' || (!archived.has(row.project) && !(row.kind==='transfer' && archived.has(row.data.source)))));
       header.append(projectPicker('history-project-filter', historyProject, records.map(row => row.project), selection => {
         historyProject = selection;
         fillManager({reset: true});

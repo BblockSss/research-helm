@@ -583,6 +583,7 @@ html[data-theme=dark]{--todo-edge:#ff9f38;--todo-fg:#ffd0a1;--todo-bg:#4b321b;--
 .trash-entry h4{margin:0 0 8px;overflow-wrap:anywhere}
 .trash-members{margin:10px 0;font-size:13px;overflow-wrap:anywhere}
 .trash-members li{margin:6px 0}
+.trash-entry .trash-purge{margin-inline-start:8px;color:var(--red)}
 #node-trash-body>ul{overflow-wrap:anywhere}
 .node-heading{width:100%;min-width:0}
 .node-title{max-width:100%}
@@ -1047,6 +1048,7 @@ body:not(.node-sorting) .outline-row:is(:hover,:has(.outline-item[aria-current=t
 .storage-row{border-top:1px solid var(--line);padding:12px 0}
 .storage-row span{margin-left:10px}
 .storage-row div{margin-top:3px;white-space:pre-wrap}
+.storage-row .storage-members{padding-inline-start:20px;margin:6px 0 0;overflow-wrap:anywhere}
 #storage-message:not(:empty){margin-bottom:8px;font-weight:600;max-height:16vh;overflow:auto}
 #storage-commit{background:var(--red);color:var(--paper)}
 #storage-dialog button{min-height:32px}

@@ -208,7 +208,7 @@
     }
     const from = await project(source), to = await project(destination);
     const trash = await store.agentRead('trash',source+'.json');
-    if (trash?.entries.some(entry=>entry.node_ids.some(key=>ids.has(key))))
+    if (trash?.purged_node_ids?.some(key=>ids.has(key)) || trash?.entries.some(entry=>entry.node_ids.some(key=>ids.has(key))))
       throw Error(tr('分支中的节点已被移入回收站，请刷新页面后重试。'));
     const rows = [];
     for (const folder of folders) {

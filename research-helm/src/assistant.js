@@ -56,7 +56,7 @@
     function available(selector) {
       const modal = document.activeElement?.closest('dialog:modal') || [...document.querySelectorAll('dialog:modal')].at(-1);
       return [...document.querySelectorAll(selector)].filter(element => (
-        (!modal || modal.contains(element)) && !element.closest('[inert],[hidden],#storage-dialog,[data-web-assistant-launch],#web-assistant-launch,#material-readers,.material-name,#content-image-preview,#comment-preview,.note-record .comment-record-body') &&
+        (!modal || modal.contains(element)) && !element.closest('[inert],[hidden],#storage-dialog,.trash-purge,[data-web-assistant-launch],#web-assistant-launch,#material-readers,.material-name,#content-image-preview,#comment-preview,.note-record .comment-record-body') &&
         element.getClientRects().length && getComputedStyle(element).visibility === 'visible'
       ));
     }
@@ -132,6 +132,7 @@
       }
     } catch (_) { /* Ordinary actions remain available when storage is unavailable. */ }
     let lastBeat = 0, lastFocus = Date.now(), lastRequest = null, directory = null, pending = false;
+    let pageGeneration = 0;
     async function heartbeat(closed = false) {
       const now = Date.now();
       await store.agentWrite('assistant-pages', filename, {
@@ -144,6 +145,7 @@
     async function poll() {
       if (!store.ready || pending) return;
       pending = true;
+      const generation = pageGeneration;
       try {
         await store.loading;
         if (!store.ready) return;
@@ -154,7 +156,7 @@
             !identifier.test(request.id) || request.id === lastRequest || !Number.isFinite(request.expires) ||
             request.expires <= Date.now() || store.directory !== directory) return;
         lastRequest = request.id;
-        let response, refreshControl;
+        let response, refreshControl, storage;
         try {
           if (typeof request.action !== 'string' || !Object.hasOwn(actions, request.action)) throw new Error(tr('未知网页动作。请先获取 actions。'));
           const args = request.args;
@@ -165,11 +167,24 @@
             return {status: 'refresh_requested', page, request_id: request.id};
           };
           const current = () => store.ready && store.directory === directory && request.expires > Date.now();
-          response = {ok: true, result: await actions[request.action](args, prepareRefresh, current)};
+          if (['storage','storage-query','storage-preview','storage-request'].includes(request.action)) {
+            const root = store.overviewRoot;
+            const active = () => current() && root === store.overviewRoot && generation === pageGeneration;
+            storage = {active, async check() {
+              const live = active() && await store.agentRead('assistant-requests', filename);
+              return active() && live?.schema_version === 1 && live.page === page && live.id === request.id &&
+                live.action === request.action && live.expires === request.expires && live.storage_connect === request.storage_connect;
+            }};
+            // Only the requesting CLI may launch. Never put a bridge secret in a response.
+            if (request.action !== 'storage-request' && request.storage_connect === 1)
+              storage.start = nonce => store.agentWrite('assistant-responses', filename,
+                {schema_version:1, page, id:request.id, stage:'storage-connect', nonce});
+          }
+          response = {ok: true, result: await actions[request.action](args, prepareRefresh, current, storage)};
         } catch (error) {
           response = {ok: false, error: error.message || String(error)};
         }
-        if (store.directory === directory) {
+        if (store.directory === directory && (!storage || await storage.check())) {
           await store.agentWrite('assistant-responses', filename, {schema_version: 1, page, id: request.id, ...response});
           if (refreshControl?.isConnected && !refreshControl.closest('[hidden],[inert]') &&
               !document.querySelector('dialog:modal') && store.directory === directory && request.expires > Date.now()) {
@@ -183,7 +198,7 @@
     setInterval(poll, 900);
     window.addEventListener('focus', () => { lastFocus = Date.now(); lastBeat = 0; poll(); });
     window.addEventListener('pageshow', () => { lastBeat = 0; poll(); });
-    window.addEventListener('pagehide', () => { if (store.ready) heartbeat(true).catch(() => {}); });
+    window.addEventListener('pagehide', () => { pageGeneration++; if (store.ready) heartbeat(true).catch(() => {}); });
     document.addEventListener('visibilitychange', () => { lastBeat = 0; poll(); });
     poll();
   }

@@ -31,6 +31,7 @@ UNCERTAIN = '无法核实图片归属、内容或引用'
 TARGET = re.compile(rf'data/notes/{ID}\.json|interactions/(requests|claims)/{ID}\.json|'
                     rf'interactions/results/{ID}\.r[1-9][0-9]*\.json|data/bases/{PROJECT}/v[0-9]{{8}}\.json|'
                     rf'interactions/node-edits/{PROJECT}\.json|interactions/workbench-state\.json')
+BRANCH_TARGET = re.compile(rf'interactions/(custom-nodes|work-status|trash|project-updates)/{PROJECT}\.json')
 CHANGED = '记录或依赖已变化，请重新预览并核对。'
 STATUS = {'saved', 'deleted', 'done', 'blocked', 'pending', 'active', 'recorded', 'undone',
           'current', 'historical', 'unknown'}
@@ -46,8 +47,8 @@ def regular(info):
             not getattr(info, 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT)
 
 
-def check_target(root, name, *, image=False):
-    require((IMAGE if image else TARGET).fullmatch(name), '清理目标不在记录白名单内。')
+def check_target(root, name, *, image=False, branch=False):
+    require((IMAGE if image else TARGET).fullmatch(name) or (branch and not image and BRANCH_TARGET.fullmatch(name)), '清理目标不在记录白名单内。')
     path = safe_path(root, name)
     if path.exists():
         require(regular(path.lstat()), '不能清理链接或共享文件。')
@@ -240,6 +241,11 @@ class Inventory:
         self.stats = {k: dict(count=0, bytes=0) for k in CATEGORIES}
         self.legacy, self.busy = set(), set()
         self.history = {}
+        self.documents = {}
+        self.valid_notes = set()
+        self.unknown_records = False
+        self.branch_tasks = {}
+        self.branch_count = 0
         self.sources = defaultdict(list)
         self.check_pending()
         registry = self.read(REGISTRY)
@@ -277,6 +283,8 @@ class Inventory:
         self.hashes[name] = digest(raw)
         self.lengths[name] = len(raw)
         value = parse(raw)
+        if not name.startswith(('data/bases/', 'interactions/confirmations/')):
+            self.documents[name] = value
         if track:
             self.references(value)
         return value
@@ -346,10 +354,19 @@ class Inventory:
                 self.legacy.add(ledger['project_id'])
             for event in ledger.get('history', []):
                 self.event('research', event, len(encode(event)), '研究提交、待确认与撤销依据')
-        for _, size, record in self.folder('trash'):
+        for name, _, record in self.folder('trash'):
+            # A malformed sibling must not disable the inventory or authorize
+            # deletion. Branches validates the entire file before making a plan.
+            if not isinstance(record,dict) or not isinstance(record.get('entries'),list):
+                continue
+            project = Path(name).stem
             for r in record['entries']:
-                self.add('trash', 'branch:' + r['id'], record['project_id'], 'deleted', r['deleted_at'],
-                         r['title'], len(encode(r)), '节点仍靠此记录保持隐藏，可恢复', content=r['node_ids'])
+                if not isinstance(r,dict) or not isinstance(r.get('id'),str):
+                    continue
+                members = r.get('node_ids')
+                self.add('trash', 'branch:' + r['id'], project, 'deleted', r.get('deleted_at'),
+                         r.get('title',''), len(encode(r)), '节点仍靠此记录保持隐藏，可恢复',
+                         content=members if isinstance(members,list) else [])
         # Only a contiguous oldest prefix of a dependency chain can be discarded.
         # Retain the latest edit so the legacy saved-edit fallback never reappears.
         newest = set()
@@ -385,6 +402,7 @@ class Inventory:
 
     def collect_snapshots(self):
         self.generated_confirmations = set()
+        self.confirmation_groups = []
         bases = safe_path(self.root, 'data/bases')
         for directory in sorted(bases.iterdir()):
             project = directory.name
@@ -392,7 +410,9 @@ class Inventory:
                 continue
             prefix = 'data/bases/' + project + '/'
             catalog = self.read(prefix + 'catalog.json')
+            self.documents[prefix+'catalog.json'] = catalog
             head = self.read(prefix + 'current.json')
+            self.documents[prefix+'current.json'] = head
             first, last = catalog['first'], head['revision']
             previous = head.get('previous', {}).get('revision')
             journal, events = {}, {}
@@ -410,6 +430,9 @@ class Inventory:
                     events[rev] = dict(bytes=size, tx=tx)
             for rev, event in events.items():
                 tx = event['tx']
+                group = {c['id'] for c in tx['changes'] if c['field']!='@source'}
+                if len(group)>1:
+                    self.confirmation_groups.append(group)
                 key = f'confirm:{project}:{rev}'
                 row = self.add('history', key, project, 'undone' if event.get('undone') else 'recorded',
                                tx.get('date'), tx.get('review_title', f'确认 v{rev}'), event['bytes'],
@@ -446,6 +469,7 @@ class Inventory:
                     chain = chain and head['previous']['sha256'] == checksum
                 reason = ''
                 if rev == last:
+                    self.documents[name] = obj
                     reason = '当前基础快照'
                 elif rev == first['revision']:
                     reason = '首次导入及完整恢复起点'
@@ -474,6 +498,7 @@ class Inventory:
                 r = {}
             if not all(isinstance(r.get(k), str) for k in ('id','node_id','project_id','body')):
                 self.references(r)
+                self.unknown_records = True
                 self.add('notes', 'file:' + Path(name).name, '', 'unknown', '', Path(name).name, size,
                          '无法核实笔记格式，保留原件')
                 continue
@@ -482,6 +507,8 @@ class Inventory:
                   and r.get('schema_version') == 1 and isinstance(r.get('body'), str)
                   and type(r.get('revision')) is int and r['revision'] > 0 and r.get('node_id')
                   and type(r.get('deleted', False)) is bool and valid_note_history(r))
+            if ok:
+                self.valid_notes.add(ident)
             history = r.get('deletion_history', []) if ok else []
             if history:
                 # Only the verified owner pointer is internal. All other references,
@@ -500,13 +527,14 @@ class Inventory:
                      r.get('updated_at'), r.get('node_title') or r['node_id'], size,
                      '' if ok else '笔记格式无法核实', content=(r['body'], r['node_id'], r.get('author', '')),
                      targets=[name], deletions=len(history), excerpt=r['body'][:100])
-        bundles = defaultdict(dict)
+        self.bundles = bundles = defaultdict(dict)
         for folder in ('requests', 'results', 'claims'):
             for name, size in files(self.root, 'interactions/' + folder):
                 raw = (self.root / name).read_bytes()
                 self.hashes[name] = digest(raw)
                 self.lengths[name] = len(raw)
                 r = parse(raw)
+                self.documents[name] = r
                 ident = r['id' if folder == 'requests' else 'request_id']
                 require(re.fullmatch(ID, ident) and r.get('schema_version') == 1, '无法核实任务记录。')
                 rev = r.get('revision' if folder == 'requests' else 'request_revision')
@@ -573,6 +601,7 @@ class Inventory:
         if not self.attachments:
             return
         rows = {row['key']:row for row in self.rows if row['category'] == 'tasks'}
+        rows.update(self.branch_tasks)
         owners, hashes, copies = defaultdict(list), {}, {}
         uncertain, invalid = set(), set()
         for key, record in self.attachments.items():
@@ -681,7 +710,11 @@ class Inventory:
         # when the owner is selected, or add its bytes to the release twice.
         chosen = {r['key'] for r in self.rows if r['category'] in ('notes', 'tasks') and not r['reason']}
         self.rows = [row for row in self.rows if self.related_history.get(row['key']) not in chosen]
-        self.plan_images({key for key in chosen if key.startswith('task:')})
+        branches = [r for r in self.rows if r['key'].startswith('branch:')]
+        if branches:
+            from branch_cleanup import Branches
+            Branches(self,state).plan_changes(branches,pretty,check_target,file_key)
+        self.plan_images({key for key in chosen if key.startswith('task:')} | self.branch_tasks.keys())
         self.release = sum(self.lengths[n] - len(data or b'') for n, data in self.changes.items())
         self.rows.sort(key=lambda r: (not r['reason'], r['date'], r['key']), reverse=True)
         self.count = sum(not row['reason'] for row in self.rows)
@@ -691,7 +724,7 @@ class Inventory:
     def result(self, summary=False):
         return dict(stats=self.stats, total=self.total, receipts=self.receipts, claims=self.claims,
                     count=self.count, protected=len(self.rows) - self.count, release=max(0, self.release),
-                    task_images=self.task_images, rows=[] if summary else self.rows, filters=self.f, fingerprint=self.fingerprint)
+                    branch_count=self.branch_count, task_images=self.task_images, rows=[] if summary else self.rows, filters=self.f, fingerprint=self.fingerprint)
 
 
 def recover(root):
@@ -713,7 +746,7 @@ def recover(root):
             if journal['committed']:
                 backup.unlink()
             else:
-                path = check_target(root, name, image=bool(image))
+                path = check_target(root, name, image=bool(image), branch=bool(journal.get('branch_count')))
                 if after and path.exists() and digest(path.read_bytes()) == before:
                     backup.unlink()
                     continue
@@ -724,10 +757,38 @@ def recover(root):
     folder.rmdir()
 
 
+def verify_branch_stage(plan):
+    """Recheck files and membership, including a journal ahead of current.json."""
+    root = plan.root
+    expected = defaultdict(set)
+    for name, before in plan.hashes.items():
+        path = safe_path(root,name)
+        if name in plan.changes and plan.changes[name] is None:
+            require(not path.exists())
+            continue
+        checksum = digest(plan.changes[name]) if name in plan.changes else before
+        require(regular(path.lstat()) and digest(path.read_bytes()) == checksum)
+        expected[name.rsplit('/',1)[0]].add(name)
+    for name in (STATE,'data/material-files.json'):
+        require(name in plan.hashes or not safe_path(root,name).exists())
+    # Native folder handles do not share the service lock. Include previously
+    # absent folders and empty project journals, not only known record paths.
+    folders = ['data/notes', 'interactions/requests', 'interactions/claims', 'interactions/results',
+               'interactions/agent-jobs', 'interactions/agent-requests', 'interactions/custom-nodes',
+               'interactions/work-status','interactions/node-edits','interactions/trash','interactions/project-updates']
+    bases = {n.split('/')[2] for n in plan.hashes if n.startswith('data/bases/')}
+    require(bases == {d.name for d in safe_path(root,'data/bases').iterdir() if re.fullmatch(PROJECT,d.name)})
+    folders.extend('data/bases/'+p for p in sorted(bases))
+    folders.extend('interactions/confirmations/'+p for p in sorted(bases))
+    for prefix in folders:
+        require(expected[prefix] == {n for n,_ in files(root,prefix)})
+    plan.check_pending(writing=True)
+
+
 def transact(plan, deadline):
     root = plan.root
     folder = safe_path(root, PENDING)
-    journal = dict(committed=False, images=plan.image_files, files=[
+    journal = dict(committed=False, branch_count=plan.branch_count, images=plan.image_files, files=[
         (name, plan.hashes[name], digest(data) if data is not None else None)
         for name, data in plan.changes.items()])
     folder.mkdir()
@@ -736,7 +797,7 @@ def transact(plan, deadline):
         for i, (name, before, after) in enumerate(journal['files']):
             require(time.monotonic() < deadline, '写入超时，请缩小清理范围。')
             image = plan.image_files.get(name)
-            path = check_target(root, name, image=bool(image))
+            path = check_target(root, name, image=bool(image), branch=bool(plan.branch_count))
             if image:
                 require(file_key(path.lstat()) == image)
             require(digest(path.read_bytes()) == before)
@@ -760,6 +821,8 @@ def transact(plan, deadline):
             for name, key in plan.image_files.items():
                 require(key not in refs and Path(name).stem not in refs and not check_target(root, name, image=True).exists())
             plan.check_pending(writing=True)
+        if plan.branch_count:
+            verify_branch_stage(plan)
         require(time.monotonic() < deadline, '写入超时，请缩小清理范围。')
         write(folder / 'manifest.json', encode(dict(journal, committed=True)))
     except Exception:
@@ -803,6 +866,10 @@ class Service:
             with overview_write_lock(root) as deadline, file_lock(root / 'interactions/.queue.lock'), locks(root):
                 plan = Inventory(root, ticket[1])
                 require(plan.fingerprint == ticket[2] and plan.count and plan.changes)
+                if plan.branch_count:
+                    count = payload.get('branch_count')
+                    require(type(count) is int and count == plan.branch_count,
+                            '请刷新网页，重新预览并核对本批永久删除的分支。')
                 if plan.image_files:
                     # An older page cannot have displayed the image cleanup details.
                     count = payload.get('image_count')
@@ -810,7 +877,7 @@ class Service:
                             '请刷新网页，重新预览并核对本批任务图片。')
                 with file_lock(safe_path(root, 'local/material-files.lock')) if plan.image_files else nullcontext():
                     warning = transact(plan, deadline)
-            return dict(count=plan.count, release=max(0, plan.release), warning=warning)
+            return dict(count=plan.count, branch_count=plan.branch_count, release=max(0, plan.release), warning=warning)
         require(op in ('summary', 'query', 'preview'), '未知存储操作。')
         plan = Inventory(root, payload)
         result = plan.result(op == 'summary')

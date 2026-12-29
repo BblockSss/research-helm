@@ -208,6 +208,60 @@ def current(root, ident, repair=False):
         write(directory/'current.json', encode(head))
     return base, head
 
+def purged(trash, project):
+    """Validate the durable exclusion list separately from reversible trash."""
+    ids = trash.get('purged_node_ids', [])
+    if (not isinstance(ids, list) or any(not isinstance(i,str) or not re.fullmatch(
+            r'[a-zA-Z0-9][a-zA-Z0-9-]{0,119}',i) or i == project for i in ids)
+            or len(ids) != len(set(ids)) or ids and (trash.get('project_id') != project
+            or trash.get('kind')!='node-trash' or trash.get('schema_version')!=1)):
+        raise ValueError('无法核实永久删除的节点编号，请核对回收站记录。')
+    return set(ids)
+
+
+def purged_ids(root, project):
+    folder(root, project)  # Validate the project component before opening any file.
+    path = root/'interactions/trash'/(project+'.json')
+    return purged(read(path),project) if path.exists() else set()
+
+
+def prune_layout(layout, removed):
+    if not layout or not removed:
+        return layout
+    result = dict(layout)
+    if 'parents' in layout:
+        result['parents'] = {k:v for k,v in layout['parents'].items()
+                             if k not in removed and v.get('parent') not in removed and v.get('base_parent') not in removed}
+    if 'orders' in layout:
+        result['orders'] = {k:[i for i in v if i not in removed] for k,v in layout['orders'].items() if k not in removed}
+    return result
+
+
+def visible_base(base, project, removed):
+    """Project immutable snapshots into the visible page without changing replay hashes."""
+    if not removed:
+        return base
+    def keep(key):
+        try:
+            parts = json.loads(key)
+        except ValueError:
+            return True
+        return not (isinstance(parts,list) and len(parts)>=3 and parts[1] in removed and parts[2]!='@source')
+    for field in ('review_epochs','initial_reviewed'):
+        if field in project:
+            project[field] = {k:v for k,v in project[field].items() if k not in removed}
+    for field in ('publication_order','review_order'):
+        if field in project:
+            project[field] = [i for i in project[field] if i not in removed]
+    for field in ('initial_review','research_changes'):
+        if field in project:
+            project[field] = [r for r in project[field] if r['id'] not in removed or r.get('field')=='@source']
+    if 'reviewed_inputs' in project:
+        project['reviewed_inputs'] = {k:v for k,v in project['reviewed_inputs'].items() if keep(k)}
+    return dict(base,nodes=[n for n in base['nodes'] if n['id'] not in removed],
+                layout=prune_layout(base['layout'],removed))
+
+
 def collect(root, registry, repair=False):
     data = {'title': registry['title'], 'projects': [], 'sources': [], 'nodes': [], 'base_layouts': {}, 'base_members': {}}
     if registry.get('project_trash'):
@@ -236,6 +290,7 @@ def collect(root, registry, repair=False):
             project['research_changes'] = ledger['changes']
             if 'publication_order' in ledger:
                 project['publication_order'] = ledger['publication_order']
+        base = visible_base(base, project, purged_ids(root,ident))
         data['projects'].append(project)
         data['nodes'].extend(base['nodes'])
         data['base_members'][ident] = [n['id'] for n in base['nodes']]

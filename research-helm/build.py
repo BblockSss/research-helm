@@ -544,6 +544,7 @@ def saved_workspace(data: dict) -> dict:
         snapshot.update({key: state[key] for key in ("layouts", "reviews", "project_order")})
     owners = display_owners(data)
     projects = {project["root_id"] for project in data["projects"]}
+    removed = {i for p in projects for i in base_store.purged_ids(ROOT, p)}
     for folder, kind, id_key, field in (("custom-nodes", "custom-node", "node_id", "custom_nodes"),
                                         ("trash", "node-trash", "project_id", "trash"),
                                         ("work-status", "work-status", "node_id", "work_status")):
@@ -555,6 +556,8 @@ def saved_workspace(data: dict) -> dict:
             if not isinstance(row, dict) or row.get("project_id") not in projects:
                 continue
             ident = row.get(id_key)
+            if kind != "node-trash" and ident in removed:
+                continue
             if (kind == "custom-node" and ident in owners) or (kind == "work-status" and owners.get(ident) != row["project_id"]):
                 continue
             require(row.get("schema_version") == 1 and row.get("kind") == kind and ident == path.stem
@@ -667,7 +670,8 @@ def attach_research_history(project, ledger=None):
         ledger = project_updates.read_ledger(ROOT, ident)
     if ledger["changes"] or ledger.get("history"):
         base, _ = base_store.current(ROOT, ident)
-        events = research_history.legacy_history(ROOT, ledger, base)
+        removed = base_store.purged_ids(ROOT, ident)
+        events = [e for e in research_history.legacy_history(ROOT, ledger, base) if e.get("nodeId") not in removed]
         if events:
             project["research_history"] = research_history.summaries(events)
 

@@ -43,6 +43,7 @@
   const customBases = new Map();
   let customSignature = '[]';
   let trashRecords = [], trashSignature = '[]', trashed = new Set();
+  const retired = ResearchNodeTrash.retired((embeddedWorkspace.trash || []).filter(r => ResearchNodeTrash.valid(r)));
   const materialLinkPattern = /\[\[(?:材料|source):([^\]\s]+)\]\]/g;
   const sources = new Map(data.sources.map(source => [source.id, source]));
   const children = new Map(data.nodes.map(node => [node.id, []]));
@@ -87,7 +88,7 @@
     loadedLayouts.set(id, layout);
     return layout;
   }
-  const layoutNodes = id => [...publishedNodes.map(n => originalNodes.get(n.id)?.base_unfiled ? {...n,parent:null} : n), ...customBases.values()].filter(node => projectByNode.get(node.id) === id);
+  const layoutNodes = id => [...publishedNodes.map(n => originalNodes.get(n.id)?.base_unfiled ? {...n,parent:null} : n), ...customBases.values()].filter(node => projectByNode.get(node.id) === id && !retired.has(node.id));
   function loadNodeOrders(projectId) {
     if (renderedReview?.project === projectId) renderedReview = null;
     const layout = layoutApi.resolve(layoutNodes(projectId), projectId, readNodeLayout(projectId));
@@ -105,7 +106,7 @@
   const shownChildren = id => (children.get(id) || []).filter(child => !trashed.has(child));
   const shownNodes = id => data.nodes.filter(node => projectByNode.get(node.id) === id && !trashed.has(node.id));
   function refreshTrashVisibility() {
-    const hidden = new Set();
+    const hidden = new Set(retired);
     function hide(id, project) {
       if (!byId.has(id) || hidden.has(id) || id === project || projectByNode.get(id) !== project) return;
       hidden.add(id); (children.get(id) || []).forEach(child => hide(child, project));
@@ -116,6 +117,17 @@
   }
   function syncNodeTrash(records) {
     const signature = JSON.stringify(records), before = [...trashed].sort().join('|');
+    // Never fall back to the older embedded tree after a disconnect.
+    for (const row of records) {
+      const ids = new Set((row.purged_node_ids || []).filter(id => !retired.has(id)));
+      if (!ids.size) continue;
+      for (const id of ids) retired.add(id);
+      const project = row.project_id;
+      const opening = structuredClone(openingLayouts.get(project));
+      ResearchNodeTrash.pruneLayout(opening,ids);
+      openingLayouts.set(project,opening);
+      loadNodeOrders(project);
+    }
     trashRecords = records; refreshTrashVisibility();
     const changed = signature !== trashSignature || before !== [...trashed].sort().join('|'); trashSignature = signature;
     return changed;
@@ -127,7 +139,7 @@
   }
   function syncCustomNodes(records) {
     const projectIds = new Set(projects.map(project => project.root_id));
-    const accepted = records.filter(record => projectIds.has(record.project_id) && !publishedById.has(record.node_id)).sort((a, b) => a.created_at.localeCompare(b.created_at) || (a.paste_id ?? '').localeCompare(b.paste_id ?? '') || (a.paste_order||0)-(b.paste_order||0) || a.node_id.localeCompare(b.node_id));
+    const accepted = records.filter(record => projectIds.has(record.project_id) && !retired.has(record.node_id) && !publishedById.has(record.node_id)).sort((a, b) => a.created_at.localeCompare(b.created_at) || (a.paste_id ?? '').localeCompare(b.paste_id ?? '') || (a.paste_order||0)-(b.paste_order||0) || a.node_id.localeCompare(b.node_id));
     const signature = JSON.stringify(accepted);
     if (signature === customSignature) return false;
     customSignature = signature;
@@ -191,12 +203,13 @@
     const custom = disk ? store.customNodes : embeddedWorkspace.custom_nodes;
     const trash = disk ? store.nodeTrash : embeddedWorkspace.trash;
     const incoming = records ?? project.research_changes;
-    const keys = [base, incoming, edits, custom, trash];
+    const keys = [base, incoming, edits, custom, trash, retired.size];
     const cached = reviewViews.get(id);
     if (cached && keys.every((key,index) => key === cached.keys[index])) return cached;
     const published = AtlasVersions.publication(base,[...acceptedMaterials.values()],project,incoming);
     const tree = new Map(published.tree);
     const hidden = new Set((trash || []).filter(r=>r.project_id===id).flatMap(r=>r.entries.flatMap(e=>e.node_ids)));
+    for (const key of retired) { tree.delete(key); hidden.add(key); }
     for (const row of custom || []) {
       if (row.project_id !== id || tree.has(row.node_id) || hidden.has(row.node_id) ||
           !ResearchCustomNodes.valid(row) || base.some(n=>n.id===row.node_id)) continue;
@@ -911,7 +924,7 @@
       if (!changes.has(pending.id)) changes.set(pending.id, {...pending, after: currentById.get(pending.id) || null, observed: pending.after,
         types: [...pending.types, '曾发生变化，仍待确认']});
     }
-    return [...changes.values()];
+    return [...changes.values()].filter(change => !retired.has(change.id));
   }
   function renderReviewIndicators(activeChanges) {
     document.querySelectorAll('.project-review-tag').forEach(item => item.remove());
@@ -2288,7 +2301,8 @@
     }
   }
   function historyEntries() {
-    try { return fileWorkspace?.history ?? changeHistory.list(); } catch (_) { return []; }
+    try { return (fileWorkspace?.history ?? changeHistory.list()).filter(row => !ResearchNodeTrash.touches(row, retired)); }
+    catch (_) { return []; }
   }
   const structuralChange = (row,project) => (['layout','paste'].includes(row.kind) && row.project === project) ||
     (row.kind === 'transfer' && [row.project,row.data.source].includes(project));
@@ -4518,7 +4532,7 @@
     revealTopbar: () => { if (document.body.classList.contains('map-fullscreen')) setMapFullscreen(false); },
     redrawDetail: (editValues, changePersonalFinding, appendFiles) => renderDetail({preserveView: true, editValues, changePersonalFinding, appendFiles}),
     jumpTo, showNodeRecords, showMaterials: () => selectDetailTab('materials'), focusBranch, copyNodeAddress, openNodeSize, applyStoredNodeStyle, notify: showToast, activeProject: () => activeProject, syncCustomNodes, syncNodeTrash,
-    visibleBranch, nodeSources, renderMaterialLinks, materialLinkText, openSource, previewActive:()=>whatsNew.active, isDeleted: id => trashed.has(id),
+    visibleBranch, nodeSources, renderMaterialLinks, materialLinkText, openSource, previewActive:()=>whatsNew.active, isDeleted: id => trashed.has(id), retired,
     canRefreshPage: () => !nodeSort && !projectSort && !mapCamera.dragging && !whatsNew.dragging && !workspaceWrites && !applyingHistoryChange && !reader?.busy(),
     refreshPage: projectId => { clearTimeout(persistTimer); persist(); if(projectId) localStorage.setItem(activeProjectKey,projectId); window.location.reload(); },
     onRevertComplete: request => writeWorkspace(workspace => {
