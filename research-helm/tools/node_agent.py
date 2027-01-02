@@ -597,19 +597,36 @@ class CodexClient:
         self.process.stdin.write(json.dumps(message, ensure_ascii=False) + "\n")
         self.process.stdin.flush()
 
-    def pump(self):
+    def pump(self, *, trailing=False):
         self.on_tick()
         try:
             message = self.inbox.get(timeout=0.2)
         except queue.Empty:
             return None
         if message is None:
+            if trailing:
+                self.inbox.put(None)  # Preserve EOF for the next regular RPC.
+                return None
             raise RuntimeError("Codex 连接已结束；请查看 local/node-agent 中的运行日志")
         method, params = message.get("method"), message.get("params", {})
-        if method == "turn/started":
-            self.turn_id = params["turn"]["id"]
-        if method == "turn/completed":
-            self.completed[params["turn"]["id"]] = params["turn"]
+        if trailing:
+            # Completion has closed the interaction. Never open an approval,
+            # question or another turn while waiting for a trailing final.
+            if (method == "item/completed" and "id" not in message and isinstance(params, dict)
+                    and params.get("threadId") == self.thread_id and params.get("turnId") == self.turn_id
+                    and isinstance(params.get("item"), dict) and params["item"].get("type") == "agentMessage"
+                    and params["item"].get("phase") == "final_answer"):
+                self.on_event(message)
+            return message
+        # A connection can also carry child and sibling turn notifications.
+        # Only our turn/start reply can authorize a target for interrupt or writeback.
+        if method == "turn/completed" and getattr(self, "_receiving_turn", False):
+            turn = params.get("turn") or {}
+            ident = turn.get("id")
+            if (isinstance(ident, str) and ident and params.get("threadId", self.thread_id) == self.thread_id
+                    and turn.get("threadId", self.thread_id) == self.thread_id
+                    and self.turn_id in (None, ident)):
+                self.completed.setdefault(ident, turn)
         if method:
             self.on_event(message)
         return message
@@ -640,12 +657,24 @@ class CodexClient:
             params["model"] = model
         if effort:
             params["effort"] = effort
-        result = self.rpc("turn/start", params)
-        ident = result["turn"]["id"]
-        self.turn_id = ident
-        while ident not in self.completed:
-            self.pump()
-        return self.completed.pop(ident)
+        try:
+            # A completion may precede the RPC reply. Buffer by ID until the
+            # reply pins this turn, then discard every unrelated completion.
+            self._receiving_turn = True
+            result = self.rpc("turn/start", params)
+            turn = result["turn"]
+            ident = turn["id"]
+            if (not isinstance(ident, str) or not ident.strip()
+                    or result.get("threadId", self.thread_id) != self.thread_id
+                    or turn.get("threadId", self.thread_id) != self.thread_id):
+                raise RuntimeError("Codex 本轮未完成")
+            self.turn_id = ident
+            while ident not in self.completed:
+                self.pump()
+            return self.completed[ident]
+        finally:
+            self._receiving_turn = False
+            self.completed.clear()
 
     def close(self, interrupt=False):
         self.on_tick = lambda: None
@@ -2344,11 +2373,20 @@ Summarize the wording changes. There is no need to start the original research a
                 if not turn.get("error"):
                     job['_incomplete_turn'] = True
                 raise RuntimeError(str(turn.get("error") or "Codex 本轮未完成"))
+            if (turn.get('id') and client.thread_id == job.get('thread_id')
+                    and (not client.turn_id or client.turn_id == turn['id'])):
+                # A final notification can trail the completion. Allow one idle
+                # poll, bounded even if unrelated notifications keep arriving.
+                if turn['id'] not in answers and hasattr(client, 'pump'):
+                    deadline = time.monotonic() + 0.5
+                    while turn['id'] not in answers and time.monotonic() < deadline:
+                        if client.pump(trailing=True) is None:
+                            break
+                # Keep a verified final even if a late stop reaches the next tick.
+                job['_answer'] = answers.get(turn['id'])
             if job.get('binding_id'):
                 self.dialogues.db.update(lambda s:dialogues.by_key(s,job['binding_id']).pop('empty',None))
             tick()
-            if turn.get('id') and (not client.turn_id or client.turn_id == turn['id']):
-                job['_answer'] = answers.get(turn['id'])
             done = self.verified_results(job)
             complete = len(done) == len(records)
             suffix = "；可查看回执" if complete else "；部分留言尚未有有效完成回执，请查看节点留言的处理结果"
@@ -2383,6 +2421,8 @@ Summarize the wording changes. There is no need to start the original research a
                         selection=selection, records=job['_records'], attempts=attempts,
                         due=time.monotonic()+min(30, 2**min(attempts,5)))
         except Stopped:
+            if client and job.get('turn_attempted') and client.thread_id == job.get('thread_id') and client.turn_id:
+                job['_answer'] = answers.get(client.turn_id)
             self.write_status(job, status="stopping", question=None, message="正在停止任务及其后台进程")
             if client:
                 stopped = self.close_session(key, client, interrupt=True)

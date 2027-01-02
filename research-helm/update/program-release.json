@@ -3,7 +3,7 @@
   "product": "research-workbench",
   "repository": "BblockSss/research-helm",
   "private": false,
-  "version": "1.0.1",
+  "version": "1.0.2",
   "files": {
     "agents/overview-editor/AGENTS.md": "1c993ef257ffaab971d8bedd275ada94b831062c948284604e48cacbcec3a234",
     "agents/project-template/AGENTS.md": "7bccb52b622e986fc32a71e0519fe6a0d85144b03636a2b4e01647cb084d1953",
@@ -111,7 +111,7 @@
     "tools/interaction_tasks.py": "7c15d8f0ad98c1c57c47e46703f502024cbc43c1bbf2c886ad986cbbc4550e00",
     "tools/material_files.py": "95658458310b1ec8ac73f41f7f61f9e908616a4aa28149f381f3177bc1dc712b",
     "tools/material_reader.py": "eca83c1736e1e246fac058578e141f17408d5d89625eafdbdd36c8aba575ba96",
-    "tools/node_agent.py": "6f0b28c4d1606724c05585d1b5925f5b8ba0bd91e2bc73d4a944393962ecf767",
+    "tools/node_agent.py": "b1f647cee68fe04b0e6ef97948d4884759757ee0347c09cde2df600155a6d996",
     "tools/node_agent_launcher.py": "bec62ade8cc78a5ccb4601e4f19b0b5133bc453bd88bcb6c3b1a531bc479d7c1",
     "tools/node_images.py": "2cc501fc6ddfe0f837bbd0b579efbd0c7b009eae4d0613ba1a13d734825d6535",
     "tools/node_text_edit.py": "39f4a4bd8652ac860a539ffb442b45205911977e5e4d03fd92ba2e54cf21f0dd",
@@ -129,7 +129,7 @@
     "tools/review_revert.py": "d2bbe331e9141c98e0a7e0c255843dfdcd023209fe384230bd73d9617f2b28e1",
     "tools/start_node_agent.ps1": "ee715aeb9d9f04ee20e1804daf6073599542eecd86110c5cac69a88f764f18c8",
     "tools/storage_manager.py": "7da21d786cd8e08a42dc23c201969d924656220bbc573350e6e8c509104095d8",
-    "tools/workspace.py": "3952484af195747e08d439803e65159aedf6295092623a87f220ba4add5f28be",
+    "tools/workspace.py": "3269c5443e16995f1971f715ba0225a2fcfc1da8ee336ddf2ca0e9f3fbad9f5f",
     "tools/workspace_bridge.py": "8e742cbd55aa9a500e73e0e6dfafd1e85a7a4c5ec31e308a24546716f4e40ed4",
     "User-Guide.md": "d626714efd2b427d04e06e8ad1a08e771f6bf6057aff99f3ac33d46f96f16fc1"
   },
@@ -138,7 +138,7 @@
   "official_examples": {
     "schema_version": 1,
     "repository": "BblockSss/research-helm",
-    "version": "1.0.1",
+    "version": "1.0.2",
     "projects": {
       "zh": {
         "nodes": [
@@ -1961,6 +1961,6 @@
         }
       }
     },
-    "sha256": "e02ad2aef9471ff0aab3d8379f1f0a26c3d897e191d4d8d7fcc238984486b4ef"
+    "sha256": "a5604e334f2ccbfcad1a1147df4f2697eefde59363caf036f0e32f64b0fbd1a4"
   }
 }

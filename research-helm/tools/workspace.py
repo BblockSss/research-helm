@@ -23,7 +23,7 @@ def read_workspace(root=ROOT):
     return json.loads(path.read_text(encoding='utf-8-sig'))
 
 
-UNPACKAGED_VERSION = '1.0.1'
+UNPACKAGED_VERSION = '1.0.2'
 LEGACY_MANIFEST = 'program-release.json'
 MANIFEST = 'update/' + LEGACY_MANIFEST
 
