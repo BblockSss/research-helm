@@ -533,6 +533,14 @@
       return window.showDirectoryPicker({id:'research-atlas-overview', mode:'readwrite'});
     }
     async connect(reselect = false) {
+      const before = this.directory, writes = this.workspaceWrites;
+      const upgrading = reselect && this.ready && !!before && !this.overviewRoot;
+      const checkSwitch = () => {
+        if (this.directory !== before || (reselect && !upgrading &&
+            (writes !== this.workspaceWrites || this.canSwitchDirectory?.() === false)))
+          throw Object.assign(new Error(tr('请先完成当前操作，再更换目录。')), {switchBlocked:true});
+      };
+      if (reselect) checkSwitch();
       if (!reselect && globalThis.ResearchWorkspaceBridge && this.restoring) {
         await this.restoring;
         if (this.ready) return;
@@ -541,10 +549,20 @@
       if (selected) {
         if (await selected.requestPermission({mode:'readwrite'}) !== 'granted') throw Object.assign(Error(tr('未获得文件写入授权，内容尚未保存。')), {writeDenied:true});
       } else selected = await this.selectDirectory();
-      if (!await readJSON(selected, MARKER)) await this.useDirectory(await this.recordsIn(selected), selected);
-      else throw new Error(tr.folderPrompt(this.ready));
+      if (await readJSON(selected, MARKER)) throw new Error(tr.folderPrompt(this.ready));
+      const records = await this.recordsIn(selected);
+      if (upgrading && !await records.isSameEntry(before)) throw new Error(tr('目录身份不匹配'));
+      try { await this.useDirectory(records, selected, null, checkSwitch); }
+      catch (error) {
+        // Startup may have finished restoring the very same folder while this
+        // first connection was being verified. Keep the existing handles.
+        if (reselect || !error.switchBlocked || !this.ready) throw error;
+        const current=this.directory, root=this.overviewRoot;
+        if (!current || !root || !await records.isSameEntry?.(current) || !await selected.isSameEntry?.(root) ||
+            !this.ready || current!==this.directory || root!==this.overviewRoot) throw error;
+      }
     }
-    async useDirectory(directory, overviewRoot = null, attempt = null) {
+    async useDirectory(directory, overviewRoot = null, attempt = null, checkSwitch = null) {
       await this.verifyDirectory(directory);
       if (this.loading) await this.loading;
       if (attempt) {
@@ -553,6 +571,7 @@
       } else {
         // Finish an already committed restore before replacing its active directory.
         if (this.pendingRestore?.applying) await this.restoring;
+        checkSwitch?.();
         this.pendingRestore = null;
       }
       this.bridgeLost = false;

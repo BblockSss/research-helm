@@ -4311,7 +4311,7 @@
     } catch (_) { showToast(tr('浏览器未允许复制，请从详情中选取文字。')); }
   }
   let toastTimer;
-  function showToast(message, {error = false, origin = null} = {}) {
+  function showToast(message, {error = false, origin = null, renderFeedback = null} = {}) {
     const dialog = document.activeElement?.closest('dialog:modal') || [...document.querySelectorAll('dialog:modal')].at(-1);
     if (origin) {
       globalThis.ResearchDismiss.showNotice(message, origin, error);
@@ -4323,10 +4323,12 @@
       let feedback = dialog.querySelector('.dialog-feedback');
       if (!feedback) { feedback = el('p', 'dialog-feedback'); dialog.append(feedback); }
       feedback.setAttribute('role', error ? 'alert' : 'status'); feedback.dataset.state = error ? 'error' : 'success';
-      feedback.textContent = message; feedback.hidden = false;
+      if (renderFeedback) renderFeedback(feedback); else feedback.textContent = message;
+      feedback.hidden = false;
       return;
     }
-    $('toast').textContent = message; $('toast').hidden = false;
+    if (renderFeedback) renderFeedback($('toast')); else $('toast').textContent = message;
+    $('toast').hidden = false;
     toastTimer = setTimeout(() => { $('toast').hidden = true; }, error ? 8000 : 3500);
   }
   function sortedFilterKeys() {

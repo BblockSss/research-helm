@@ -44,7 +44,8 @@
     globalThis.ResearchDismiss.bind(dialog);
     const body = el('div', 'dialog-body');
     const status = el('p', 'agent-service-state'); status.setAttribute('role', 'status');
-    const connectionLink = button(tr('查看连接状态'), 'text-button agent-view-connections', () => { dialog.close(); showConnections(); });
+    const connectionLink = button(tr('查看连接状态'), 'text-button agent-view-connections', showConnections);
+    connectionLink.dataset.connectionEntry = '';
     function requestLaunch() {
       if (!store.ready || online() || launchDeadline || (service?.state === 'starting' && heartbeatFresh())) return false;
       launchDeadline = Date.now() + 30000;
@@ -658,6 +659,7 @@
     async function readStatus() {
       if (!await store.checkDirectoryAccess()) {
         service = serviceDirectory = null;
+        dialogues?.nameService?.(null);
         statusReadFailed = false;
         launchDeadline = 0;
         launchTimedOut = false;
@@ -764,7 +766,10 @@
           if (record) routeFailure(record,job.route_error);
         }
         loadedJobs = true;
-        if (store.ready && !document.hidden) await dialogues?.refresh().catch(()=>{});
+        if (store.ready && !document.hidden) {
+          dialogues?.nameService?.(online()?service:null);
+          await dialogues?.refresh().catch(()=>{});
+        }
         if (online() || dialog.open) await loadEffort(dialog.open && beforeCap !== JSON.stringify(service?.capabilities));
         render();
         if (checkPublication) await onPublicationCheck();
@@ -989,6 +994,10 @@
         if (withImages(record)) await requireImages(record,await ensure(),model);
         if (route && (!supported || (ResearchDialogues.local(route.target.id) && previous.local_targets!==true)))
           throw ResearchDialogueUI.fail('unsupported');
+        if (route && previous.project_dialogue_names!==true) {
+          const target=dialogues.catalog(nodeId).lookup(route.target);
+          if (target?.pending && Object.hasOwn(target,'auto_name')) throw ResearchDialogueUI.fail('unsupported');
+        }
         const cap=model ? previous.models?.find(v=>v.model===model && !v.hidden) : previous;
         if (!cap) throw ResearchDialogueUI.fail('model');
         const effort=route?.effort || (route?.model && !cap.efforts?.includes(settings?.effort) ? null : settings?.effort || null);
@@ -1039,7 +1048,8 @@
       if (errors.length || (skippedImages && count)) {
         if (single) throw errors[0];
         const unknown = errors.find(error => error.submissionUnknown);
-        notify(unknown ? unknown.message : count ? tr('部分失败。') : [...new Set(errors.map(e=>e.message))].join(' '),{error:true});
+        const feedback = !unknown && !count ? ResearchDialogueUI.batchFeedback(errors) : {};
+        notify(unknown ? unknown.message : count ? tr('部分失败。') : [...new Set(errors.map(e=>e.message))].join(' '),{error:true,...feedback});
       } else if (!single && count) notify(submittedTasks(count));
       return singleId;
     }
@@ -1181,7 +1191,8 @@
         return id;
       } catch (e) {
         if (request) throw e;
-        notify(e.name === 'AbortError' ? tr('已取消，没有启动任务。') : `${e.message}${savedOptimization && !e.submissionUnknown ? tr(' 优化命令已保存，可在“优化节点详情”中点击“开始优化”重试。') : ''}`, {error: true});
+        notify(e.name === 'AbortError' ? tr('已取消，没有启动任务。') : `${e.message}${savedOptimization && !e.submissionUnknown ? tr(' 优化命令已保存，可在“优化节点详情”中点击“开始优化”重试。') : ''}`,
+          {error:true,...(!savedOptimization && ResearchDialogueUI.feedback(e))});
       }
       finally { starting = false; }
     }

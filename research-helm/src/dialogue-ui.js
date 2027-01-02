@@ -4,8 +4,7 @@
   const D = ResearchDialogues;
   const pinIcon='<svg aria-hidden="true" viewBox="0 0 24 24" width="17" height="17" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round"><path d="M7 3h10v3l-2 1v5l4 3v1H5v-1l4-3V7L7 6Z"/><path d="M12 16v6"/></svg>';
   const labels = {node:'节点对话',project:'项目对话',other:'其他对话'};
-  function message(code) {
-    const errors = {
+  const errors = {
       'retired-scope':'此目标已停用，请重新选择节点或项目对话。', conflict:'对话名称有冲突，请重新命名后再试。',
       local:'无法保存待创建对话，请检查目录写入权限后重试。', reserved:'对话创建结果待核实，请重试原任务。',
       busy:'已占用，暂时无法发送', deleted:'原对话已删除，七天后复核。', moved:'节点已移出原对话范围，请重新选择。',
@@ -14,24 +13,141 @@
       stale:'对话、节点或服务已变化，请核对后重试。', approval:'审批设置已变化，请核对后重试。',
       uncertain:'无法核实新对话编号，未重复创建。请先在 Codex 中核对。',
       'not-persisted':'尚未核实对话已保存。请用相同名称重试。', name:'请输入 1 到 120 个字符的对话名称。'
-    };
-    return tr(errors[code] || '无法核对对话，请检查服务和关联后重试。');
+  };
+  const verification = Symbol('verification');
+  const serviceLabels = new WeakMap();
+  function refreshLanguage() {
+    for (const link of document.querySelectorAll('.dialogue-service')) serviceLabels.get(link)?.();
   }
-  const fail = code => Object.assign(new Error(message(code)),{routeError:code});
+  const needsService = code => !Object.hasOwn(errors,code);
+  function message(code, service=tr('服务')) {
+    return needsService(code) ? tr('无法核对对话，请检查{}和关联后重试。',service) : tr(errors[code]);
+  }
+  const fail = code => Object.assign(new Error(message(code)),{routeError:code,[verification]:true});
+  const serviceError = error => !!error?.[verification] && needsService(error.routeError);
+  // Passive action notices do not take input. Send this one system message
+  // to the interactive feedback area of the current dialog or page instead.
+  const feedback = error => serviceError(error) ?
+    {origin:null,renderFeedback:host=>showMessage(host,error.routeError)} : {};
+  function batchFeedback(errors) {
+    const system=errors.find(serviceError);
+    if (!system) return {};
+    return {renderFeedback(host) {
+      const parts=new Set(errors.map(error=>serviceError(error)?system:error.message));
+      const wrap=document.createElement('span');
+      showMessage(wrap,system.routeError);
+      host.replaceChildren();
+      for (const part of parts) {
+        if (host.hasChildNodes()) host.append(' ');
+        host.append(part===system?wrap:String(part));
+      }
+    }};
+  }
+  function showMessage(host,code,format=text=>text) {
+    if (!needsService(code)) { host.textContent=format(message(code)); return; }
+    // Split only a built-in translation template, never a service response.
+    const before=document.createTextNode(''), after=document.createTextNode('');
+    const link=document.createElement('button');
+    link.type='button';
+    link.className='dialogue-service';
+    link.dataset.connectionEntry='';
+    const update=()=>{
+      [before.data,after.data]=format(message(code,'{}')).split('{}');
+      link.textContent=tr('服务');
+    };
+    serviceLabels.set(link,update);
+    update();
+    host.replaceChildren(before,link,after);
+  }
+  function showFailure(host,error,format=text=>text) {
+    if (error[verification]) showMessage(host,error.routeError,format);
+    else host.textContent=format(error.message);
+  }
   function create({store,nodes,ownerOf,nodeAddress,el,button,notify,changed,activity}) {
     const page = crypto.randomUUID();
     const ctx = node => ({node,project:ownerOf(node),path:nodeAddress(node).map(n => n.id).filter(Boolean)});
     let view, directory, lastRead = Promise.resolve();
     const numbered = (kind,i) => tr(labels[kind]) + (document.documentElement.lang==='en'?' ':'') + String(i).padStart(2,'0');
+    const auto = number => ({language:document.documentElement.lang==='en'?'en':'zh-CN',number});
+    const rootTitle = project => D.projectTitle(nodes.get(project)?.title);
+    const projectNumber = /^(?:项目对话|Project Conversation )([0-9]{2,16})(?:__.*)?$/;
+    function label(row) {
+      // Only locally pending names and the uncreated initial slot are suggestions.
+      // A bound conversation always displays the service's last verified name.
+      if (row.kind==='project') {
+        if (row.pending && row.auto_name) return D.projectName(row.auto_name,rootTitle(row.project_id));
+        if (!row.name && !row.thread_id) return D.projectName(auto(1),rootTitle(row.project_id));
+      }
+      return row.name || numbered('project',1);
+    }
     function catalog(node) {
-      return D.catalogue(store.ready && store.directory === directory ? view : null,ctx(node));
+      const cat=D.catalogue(store.ready && store.directory === directory ? view : null,ctx(node));
+      const projects=cat.groups[1];
+      if (projects.length<2) return cat;
+      // A title change can collide with a manually named conversation. Only
+      // block the suggestion. Keep the selected ID and the event log intact.
+      return {...cat,issue(target) {
+        const problem=cat.issue(target);
+        if (problem || target?.kind!=='project') return problem;
+        const row=cat.lookup(target);
+        if (row.thread_id || !(row.pending ? row.auto_name : !row.name && row.id.startsWith('initial:'))) return '';
+        const name=label(row);
+        return projects.some(other=>other!==row && label(other)===name && !cat.issue(other))?'conflict':'';
+      }};
     }
     function refresh() {
       lastRead=lastRead.catch(()=>{}).then(readView);
       return lastRead;
     }
+    // One observation per connected service and effective, saved root title.
+    // A failed request does not turn subsequent heartbeat reads into retries.
+    let connection=null;
+    function nameService(status) {
+      const caps=status?.capabilities;
+      if (!store.ready || !status?.instance_id || caps?.project_dialogue_names!==true ||
+          caps.dialogue_targets!==true || caps.dialogue_workspace!==D.workspace()) {
+        connection=null;
+      } else if (connection?.dir!==store.directory || connection?.instance!==status.instance_id) {
+        connection={dir:store.directory,instance:status.instance_id,titles:new Map(),waiting:new Set()};
+      }
+    }
+    function checkProjects(dir,bindings) {
+      const state=connection;
+      if (!state || state.dir!==dir || store.loadedDirectory!==dir) return;
+      const candidates=new Map();
+      for (const row of bindings) {
+        const project=row.project_id;
+        if (row.kind!=='project' || !row.thread_id || row.pending || row.invalid || row.deleted_at!=null ||
+            row.auto_name===false || (!row.auto_name && !projectNumber.test(row.name)) || ownerOf(project)!==project) continue;
+        const current=rootTitle(project);
+        if (!current || state.titles.get(project)===current) continue;
+        candidates.set(project, candidates.get(project) || !row.auto_name || row.name!==D.projectName(row.auto_name,current));
+      }
+      for (const [project,needsCheck] of candidates) {
+        const current=rootTitle(project);
+        if (needsCheck || state.titles.has(project)) state.waiting.add(project);
+        state.titles.set(project,current);
+      }
+      if (!state.busy && state.waiting.size) followProjects(state);
+    }
+    async function followProjects(state) {
+      state.busy=true;
+      let incomplete=false;
+      const active=()=>connection===state && store.ready && store.directory===state.dir;
+      for (const project of state.waiting) {
+        if (!active()) { state.busy=false; return; }
+        state.waiting.delete(project);
+        if (ownerOf(project)!==project || !rootTitle(project)) continue;
+        try {
+          const result=await operation(project,'project-name',null,null,null,state.instance);
+          if (result.skipped || result.failed) incomplete=true;
+        } catch (_) { incomplete=true; }
+      }
+      state.busy=false;
+      if (incomplete && active()) notify(tr('部分项目对话名称暂未同步，请稍后核对。'),{error:true});
+    }
     async function readView() {
-      if (!store.ready) return;
+      if (!store.ready) { connection=null; return; }
       const dir = store.directory;
       const drafts = await D.pending(store);
       const pins = await store.dialoguePins(D.workspace()).catch(()=>dir===directory ? view?.pins || [] : []);
@@ -48,6 +164,7 @@
         bindings.push(row);
       }
       const merged={schema_version:1,workspace_id:D.workspace(),revision:next?.revision,bindings,pins};
+      checkProjects(dir,bindings);
       if (dir===directory && JSON.stringify(view)===JSON.stringify(merged)) return;
       directory=dir;
       view=merged;
@@ -58,20 +175,29 @@
       if (row.kind === 'once') return tr('新对话（仅本次）');
       if (row.legacy || row.kind==='branch') return row.name || tr('已停用的对话');
       if (row.kind === 'other') return tr('新对话（仅本次）') + ' · ' + row.thread_id.slice(0,8);
-      return (row.name || numbered('project',1)) + (row.pending ? ' · '+tr('待创建') : '');
+      return label(row) + (row.pending ? ' · '+tr('待创建') : '');
     }
-    function suggested(kind,node) {
+    function suggestion(kind,node) {
       const names = new Set(catalog(node).all.filter(row => row.kind === kind &&
-        (kind === 'project' ? row.project_id === ownerOf(node) : row.node_id === node)).map(row=>row.name || title(row)));
+        (kind === 'project' ? row.project_id === ownerOf(node) : row.node_id === node)).map(label));
       let i = 1;
+      if (kind==='project') {
+        // Reserve numbers used by earlier labels, including unsuffixed ones.
+        const used=new Set([...names].map(name=>Number(projectNumber.exec(name)?.[1])));
+        while (used.has(i)) i++;
+        const meta=auto(i);
+        return {name:D.projectName(meta,rootTitle(ownerOf(node))),meta};
+      }
       while (names.has(numbered(kind,i))) i++;
-      return numbered(kind,i);
+      return {name:numbered(kind,i)};
     }
+    const suggested=(kind,node)=>suggestion(kind,node).name;
     const retries = new Map();
-    async function operation(node, action, scope = null, row = null, name = null, instance = null) {
+    async function operation(node, action, scope = null, row = null, name = null, instance = null, autoName=false) {
       const dir = store.directory;
       if (!store.ready || !dir) throw fail('offline');
-      if (action!=='sync' && !D.kinds.includes(scope)) throw fail('retired-scope');
+      const follow=action==='project-name';
+      if (!follow && action!=='sync' && !D.kinds.includes(scope)) throw fail('retired-scope');
       const body = {workspace_id:D.workspace(),action,project_id:ownerOf(node),node_id:node,scope,
         binding_id:row?.id ?? null,name,previous_name:row?.name ?? null};
       const retryKey = 'helm.dialogue:' + JSON.stringify(body);
@@ -92,7 +218,7 @@
             if (!current?.pending || current.event!==row.event || current.conflict!==row.conflict) throw fail('stale');
             if (current.reserved) throw fail('reserved');
           }
-          const {id,op}=await D.append(store,ctx(node),action,scope,row,name);
+          const {id,op}=await D.append(store,ctx(node),action,scope,row,name,autoName);
           await refresh();
           if (!store.ready || dir!==store.directory) throw fail('stale');
           const current=catalog(node).lookup({kind:scope,id});
@@ -107,7 +233,10 @@
       if (live.capabilities?.dialogue_targets !== true ||
           (D.local(row?.id) && live.capabilities.local_targets!==true)) throw fail('unsupported');
       if ((instance && live.instance_id !== instance) || live.capabilities.dialogue_workspace !== D.workspace()) throw fail('stale');
-      if (action !== 'sync') {
+      if (follow && (node!==body.project_id || live.capabilities.project_dialogue_names!==true)) throw fail('unsupported');
+      if (action==='create' && scope==='project' && live.capabilities.project_dialogue_names===true)
+        body.auto_name=autoName;
+      if (action !== 'sync' && !follow) {
         token ||= crypto.randomUUID();
         retries.set(retryKey,token);
         try { sessionStorage.setItem(retryKey,token); } catch (_) {}
@@ -126,6 +255,7 @@
         if (result.status === 'starting') continue;
         if (result.status !== 'done') throw fail(result.error);
         await refresh();
+        if (follow) return result;
         const bound = catalog(node).all.find(v=>v.id === result.binding_id);
         if ((action === 'create' || action === 'rename') && (!bound || bound.kind !== scope ||
             !bound.thread_id || (row && bound.id !== row.id))) throw fail('stale');
@@ -269,6 +399,7 @@
       function updateHeader(cat) {
         const current=cat.lookup(user.target);
         const problem=user.target && cat.issue(user.target);
+        if (problem==='conflict' && issue==='conflict') issue='';
         user.targetUnavailable=!!problem;
         availability?.();
         name.textContent=current && current.kind!=='branch' ? title(current) : tr('请选择目标对话');
@@ -281,7 +412,24 @@
           delete toggle.dataset.binding;
           delete toggle.dataset.kind;
         }
-        warning.textContent=problem ? message(problem) : '';
+        if (problem) showMessage(warning,problem);
+        else warning.textContent='';
+      }
+      function rowHint(choose,hint) {
+        const holder=choose.closest('.dialogue-choice');
+        const prior=(holder || choose).querySelector('small');
+        if (prior && hint && prior.textContent===message(hint)) return;
+        if (holder) holder.replaceWith(choose);
+        prior?.remove();
+        if (!hint) return;
+        const small=el('small',hint==='reserved'?'':'dialogue-warning');
+        showMessage(small,hint);
+        if (needsService(hint)) {
+          // A disabled target must not disable the adjacent connection link.
+          const group=el('div','dialogue-choice');
+          choose.replaceWith(group);
+          group.append(choose,small);
+        } else choose.append(small);
       }
       function updateRows(cat) {
         for (const card of panel.querySelectorAll('.dialogue-row')) {
@@ -293,10 +441,11 @@
           const choose=card.querySelector('.dialogue-choose');
           const label=choose.querySelector('.dialogue-line').firstChild;
           const hint=problem || (current?.reserved?'reserved':D.same(current,user.target)?issue:'');
-          const small=choose.querySelector('small');
+          const small=card.querySelector('small');
           // A reservation may arrive with no label change. Keep its original
           // slot on both transitions, including when the warning disappears.
-          if (card.offsetHeight && (!current || title(current)!==label.textContent ||
+          if (problem==='conflict') card.style.removeProperty('height');
+          else if (card.offsetHeight && (!current || title(current)!==label.textContent ||
               (hint?message(hint):'')!==(small?.textContent || '')))
             card.style.height=card.offsetHeight+'px';
           choose.disabled=!!problem;
@@ -311,14 +460,13 @@
           }
           choose.title=label.textContent+' · '+(current?.thread_id || target.id);
           if (hint) choose.title+=' · '+message(hint);
-          if (small && hint) small.textContent=message(hint);
-          else if (small) small.remove();
+          rowHint(choose,hint);
           card.classList.toggle('unavailable',!!problem);
         }
       }
-      function redraw() {
+      function redraw(force=false) {
         if (user.targetBusy) return;
-        if (shown !== view) {
+        if (force || shown !== view) {
           const cat=catalog(node);
           shown=view;
           updateHeader(cat);
@@ -331,7 +479,7 @@
       function dismiss(event) {
         if (pop) { pop.remove(); pop=null; return true; }
         if (editing) {
-          if (event?.type==='click') { if (!editing.composing) confirmName(); }
+          if (event?.type==='click' && !editing.retry) { if (!editing.composing) confirmName(); }
           else { editing=null; render(); }
           return true;
         }
@@ -373,7 +521,8 @@
         if (pop && !pop.contains(event.target)) dismiss();
         if (!editing || event.target === editing.input) return;
         event.preventDefault(); event.stopImmediatePropagation();
-        swallow=true; if (!editing.composing) confirmName();
+        swallow=true;
+        if (!editing.composing) { if (editing.retry) dismiss(); else confirmName(); }
       }
       editor.addEventListener('pointerdown',outside,true);
       editor.addEventListener('click',outside,true);
@@ -384,28 +533,39 @@
         root.remove();
       }
       editor.addEventListener('close',dispose,{once:true});
-      function begin(kind,row=null,previous=null) {
+      function begin(kind,row=null,previous=null,retryAuto=false) {
         if (editing || user.targetBusy) return;
         const input = el('input','dialogue-name');
         input.maxLength = 120;
-        input.value = previous ?? (row ? (row.name || title(row)) : suggested(kind,node));
+        const proposal = !row && previous===null ? suggestion(kind,node) : null;
+        input.value = previous ?? (row ? label(row) : proposal.name);
         input.setAttribute('aria-label',tr(labels[kind]));
         const box = el('div','');
         box.append(input);
         ResearchFields.required(input);
-        editing={kind,row,input,box};
+        editing={kind,row,input,box,retry:previous!==null,original:input.value,meta:proposal?.meta || retryAuto};
+        input.addEventListener('input',()=>{ if (editing?.input===input) editing.meta=false; });
         if (row) expanded.add(kind);
-        input.oncompositionstart=()=>{ if (editing) editing.composing=true; };
-        input.oncompositionend=()=>{ if (editing) editing.composing=false; };
+        input.addEventListener('compositionstart',()=>{ if (editing?.input===input) editing.composing=true; });
+        input.addEventListener('compositionend',()=>{ if (editing?.input===input) editing.composing=false; });
         input.onkeydown=event=>{
-          if (event.isComposing || event.keyCode===229) return;
+          if (event.isComposing || event.keyCode===229 || editing?.composing) return;
+          if (event.key==='Tab' && !event.shiftKey && !event.ctrlKey && !event.altKey && !event.metaKey) {
+            event.stopPropagation(); event.preventDefault();
+            (warning.querySelector('.dialogue-service') || document.getElementById('connection-open')).focus();
+            return;
+          }
           if (event.key === 'Escape' || event.key === 'Enter') {
             event.stopPropagation(); event.preventDefault();
             if (event.key === 'Escape') dismiss(); else confirmName();
           }
         };
-        input.onblur=()=>{ if (editing?.input === input && !editing.composing) confirmName(); };
-        render(); input.focus(); input.select();
+        input.onblur=event=>{
+          if (editing?.input===input && !editing.composing && !editing.retry && !ResearchConnection.owns(event.relatedTarget)) confirmName();
+        };
+        render();
+        if (ResearchConnection.owns(document.activeElement)) ResearchConnection.returnTo(input);
+        else { input.focus(); input.select(); }
       }
       function confirmName() {
         if (!editing) return;
@@ -414,16 +574,17 @@
         if (/[\x00-\x1f\x7f]/.test(value)) {
           warning.textContent = message('name'); input.focus(); return;
         }
+        const meta=editing.original===input.value && editing.meta;
         editing=null;
-        if (row && !row.conflict && (row.name || title(row)) === value) { render(); return; }
-        submit(kind,row,value);
+        if (row && !row.conflict && label(row) === value) { render(); return; }
+        submit(kind,row,value,meta);
       }
-      async function submit(kind,row,value) {
+      async function submit(kind,row,value,meta=false) {
         user.targetBusy=true; issue=''; update(); root.inert=true;
         warning.textContent = tr('正在核对对话…');
         const before = user.target;
         try {
-          const result = await operation(node,value === null ? 'remove' : row ? 'rename' : 'create',kind,row,value);
+          const result = await operation(node,value === null ? 'remove' : row ? 'rename' : 'create',kind,row,value,null,meta);
           if (!active()) return;
           if (!row) {
             user.target=D.targetOf(result); expanded.add(kind);
@@ -436,11 +597,12 @@
           render();
         } catch(error) {
           if (!active()) return;
-          render(); warning.textContent=error.message;
+          render();
           if (value && (!row || catalog(node).lookup(row))) {
             user.targetBusy=false; root.inert=false;
-            begin(kind,row,value); warning.textContent=error.message;
+            begin(kind,row,value,meta);
           }
+          showFailure(warning,error);
         } finally { user.targetBusy=false; if (active()) update(); }
       }
       function select(row) {
@@ -465,7 +627,10 @@
           pin?.focus({preventScroll:true});
           pin?.scrollIntoView({block:'nearest'});
         } catch (error) {
-          if (active()) warning.textContent=pinError(error);
+          if (active()) {
+            if (error[verification]) showFailure(warning,error);
+            else warning.textContent=pinError(error);
+          }
         } finally {
           user.targetBusy=pinBusy=false;
           if (active()) availability?.();
@@ -489,10 +654,9 @@
         choose.append(line);
         choose.title=title(row)+(row.id ? ' · '+(row.thread_id || row.id) : '');
         choose.setAttribute('aria-pressed',String(selected));
-        if (problem) choose.append(el('small','dialogue-warning',message(problem)));
-        else if (row.reserved) choose.append(el('small','',message('reserved')));
         choose.disabled=!!cat.issue(row);
         item.append(choose);
+        rowHint(choose,problem || (row.reserved?'reserved':''));
         if (row.id) {
           item.dataset.kind=row.kind;
           item.append(pinControl(row,cat));
@@ -546,7 +710,7 @@
         issue=code; panel.hidden=false; lastSync=Date.now();
         render();
         const target=panel.querySelector('.selected');
-        if (!target) warning.textContent=message(code);
+        if (!target) showMessage(warning,code);
         (target || toggle).scrollIntoView({block:'nearest'});
       }
       render();
@@ -635,7 +799,7 @@
       return result.length ? result : [el('p','comment-help',tr('暂无记录。'))];
     }
     const loaded=()=>store.ready && store.directory===directory;
-    return {refresh,catalog,ctx,initial,operation,picker,suggested,sections,loaded};
+    return {refresh,catalog,ctx,initial,operation,picker,suggested,sections,loaded,nameService};
   }
-  globalThis.ResearchDialogueUI={create,message,fail};
+  globalThis.ResearchDialogueUI={create,message,fail,showFailure,refreshLanguage,feedback,batchFeedback};
 })();

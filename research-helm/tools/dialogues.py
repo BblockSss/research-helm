@@ -122,9 +122,80 @@ def ancestry(root, project, node, nodes):
     return canonical, list(reversed(path))
 
 
+# ECMAScript WhiteSpace and LineTerminator. Unlike str.strip(), trim()
+# includes the BOM and excludes NEXT LINE (U+0085).
+JS_TRIM = ('\t\n\v\f\r \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006'
+           '\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff')
+
+
 def valid_name(name):
-    return (isinstance(name,str) and 1 <= len(name) <= 120 and name == name.strip()
+    return (isinstance(name,str) and 1 <= len(name) <= 120 and name == name.strip(JS_TRIM)
             and not re.search(r'[\x00-\x1f\x7f]',name))
+
+
+def project_title(value):
+    if not isinstance(value,str) or re.search(r'[\ud800-\udfff]',value):
+        return ''
+    return re.sub(r'[\x00-\x1f\x7f]+',' ',value).strip(JS_TRIM)
+
+
+def project_name(auto, title=None):
+    require(type(auto) is dict and set(auto)=={'language','number'} and
+            auto['language'] in ('zh-CN','en') and type(auto['number']) is int and
+            1 <= auto['number'] <= 9007199254740991, 'name')
+    prefix = ('Project Conversation ' if auto['language']=='en' else '项目对话') + f"{auto['number']:02}"
+    value = project_title(title)
+    if not value:
+        return prefix
+    # The browser counts UTF-16 units. Drop only a cut trailing surrogate.
+    return (prefix+'__'+value).encode('utf-16-le')[:240].decode('utf-16-le','ignore').rstrip(JS_TRIM)
+
+
+def check_project_name(state,project,name,*,binding=None,operation=None):
+    """A name can block creation but can never select a target."""
+    for row in state['bindings']:
+        if row['kind']=='project' and row['project_id']==project and row['id']!=binding:
+            write=state.get('name_writes',{}).get(row['id'],{})
+            require(name not in (row.get('name'),row.get('pending_name'),write.get('name')),'conflict')
+    for ident,other in state['operations'].items():
+        local=other.get('local',{})
+        if (ident!=operation and 'result' not in other and local.get('kind')=='project'
+                and local['project_id']==project):
+            require(other.get('planned_name',local['name'])!=name,'conflict')
+
+
+def check_auto(auto,name):
+    if auto is False:
+        return
+    prefix=project_name(auto)
+    require(valid_name(name) and (name==prefix or
+            (name.startswith(prefix+'__') and name==project_name(auto,name[len(prefix)+2:]))),'name')
+
+
+def legacy_auto(name,title):
+    match=re.fullmatch(r'(项目对话|Project Conversation )([0-9]{2,16})(?:__.*)?',name or '')
+    if match and 1<=int(match[2])<=9007199254740991:
+        auto=dict(language='en' if match[1]=='Project Conversation ' else 'zh-CN',number=int(match[2]))
+        if name in (project_name(auto),project_name(auto,title)):
+            return auto
+    return False
+
+
+def clear_follow(state,row):
+    state.get('name_bases',{}).pop(row['id'],None)
+    state.get('name_writes',{}).pop(row['id'],None)
+
+
+def remember_name(state,row,title):
+    """Record a proven, pre-change match only. Do not rename legacy threads on discovery."""
+    if (row['kind']!='project' or not row['thread_id'] or not row.get('name') or
+            'auto_name' in row or row.get('pending_name') or row['id'] in state.get('name_bases',{})):
+        return
+    title=project_title(title)
+    if title:
+        auto=legacy_auto(row['name'],title)
+        state.setdefault('name_bases',{})[row['id']]=(
+            dict(auto=auto,title=tasks.digest(title),name=row['name']) if auto else False)
 
 
 def local_id(key):
@@ -138,7 +209,7 @@ def pending(root, workspace, key):
     events=[]
     for path in (root/'interactions/agent-settings').glob('pending-'+uid+'-*.json'):
         e=tasks.read(path)
-        require(isinstance(e,dict) and set(e)=={'schema_version','workspace_id','target_id','event_id',
+        require(isinstance(e,dict) and set(e)-{'auto_name'}=={'schema_version','workspace_id','target_id','event_id',
                 'revision','action','kind','project_id','node_id','name'} and e['schema_version']==1 and
                 e['workspace_id']==workspace and e['target_id']==key and valid_id(e['event_id']) and
                 path.name==f"pending-{uid}-{e['event_id']}.json" and type(e['revision']) is int and
@@ -148,6 +219,9 @@ def pending(root, workspace, key):
                 ((e['revision']==1 and e['event_id']==uid and e['action']=='create') or
                  (e['revision']>1 and e['event_id']!=uid and e['action'] in ('rename','remove'))) and
                 valid_name(e['name']), 'stale')
+        if 'auto_name' in e:
+            require(e['kind']=='project' and e['action']=='create','stale')
+            check_auto(e['auto_name'],e['name'])
         events.append(e)
     require(events and not any(e['action']=='remove' for e in events),'removed')
     events.sort(key=lambda e:(e['revision'],e['event_id']))
@@ -155,8 +229,11 @@ def pending(root, workspace, key):
     require(first['revision']==1 and all(all(e[k]==first[k] for k in ('kind','project_id','node_id'))
             for e in events),'stale')
     require(len(events)==1 or events[-2]['revision']!=last['revision'],'conflict')
-    return dict(id=key,kind=first['kind'],project_id=first['project_id'],node_id=first['node_id'],
+    row=dict(id=key,kind=first['kind'],project_id=first['project_id'],node_id=first['node_id'],
                 thread_id=None,name=last['name'],event=last['event_id'])
+    if 'auto_name' in first:
+        row['auto_name']=last.get('auto_name',False)
+    return row
 
 
 def initial(project, generation=0, thread=None):
@@ -196,6 +273,7 @@ def add(state, kind, project, node, thread, name):
 def remove(state, key):
     row = by_key(state,key)
     project = row['project_id']
+    clear_follow(state,row)
     state['bindings'].remove(row)
     if row['thread_id']:
         state['retired'].append(row['thread_id'])
@@ -214,6 +292,10 @@ def observe(state, key, thread, status, *, name=None, now=None):
     if status == 'present':
         row.pop('deleted_at',None)
         if valid_name(name):
+            if row['kind']=='project' and row.get('name') and name!=row['name']:
+                write=state.get('name_writes',{}).get(key)
+                row['auto_name']=write['auto'] if write and write['name']==name else False
+                clear_follow(state,row)
             row['name'] = name
     elif status == 'deleted':
         now = time.time() if now is None else now
@@ -291,7 +373,7 @@ class Bindings:
     def snapshot(self):
         return self.update(lambda state:state)
 
-    def ensure(self, projects, registry):
+    def ensure(self, projects, registry, title_for=None):
         # Only import an existing project key. Editor, reset metadata and
         # arbitrary Codex history are never candidates for import.
         def sync(state):
@@ -306,5 +388,10 @@ class Bindings:
                     else:
                         row['invalid']=True
                 state['bindings'].append(row)
+            if title_for:
+                for row in state['bindings']:
+                    if (row['project_id'] in projects and row['kind']=='project' and row.get('name')
+                            and 'auto_name' not in row and row['id'] not in state.get('name_bases',{})):
+                        remember_name(state,row,title_for(row['project_id']))
             return state
         return self.update(sync)

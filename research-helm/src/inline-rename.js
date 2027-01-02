@@ -112,7 +112,10 @@
         else if (event.key === 'Enter' || ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's')) {
           consume(event);
           if (!event.repeat) commit();
-        } else if (event.key === 'Tab') consume(event);
+        } else if (event.key === 'Tab') {
+          consume(event);
+          document.getElementById('connection-open')?.focus({preventScroll:true});
+        }
       });
       listen(window,'pointerdown',event => {
         press = null;

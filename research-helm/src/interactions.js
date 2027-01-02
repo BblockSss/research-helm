@@ -23,14 +23,19 @@
       redrawDetail();
     }});
     function routeFailure(record,code) {
-      if (!record.routing) { notify(ResearchDialogueUI.message(code),{error:true}); return; }
+      const report = () => {
+        const error = ResearchDialogueUI.fail(code);
+        notify(error.message,{error:true,...ResearchDialogueUI.feedback(error)});
+      };
+      if (!record.routing) { report(); return; }
       if (editor.open && draft?.original?.id===record.id && draft.original.revision===record.revision && !dirty) {
         draft.submittedRevision=null; draft.failedRevision=record.revision;
         draft.picker?.report(code); updateProcessButton();
       } else if (!editor.open && !document.querySelector('dialog:modal') && nodes.has(record.node_id)) {
         openEditor(record.node_id,'request',record,code);
-      } else notify(ResearchDialogueUI.message(code),{error:true});
+      } else report();
     }
+    let connections;
     const runner = globalThis.ResearchNodeAgent.create({store,dialogues,routeFailure, nodes, ownerOf, nodeAddress, taskReview, activeProject, notify,
       showRecords: (nodeId, recordId) => recordId && nodes.has(nodeId) ? showNodeRecords(nodeId, recordId) : showManager({nodeId, kind: 'request'}),
       showConnections, onConnectionChange: renderConnections, onJobsChange: jobsChanged,
@@ -182,92 +187,16 @@
       !changingProject && !pasting && !rename.busy() && !nodeEditor.busy() && !nodeCreator.busy() && !nodeTrash.busy() &&
       !projectCreator.busy() && !workStatus.busy() && runner.canReloadPublication() && canRefreshPage()});
 
-    const connectionArea = el('div', 'connection-area');
-    const connectionPanel = el('section', 'connection-panel');
-    connectionPanel.id = 'connection-panel';
-    connectionPanel.hidden = true;
-    connectionPanel.setAttribute('aria-label', tr('连接状态'));
-    const connectionButton = button(tr('连接状态'), 'text-button connection-open', () => openConnections());
-    connectionButton.id = 'connection-open';
-    connectionButton.setAttribute('aria-expanded', 'false');
-    connectionButton.setAttribute('aria-controls', connectionPanel.id);
-    connectionArea.append(connectionButton, connectionPanel);
-    topbar.insertBefore(connectionArea, topbar.querySelector('#personalization'));
+    function showConnections() { connections.show(); }
+    function renderConnections() { connections?.render(); }
+    connections = ResearchConnection.create({el,topbar,store,runner,workspaceScheme,revealTopbar,updateNotice,notify,checkLocalOperations,message});
+    store.canSwitchDirectory = () => !document.querySelector('dialog[open]:not(#comment-manager),#program-version[aria-busy=true]') &&
+      !operating.size && !sendingCards.size && !deletingNotes.size && !deletingTasks.size &&
+      ![...approvalInFlight.values()].some(item=>item.pending) &&
+      !dirty && !saving && !pasting && !changingProject && !store.htmlSync && !store.transferring &&
+      !rename.busy() && !nodeEditor.busy() && !nodeCreator.busy() && !projectCreator.busy() && !nodeTrash.busy() &&
+      !workStatus.busy() && !previewActive() && runner.canReloadPublication() && canRefreshPage();
 
-    const fileState = el('p', 'connection-state'); fileState.id = 'connection-files-state';
-    const aiState = el('p', 'connection-state'); aiState.id = 'connection-ai-state';
-    const fileConnect = button(tr('连接目录'), 'comment-primary connection-connect', () => connectFiles(store.ready));
-    const chooseDirectory = button(tr('选择其他目录'), 'toolbar-button', () => connectFiles(true));
-    const aiLaunch = el('a', 'agent-service-start', tr('启动本机服务')); aiLaunch.href = `${workspaceScheme}://start`;
-    for (const control of [fileConnect, chooseDirectory, aiLaunch]) control.dataset.browserInput = '';
-    const launchState = el('p', 'connection-detail'); launchState.setAttribute('role', 'status');
-    aiLaunch.addEventListener('click', event => { if (!runner.requestLaunch()) event.preventDefault(); });
-    function connectionRow(label, state, ...actions) {
-      const row = el('section', 'connection-row'), info = el('div', '');
-      info.append(el('h3', '', label), state);
-      const controls = el('div', 'connection-actions'); controls.append(...actions);
-      row.append(info, controls);
-      return row;
-    }
-    connectionPanel.append(connectionRow(tr('本地文件'), fileState, fileConnect, chooseDirectory),
-      connectionRow(tr('本机 AI 服务'), aiState, aiLaunch), launchState);
-
-    const folderHint = el('p', 'connection-detail');
-    folderHint.id = 'connection-folder-hint';
-    folderHint.style.overflowWrap = 'anywhere';
-    const basicHint = el('p', 'connection-detail');
-    basicHint.id = 'connection-basic-hint';
-    basicHint.setAttribute('role', 'status');
-    fileState.after(basicHint, folderHint);
-    store.basicChanged = () => {
-      renderConnections();
-      if (store.basicOnline()) updateNotice(store.basicStatus.program_update);
-    };
-    const capacity = el('p', 'connection-detail');
-    capacity.id = 'connection-page-size';
-    capacity.hidden = true;
-    connectionPanel.append(capacity);
-    const pageReminderKey = 'helm-page-size-warned:' + location.pathname;
-    let pageWarned = false;
-    if (globalThis.ResearchWorkspaceBridge) {
-      globalThis.ResearchWorkspaceBridge.onPageSize = ({bytes, near, over}) => {
-        const size = (bytes / 1024 ** 2).toFixed(1);
-        capacity.textContent = !near ? '' : over
-          ? tr('网页同步请求超过 128 MiB，自动同步受限。请在舰桥目录运行构建脚本重建网页。')
-          : tr`网页同步请求约 ${size} MiB，上限为 128 MiB。建议将长文放在外部材料中。`;
-        renderConnections();
-        if (!near || over || pageWarned) return;
-        pageWarned = true;
-        try {
-          if (localStorage.getItem(pageReminderKey)) return;
-          localStorage.setItem(pageReminderKey, '1');
-        } catch (_) { /* Remind once per page if browser storage is disabled. */ }
-        notify(capacity.textContent);
-      };
-    }
-
-    function positionConnections() {
-      if (connectionPanel.hidden || !connectionButton.getClientRects().length) { closeConnections(); return; }
-      const anchor = connectionButton.getBoundingClientRect();
-      const left = Math.max(8, Math.min(anchor.right - connectionPanel.offsetWidth, innerWidth - connectionPanel.offsetWidth - 8));
-      connectionPanel.style.left = `${left}px`;
-      connectionPanel.style.top = `${anchor.bottom}px`;
-      connectionPanel.style.maxHeight = `${Math.max(0, innerHeight - anchor.bottom - 8)}px`;
-    }
-    function openConnections() {
-      if (!connectionPanel.hidden) return;
-      renderConnections();
-      connectionPanel.hidden = false;
-      connectionButton.setAttribute('aria-expanded', 'true');
-      positionConnections();
-      runner.poll();
-      checkLocalOperations();
-    }
-    function showConnections() {
-      revealTopbar();
-      connectionButton.focus({preventScroll: true});
-      openConnections();
-    }
     async function locateFile(file, control, ref = null, folder = false) {
       if (control.getAttribute('aria-busy') === 'true') return;
       if (!store.ready || !store.overviewRoot) {
@@ -280,7 +209,7 @@
       try {
         // Keep the external launch inside the click gesture. The launcher waits
         // for this exact request to be saved in the authorized directory.
-        window.location.href = aiLaunch.protocol + '//locate-file/' + id;
+        window.location.href = workspaceScheme + '://locate-file/' + id;
         await store.locateFile(id, file.href, ref, folder);
       } catch (error) {
         notify(error.message, {error: true});
@@ -288,65 +217,6 @@
         control.removeAttribute('aria-busy');
       }
     }
-    function closeConnections() {
-      connectionPanel.hidden = true;
-      connectionButton.setAttribute('aria-expanded', 'false');
-    }
-    connectionArea.addEventListener('pointerenter', event => { if (event.pointerType !== 'touch') openConnections(); });
-    connectionArea.addEventListener('pointerleave', event => { if (event.pointerType !== 'touch') closeConnections(); });
-    connectionArea.addEventListener('focusout', event => {
-      if (event.relatedTarget && !connectionArea.contains(event.relatedTarget) && !connectionArea.matches(':hover')) closeConnections();
-    });
-    document.addEventListener('pointerdown', event => {
-      if (!connectionArea.contains(event.target)) closeConnections();
-    }, true);
-    document.addEventListener('keydown', event => {
-      if (event.key !== 'Escape' || connectionPanel.hidden || !connectionButton.getClientRects().length) return;
-      if (document.querySelector('dialog:modal')) { closeConnections(); return; }
-      event.preventDefault(); event.stopImmediatePropagation();
-      if (connectionPanel.contains(document.activeElement)) connectionButton.focus({preventScroll:true});
-      closeConnections();
-    }, true);
-    window.addEventListener('blur', closeConnections);
-    window.addEventListener('resize', positionConnections);
-    window.addEventListener('scroll', positionConnections, {passive: true});
-
-    async function connectFiles(reselect) {
-      fileConnect.disabled = chooseDirectory.disabled = true;
-      try { await store.connect(reselect); await runner.poll(); }
-      catch (error) {
-        renderConnections();
-        notify(message(error, false), {error: error.name !== 'AbortError'});
-      } finally { fileConnect.disabled = chooseDirectory.disabled = false; }
-    }
-    function renderConnections() {
-      const remembered = store.rememberedDirectory;
-      const files = store.ready ? (store.overviewRoot ? tr('已连接') : tr('仅连接记录目录')) : remembered ? tr('待授权') : tr('未连接');
-      const ai = runner.connectionStatus();
-      fileState.dataset.state = store.ready && store.overviewRoot ? 'connected' : remembered ? 'waiting' : 'offline';
-      fileState.textContent = files;
-      folderHint.hidden = !!(store.ready && store.overviewRoot);
-      folderHint.textContent = folderHint.hidden ? '' : tr.folderPrompt(store.ready);
-      const interrupted = store.bridgeLost && !store.ready;
-      const hint = interrupted ? tr('本机目录连接中断。') + store.recoveryHint : '';
-      if (basicHint.textContent !== hint) basicHint.textContent = hint;
-      basicHint.hidden = !hint;
-      aiState.dataset.state = ai.state;
-      aiState.textContent = ai.text;
-      connectionButton.dataset.state = ai.state === 'connected' && store.overviewRoot ? 'connected' : remembered ? 'partial' : 'offline';
-      capacity.hidden = !store.overviewRoot?.launcher || !capacity.textContent;
-      connectionButton.classList.toggle('page-size-hint', !capacity.hidden);
-      connectionButton.setAttribute('aria-label', tr`连接状态，本地文件 ${files}，AI 服务 ${ai.text}` +
-        (basicHint.hidden ? '' : tr('，') + basicHint.textContent) + (capacity.hidden ? '' : tr('，') + capacity.textContent));
-      fileConnect.textContent = store.ready ? (store.overviewRoot ? tr('更换目录') : tr('连接目录')) : remembered ? tr('重新授权') : tr('连接目录');
-      chooseDirectory.hidden = store.ready || !remembered;
-      aiLaunch.hidden = ai.state === 'connected' || ai.state === 'waiting';
-      aiLaunch.textContent = ai.launching ? tr('正在启动…') : tr('启动本机服务');
-      aiLaunch.setAttribute('aria-disabled', String(ai.launching));
-      launchState.textContent = ai.detail || '';
-      launchState.hidden = !ai.detail;
-    }
-    renderConnections();
 
     function message(error, draft = true) {
       if (error.name === 'AbortError') return draft ? tr('已取消选择，文字仍是未保存的草稿。') : tr('已取消目录选择。');
@@ -442,6 +312,7 @@
       nodeEditsChanged = references.sync() || nodeEditsChanged;
       syncRecordIndicators();
       const trashChanged = syncNodeTrash(store.ready ? store.nodeTrash : embeddedTrash);
+      if (nodeEditsChanged || customNodesChanged) draft?.picker?.redraw(true);
       nodeTrash.refresh();
       topButton.title = store.ready ? tr('点击管理笔记') : tr`连接${tr.pageFolder()}后可保存笔记`;
       refreshFolderPrompts();
@@ -471,8 +342,7 @@
       editor.close(); draft = null; dirty = false;
       const returnAgent = editorReturnAgent, returnScope = editorReturnScope;
       editorReturnAgent = false; editorReturnScope = undefined;
-      if (destination === 'connections') showConnections();
-      else if (destination === 'tasks' || returnAgent) runner.open();
+      if (destination === 'tasks' || returnAgent) runner.open();
       else if (returnScope) showManager(returnScope);
     }
     globalThis.ResearchDismiss.bind(editor, event => closeEditor(null, event));
@@ -951,8 +821,8 @@
       } else if (kind === 'request') {
         const process = button(tr('保存并发送'), 'comment-primary comment-save-run', () => saveEditor(draft?.picker?'target':'project')); process.id = 'comment-save-run';
         actions.append(process);
-        const connections = button(tr('查看连接状态'), 'toolbar-button', event => closeEditor('connections', event));
-        connections.id = 'comment-run-connections'; connections.hidden = true; actions.append(connections);
+        const connections = button(tr('查看连接状态'), 'toolbar-button', showConnections);
+        connections.dataset.connectionEntry = ''; connections.id = 'comment-run-connections'; connections.hidden = true; actions.append(connections);
       }
       if (kind==='note') actions.append(el('span', 'comment-help', tr('Ctrl + S 保存')));
       const footer = el('div', 'dialog-footer'); footer.append(state);
@@ -984,7 +854,7 @@
           current.preferenceLoaded=store.ready;
           current.picker.render();
           if (problem) current.picker.report(problem);
-        } catch(error) { if (current===draft) state.textContent=error.message; }
+        } catch(error) { if (current===draft) ResearchDialogueUI.showFailure(state,error); }
         finally {
           if (current===draft) {
             current.targetPending=false; current.picker.root.inert=false;
@@ -1194,7 +1064,9 @@
           state.dataset.state='error';
           return;
         }
-        state.textContent = committed ? tr`已保存，未发送。${error.message}` : tr`${message(error)}（尚未保存）`; state.dataset.state = 'error';
+        if (error.routeError) ResearchDialogueUI.showFailure(state,error,text=>committed ? tr`已保存，未发送。${text}` : tr`${text}（尚未保存）`);
+        else state.textContent = committed ? tr`已保存，未发送。${error.message}` : tr`${message(error)}（尚未保存）`;
+        state.dataset.state = 'error';
         if (connections && error.code === 'SERVICE_OFFLINE') connections.hidden = false;
         if (error.routeError) draft.picker?.report(error.routeError);
       }
@@ -1424,7 +1296,7 @@
         if (!submitted) throw new Error(tr('暂时无法确认任务是否已提交。请先查看顶部「AI任务」中的记录，勿重复提交。'));
         notify(tr('已提交 1 条任务，可在顶部“AI任务”中查看进度。'),{origin});
       } catch (error) {
-        notify(message(error,false),{error:true,origin});
+        notify(message(error,false),{error:true,origin,...ResearchDialogueUI.feedback(error)});
       } finally {
         sendingCards.delete(record.id);
         control.disabled=false;
@@ -1438,7 +1310,7 @@
         if (!submitted) throw new Error(tr('暂时无法确认任务是否已提交。请先查看顶部「AI任务」中的记录，勿重复提交。'));
         notify(tr('已请求继续处理，可从顶部「AI任务」查看进度。'), {origin});
       } catch (error) {
-        notify(message(error), {error: true, origin});
+        notify(message(error), {error: true, origin, ...ResearchDialogueUI.feedback(error)});
         if (error.code === 'SERVICE_OFFLINE') showConnections();
       } finally { control.disabled = false; }
     }
@@ -2014,7 +1886,7 @@
     function fillManager({reset = false} = {}) {
       if (menu.parentElement === manager) closeMenu();
       const saved = reset ? null : captureManagerView();
-      const feedback = !reset && manager.querySelector('.dialog-feedback')?.cloneNode(true);
+      const feedback = !reset && manager.querySelector('.dialog-feedback');
       manager.replaceChildren();
       const scopedNode = managerScope && nodes.get(managerScope.nodeId);
       manager.dataset.nodeId = managerScope?.nodeId || '';
@@ -3253,6 +3125,8 @@
     return {store, refreshLanguage() {
         searchRecords = null;
         nodeEditor.refreshLanguage();
+        ResearchDialogueUI.refreshLanguage();
+        if (!draft?.picker?.root.querySelector('.dialogue-name')) draft?.picker?.redraw(true);
         refreshFolderPrompts();
         if (manager.open) fillManager();
         taskRecordsSignature = null;

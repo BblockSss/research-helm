@@ -1386,7 +1386,8 @@ class Service:
             self.capabilities.update(self.probe_reviewers(client))
             try:
                 self.dialogues.init()
-                self.capabilities.update(dialogue_targets=True,dialogue_workspace=self.dialogues.db.workspace,local_targets=True,session_reset=False)
+                self.capabilities.update(dialogue_targets=True,dialogue_workspace=self.dialogues.db.workspace,
+                                         local_targets=True,project_dialogue_names=True,session_reset=False)
             except (ValueError,OSError,KeyError,TypeError):
                 # Keep legacy/editor and assistant operations available. Never
                 # replace a damaged or mismatched local binding registry.
@@ -1752,9 +1753,21 @@ Summarize the wording changes. There is no need to start the original research a
     def target_session(self,job,tick):
         key = self.job_session_key(job)
         with self.guard:
-            row = dialogues.by_key(self.dialogues.db.snapshot(),job['binding_id'])
+            state = self.dialogues.db.snapshot()
+            row = dialogues.by_key(state,job['binding_id'])
             dialogues.require(row['thread_id']==job['bound_thread'] and 'deleted_at' not in row,'stale')
             thread = row['thread_id']
+            title=None
+            # Check the first slot before either starting or retrying a pinned
+            # thread. A fully named binding always resolves by ID alone.
+            if not thread or row.get('pending_name'):
+                if not thread:
+                    dialogues.require('generation' in row and not row.get('invalid'),'unavailable')
+                auto=(row.get('auto_name') if thread else
+                      dict(language='en' if job.get('ui_language')=='en' else 'zh-CN',number=1))
+                title=(dialogues.project_name(auto,self.dialogue_project_title(row['project_id']))
+                       if auto else row['pending_name'])
+                dialogues.check_project_name(state,row['project_id'],title,binding=row['id'])
             client = self.sessions.get(key)
             if client and client.process.poll() is None:
                 dialogues.require(thread and client.thread_id == thread,'identity')
@@ -1771,6 +1784,8 @@ Summarize the wording changes. There is no need to start the original research a
                     'approvalsReviewer':job['approval_reviewer']}
             if job.get('model'):
                 params['model']=job['model']
+            if title:
+                dialogues.check_project_name(self.dialogues.db.snapshot(),row['project_id'],title,binding=row['id'])
             if thread:
                 # A saved target never forks, even when the app owns its writer.
                 try:
@@ -1780,27 +1795,43 @@ Summarize the wording changes. There is no need to start the original research a
                         raise WriterOccupied(thread) from error
                     raise
             else:
-                dialogues.require('generation' in row and not row.get('invalid'),'unavailable')
                 response=client.rpc('thread/start',params)
                 thread=dialogue_control.verify_thread(response)['id']
                 dialogues.require(not response['thread'].get('turns'),'identity')
                 dialogues.require(response.get('approvalsReviewer','user')==params['approvalsReviewer'] and
                                   response.get('approvalPolicy','on-request')=='on-request','approval')
-                title='Project Conversation 01' if job.get('ui_language')=='en' else '项目对话01'
                 with self.guard:
                     def attach(state):
                         current=dialogues.by_key(state,row['id'])
                         dialogues.require(current==row and not self.dialogues.known(state,thread),'stale')
-                        current.update(thread_id=thread,empty=True,pending_name=title)
+                        current.update(thread_id=thread,empty=True,pending_name=title,auto_name=auto)
                     self.dialogues.db.update(attach)
                 client.thread_id=thread
                 row['pending_name']=title
             if row.get('pending_name'):
-                client.rpc('thread/name/set',dict(threadId=thread,name=row['pending_name']))
-                dialogues.require(dialogue_control.read_thread(client,thread)==('present',row['pending_name']),'not-persisted')
+                name=title
+                old=response['thread'].get('name') if not job['bound_thread'] else None
+                if job['bound_thread']:
+                    status,old=dialogue_control.read_thread(client,thread)
+                    dialogues.require(status=='present','unavailable')
+                if old not in (None,'',row['pending_name'],name):
+                    dialogues.require(dialogues.valid_name(old),'name')
+                    name,auto=old,False
+                # A concurrent create during the RPC must leave this UUID pinned for retry.
+                if auto or name==row['pending_name']:
+                    dialogues.check_project_name(self.dialogues.db.snapshot(),row['project_id'],name,binding=row['id'])
+                if old!=name:
+                    client.rpc('thread/name/set',dict(threadId=thread,name=name))
+                    dialogues.require(dialogue_control.read_thread(client,thread)==('present',name),'not-persisted')
                 def named(state):
                     current=dialogues.by_key(state,row['id'])
-                    current['name']=current.pop('pending_name')
+                    dialogues.require(current['thread_id']==thread and current.get('pending_name')==row['pending_name'],'stale')
+                    if auto or name==row['pending_name']:
+                        dialogues.check_project_name(state,row['project_id'],name,binding=row['id'])
+                    current.pop('pending_name')
+                    current['name']=name
+                    if auto is not None:
+                        current['auto_name']=auto
                 self.dialogues.db.update(named)
             # sessions.json remains a compatibility mirror, not a second
             # routing table. A removed slot never resolves through this file.
@@ -1837,7 +1868,14 @@ Summarize the wording changes. There is no need to start the original research a
     def cancelled(self, ident):
         return (safe_read(self.data / "agent-controls" / f"{ident}.json") or {}).get("action") == "stop"
 
+    def dialogue_project_title(self, project_id):
+        return dialogues.project_title(self._project_root_title(project_id))
+
     def refiner_project_title(self, project_id):
+        title=self._project_root_title(project_id)
+        return title.strip() if title is not None else None
+
+    def _project_root_title(self, project_id):
         # The tab displays the current root title, including an unincorporated
         # personal rename. A request's address or directory is not authoritative.
         try:
@@ -1853,7 +1891,7 @@ Summarize the wording changes. There is no need to start the original research a
                 value = edit["changes"]["title"]
                 if key not in reviewed or json.loads(reviewed[key]) != [edit["base"].get("title"), value]:
                     title = value
-            return title.strip() if isinstance(title, str) else None
+            return title if isinstance(title, str) else None
         except (KeyError, TypeError, ValueError, AttributeError, OSError):
             return None
 
@@ -2208,7 +2246,8 @@ Summarize the wording changes. There is no need to start the original research a
             elif role=='project' and not independent and (self.capabilities.get('dialogue_targets') or
                     self.dialogues.db.file.exists() or self.dialogues.db.view.exists()):
                 row=self.legacy_binding(request['project_id'])
-                job.update(binding_id=row['id'],bound_thread=row['thread_id'],legacy_binding=True)
+                job.update(binding_id=row['id'],bound_thread=row['thread_id'],legacy_binding=True,
+                           ui_language=request.get('ui_language'))
             if '_launch' in job:
                 if self.queue_edits.eligible(job) and '_baseline' not in job:
                     job['wait_cancelled'] = True
@@ -2552,15 +2591,22 @@ Summarize the wording changes. There is no need to start the original research a
                     or any(r.get('job_id') == ident and r['ok'] for r in queue_edits.receipts.values())):
                 waiting.update(keys)
                 continue
+            # Reserve the same binding under the metadata lock before dispatch.
+            # An arriving task waits its turn instead of failing during a rename.
+            with self.guard:
+                if self.dialogues.mutating and 'binding:'+self.dialogues.mutating in keys:
+                    waiting.update(keys)
+                    continue
+                self.lanes[job['id']]=keys
             queue_edits.held.pop(ident)
             if restart:
                 job['_wait'] = self.writer_waits.pop(ident)
                 job['_wait'].pop('job')
             if not self.write_status(job, queue_editable=False):
+                with self.guard:
+                    self.lanes.pop(job['id'],None)
                 queue_edits.retire(job, 'uncertain', '无法确认执行状态，任务未发送。')
                 continue
-            with self.guard:
-                self.lanes[job['id']]=keys
             lanes.update(keys)
             worker = threading.Thread(target=self.execute, args=(request, job), daemon=True)
             if independent:

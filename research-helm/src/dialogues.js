@@ -16,6 +16,19 @@
   const uuid = '[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}';
   const filename = new RegExp('^pending-('+uuid+')-('+uuid+')\\.json$');
   const local = id => typeof id==='string' && id.startsWith('local:');
+  function projectTitle(value) {
+    if (typeof value!=='string' || /[\ud800-\udfff]/u.test(value)) return '';
+    return value.replace(/[\x00-\x1f\x7f]+/g,' ').trim();
+  }
+  function projectName(auto,title) {
+    const prefix=(auto.language==='en'?'Project Conversation ':'项目对话')+String(auto.number).padStart(2,'0');
+    const value=projectTitle(title);
+    return value ? (prefix+'__'+value).slice(0,120).replace(/[\ud800-\udbff]$/,'').trimEnd() : prefix;
+  }
+  function validAuto(auto) {
+    return auto===false || (auto && Object.keys(auto).length===2 &&
+      ['zh-CN','en'].includes(auto.language) && Number.isSafeInteger(auto.number) && auto.number>0);
+  }
   async function pending(store) {
     const logs=new Map();
     if (!store.directory?.getDirectoryHandle) return [];
@@ -32,6 +45,7 @@
       const creation=e.revision===1;
       if (e.schema_version!==1 || e.target_id!==key || e.event_id!==match[2] ||
           !Number.isSafeInteger(e.revision) || e.revision<1 || !kinds.includes(e.kind) ||
+          ('auto_name' in e && (!creation || e.kind!=='project' || !validAuto(e.auto_name))) ||
           !e.project_id || (e.kind==='project' ? e.node_id!==null : !e.node_id) ||
           (creation ? e.action!=='create' || e.event_id!==match[1] :
             !['rename','remove'].includes(e.action) || e.event_id===match[1]) ||
@@ -47,16 +61,18 @@
       if (first.revision!==1 || events.some(e=>e.kind!==first.kind || e.project_id!==first.project_id ||
           e.node_id!==first.node_id)) continue;
       rows.push({id,kind:first.kind,project_id:first.project_id,node_id:first.node_id,name:last.name,
+        ...('auto_name' in first ? {auto_name:last.auto_name ?? false} : {}),
         thread_id:null,pending:true,event:last.event_id,revision:last.revision,
         conflict:events.at(-2)?.revision===last.revision});
     }
     return rows.sort((a,b)=>a.id.localeCompare(b.id));
   }
-  async function append(store,ctx,action,kind,row,name) {
+  async function append(store,ctx,action,kind,row,name,autoName=false) {
     const op=crypto.randomUUID(), id=row?.id || 'local:'+op;
     const event={schema_version:1,workspace_id:workspace(),target_id:id,event_id:op,
       revision:(row?.revision || 0)+1,action,kind,project_id:row?.project_id || ctx.project,
       node_id:kind==='node'?ctx.node:null,name:name ?? row.name};
+    if (action==='create' && kind==='project') event.auto_name=autoName;
     await store.agentWrite('agent-settings','pending-'+id.slice(6)+'-'+op+'.json',event);
     return {id,op};
   }
@@ -154,5 +170,5 @@
     if (navigator.locks) await navigator.locks.request('atlas-dialogue-defaults',update);
     else await update();
   }
-  globalThis.ResearchDialogues = {kinds,once,local,pending,append,workspace,targetOf,same,routing,catalogue,partition,classify,stamp,preference,remember};
+  globalThis.ResearchDialogues = {kinds,once,local,pending,append,projectTitle,projectName,workspace,targetOf,same,routing,catalogue,partition,classify,stamp,preference,remember};
 })();

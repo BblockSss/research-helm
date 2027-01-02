@@ -522,6 +522,12 @@ html:root :is(input,textarea)[required][aria-invalid=true]{border-color:var(--re
 .history-older:not([open])>.change-history{display:none}
 .history-empty{margin-top:12px}
 .connection-open{white-space:nowrap}
+.connection-overlay{position:fixed;inset:auto;margin:0;padding:0;border:0;overflow:visible;background:var(--paper);color:var(--ink);border-radius:6px;z-index:100;box-shadow:-6px 0 var(--paper),6px 0 var(--paper)}
+.connection-overlay::backdrop{background:transparent;pointer-events:none}
+#detail-panel .detail-top:has(.connection-dock){height:auto;min-height:48px;padding:6px 12px;gap:4px 6px;flex-wrap:wrap}
+.connection-dock{flex:none;margin-inline-start:auto}
+.connection-dock ~ .inline-edit-controls{margin-inline-start:auto}
+#connection-files-error{color:var(--red);max-width:26ch}
 .connection-open.page-size-hint{position:relative}
 .connection-open.page-size-hint::after{content:"";position:absolute;right:-4px;top:6px;width:6px;height:6px;border-radius:50%;background:var(--orange-mark)}
 #connection-page-size{color:var(--ink);line-height:1.6}
@@ -1296,7 +1302,7 @@ html:lang(en) .zoom-controls{flex-wrap:wrap}
 @media(max-width:700px),(max-height:520px){
   .topbar{min-height:0;padding:5px 10px}
   .topbar-right{gap:4px 14px}
-  .topbar-right > .text-button,.topbar-right .connection-area .text-button,#more-open{font-size:12px;padding:5px 2px}
+  .topbar-right > .text-button,.connection-area .text-button,#more-open{font-size:12px;padding:5px 2px}
   #personalization-panel{padding:10px}
 }
 @media(max-height:360px){
@@ -1422,6 +1428,11 @@ html[data-theme=dark] .dialogue-picker{--chosen:#d1adff;--tint:#392b4e;--problem
 .dialogue-row.selected .dialogue-line>span{color:var(--chosen);font-weight:700}
 .dialogue-row .dialogue-choose{flex:1;min-width:0;padding:9px;overflow-wrap:anywhere}
 .dialogue-choose small{display:block;margin-top:4px;font-size:11px}
+.dialogue-choice{flex:1;display:flex;flex-direction:column;min-width:0}
+.dialogue-choice .dialogue-choose{padding-bottom:0}
+.dialogue-choice small{padding:0 9px 9px;font-size:11px}
+.dialogue-row:has(.dialogue-choice){height:auto!important}
+:is(.dialogue-warning,.comment-save-state,.dialog-feedback,.toast) .dialogue-service{padding:0;border:0;background:none;color:inherit;font:inherit;text-decoration:underline;text-underline-offset:2px}
 .dialogue-row .dialogue-more,.dialogue-row .dialogue-pin{flex:none;display:grid;place-items:center;width:32px;padding:0}
 .dialogue-row .dialogue-pin{color:var(--muted);fill:none}
 .dialogue-row .dialogue-pin[aria-pressed=true]{color:var(--chosen);fill:currentColor}
